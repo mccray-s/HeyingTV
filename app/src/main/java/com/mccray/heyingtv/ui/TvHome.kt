@@ -49,7 +49,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -90,6 +92,7 @@ import kotlin.math.min
 
 private const val HomeNav = "home:navigation"
 private val homeAction = control(HomeNav, "home")
+private val homeRetry = control(HomeNav, "retry")
 private data class HomeLine(val key: String, val section: EmbyHomeSection?, val start: Int = -1)
 
 @Composable
@@ -98,7 +101,12 @@ internal fun HomeScreen(
     canFocus: Boolean, canRotate: Boolean,
 ) {
     val input = LocalTvInput.current
-    val focus = rememberTvFocus { route.focusAnchor = it }
+    fun rememberHomeFocus(anchor: FocusAnchor) {
+        route.focusAnchor = anchor
+        if (anchor.sectionId != HomeNav || anchor == homeRetry) route.lastContentFocus = anchor
+    }
+    val focus = rememberTvFocus(::rememberHomeFocus)
+    val contentFocus = remember { FocusRequester() }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val scrimThreshold = with(LocalDensity.current) { 96.dp.roundToPx() }
@@ -152,7 +160,7 @@ internal fun HomeScreen(
         @Composable
         fun target(anchor: FocusAnchor) = Modifier.anchor(focus, anchor).focusProperties { this.canFocus = canFocus }
         fun activate(anchor: FocusAnchor, action: () -> Unit) {
-            route.focusAnchor = anchor
+            rememberHomeFocus(anchor)
             action()
         }
         fun top(modifier: Modifier = Modifier) = modifier.upTo { focus.requester(homeAction)?.requestFocus() ?: false }
@@ -249,7 +257,7 @@ internal fun HomeScreen(
             it.section?.let { section -> section.kind == EmbySectionKind.SPOTLIGHT && section.items.isNotEmpty() } == true
         } == true && data.initial == LoadPhase.Ready && data.warning == null && model.error == null
         LazyColumn(state = list, contentPadding = PaddingValues(top = if (heroUnderHeader) 0.dp else 64.dp, bottom = 40.dp),
-            modifier = Modifier.fillMaxSize()) {
+            modifier = Modifier.fillMaxSize().focusRequester(contentFocus).focusGroup()) {
             itemsIndexed(lines, key = { _, line -> line.key }) { lineIndex, line ->
                 val section = line.section
                 if (section == null) {
@@ -259,7 +267,7 @@ internal fun HomeScreen(
                             notices.forEach { TvStatus(it) }
                             when (data.initial) {
                                 LoadPhase.Failed -> TvStatus(data.initialError ?: stringResource(R.string.tv_home_failed)) {
-                                    val anchor = control(HomeNav, "retry")
+                                    val anchor = homeRetry
                                     Action(stringResource(R.string.tv_home_retry), { activate(anchor) { model.refresh() } }, target(anchor))
                                 }
                                 LoadPhase.Ready -> if (data.sections.isEmpty()) TvStatus(stringResource(R.string.tv_home_empty))
@@ -283,7 +291,7 @@ internal fun HomeScreen(
                     } }
                     HomeFeatured(client, section, canRotate && canFocus && halfVisible && !scrolling,
                         target(control(section.id, "featured")).let { if (lineIndex <= 1) top(it) else it },
-                        onInteract = { route.focusAnchor = control(section.id, "featured") },
+                        onInteract = { rememberHomeFocus(control(section.id, "featured")) },
                         onChoose = { item -> activate(control(section.id, "featured")) { model.openEntry(item) } },
                         onRetry = { activate(control(section.id, "retry")) { model.retryHomeSection(section.id) } },
                         retryModifier = target(control(section.id, "retry")))
@@ -350,7 +358,15 @@ internal fun HomeScreen(
             )
         }
         Box(Modifier.fillMaxWidth().height(104.dp).background(topScrim))
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = TvSafe),
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = TvSafe).onPreviewKeyEvent { event ->
+            if (event.key != Key.DirectionDown) return@onPreviewKeyEvent false
+            if (event.type == KeyEventType.KeyDown) {
+                // Geometric search from a right-aligned icon can miss the lazily composed shelves.
+                val previous = route.lastContentFocus?.let(focus::requester)
+                if (previous?.requestFocus() != true) contentFocus.requestFocus()
+            }
+            true
+        },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.weight(1f),
@@ -377,7 +393,10 @@ internal fun HomeScreen(
                 )
             }
             NavIcon(Icons.Default.Home, stringResource(R.string.tv_home_home), {
-                activate(homeAction) { scope.launch { list.scrollToItem(0) } }
+                activate(homeAction) {
+                    route.lastContentFocus = null
+                    scope.launch { list.scrollToItem(0) }
+                }
             }, target(homeAction), selected = true, focusCircle = true)
             val browse = control(HomeNav, "browse")
             NavIcon(Icons.AutoMirrored.Filled.List, stringResource(R.string.tv_home_library),

@@ -31,6 +31,7 @@ internal sealed class EmbyRoute(val key: Int) {
 
     class Home(key: Int) : EmbyRoute(key) {
         var data by mutableStateOf(Dashboard())
+        var lastContentFocus: com.mccray.heyingtv.ui.FocusAnchor? = null
         val sectionCursors = mutableMapOf<String, PageCursor>()
         val sectionJobs = mutableMapOf<String, Job>()
     }
