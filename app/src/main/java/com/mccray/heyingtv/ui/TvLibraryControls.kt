@@ -563,7 +563,7 @@ internal fun LibraryFilterDialog(
     initialFilters: LibraryFilters,
     facets: LibraryFacets?,
     facetsLoading: Boolean,
-    facetsError: Boolean,
+    facetsError: String?,
     onLoadFacets: () -> Unit,
     onApply: (LibraryFilters) -> Unit,
     onClose: () -> Unit,
@@ -669,7 +669,7 @@ private fun FilterMainContent(
     draft: LibraryFilters,
     facets: LibraryFacets?,
     facetsLoading: Boolean,
-    facetsError: Boolean,
+    facetsError: String?,
     returnTarget: FilterDialogPage?,
     onReturnHandled: () -> Unit,
     onWatchChange: (WatchFilter) -> Unit,
@@ -689,7 +689,8 @@ private fun FilterMainContent(
     val clearFocus = remember { FocusRequester() }
     val cancelFocus = remember { FocusRequester() }
     val applyFocus = remember { FocusRequester() }
-    val showRetry = facetsError && facets == null && !facetsLoading
+    val retryReason = facetsError?.takeIf { facets == null && !facetsLoading }
+    val showRetry = retryReason != null
     val selectedWatchIndex = watchOptions.indexOf(draft.watch).coerceAtLeast(0)
 
     Row(
@@ -771,7 +772,7 @@ private fun FilterMainContent(
             color = theme.muted,
             fontSize = 13.sp,
         )
-    } else if (showRetry) {
+    } else if (retryReason != null) {
         Row(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
@@ -782,7 +783,7 @@ private fun FilterMainContent(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(R.string.tv_browse_facets_failed),
+                retryReason,
                 Modifier.weight(1f),
                 color = theme.error,
                 fontSize = 13.sp,
@@ -915,7 +916,7 @@ private fun <T> FilterFacetPicker(
     options: List<T>,
     selectedValue: T?,
     loading: Boolean,
-    error: Boolean,
+    error: String?,
     formatOption: (T) -> String,
     onRetry: () -> Unit,
     onBack: () -> Unit,
@@ -995,7 +996,7 @@ private fun <T> FilterFacetPicker(
 
     if (loading && options.isEmpty()) {
         TvLoadingInline(stringResource(R.string.tv_browse_facets_loading))
-    } else if (error && options.isEmpty()) {
+    } else if (error != null && options.isEmpty()) {
         Row(
             Modifier.fillMaxWidth()
                 .clip(RoundedCornerShape(10.dp))
@@ -1006,7 +1007,7 @@ private fun <T> FilterFacetPicker(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                stringResource(R.string.tv_browse_facets_failed),
+                error,
                 Modifier.weight(1f),
                 color = theme.error,
                 fontSize = 13.sp,

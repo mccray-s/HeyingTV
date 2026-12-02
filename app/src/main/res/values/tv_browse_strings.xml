@@ -41,7 +41,6 @@
     <string name="tv_browse_filter_active_count">已选 %1$d 项</string>
     <string name="tv_browse_filter_option_count">共 %1$d 项</string>
     <string name="tv_browse_facets_loading">正在加载类型与年份选项…</string>
-    <string name="tv_browse_facets_failed">筛选选项暂时无法加载</string>
     <string name="tv_browse_facets_empty">暂无可选条件</string>
     <string name="tv_browse_filtered_empty">没有符合当前筛选条件的媒体</string>
     <string name="tv_browse_loaded_total">已加载 %1$d / %2$d</string>

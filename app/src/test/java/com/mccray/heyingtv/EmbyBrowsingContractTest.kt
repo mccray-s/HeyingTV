@@ -345,25 +345,73 @@ class EmbyBrowsingContractTest {
         }
     }
 
-    @Test fun libraryFacetsUseOfficialScopedEndpointAndRealResponseCasing() {
+    @Test fun libraryFacetsReadNewGenrePairsAndTheScopedYearInventory() {
         val requests = ConcurrentLinkedQueue<RecordedRequest>()
         withEmby({
             requests.add(this)
-            if (requestUrl!!.queryParameter("ParentId") == "films")
-                json("""{"Genres":["科幻",{"Name":"剧情","Id":"genre"},"科幻"],"Years":[2024,1999,2024]}""")
-            else json("""{"Genres":["喜剧"],"Years":[2023]}""")
+            when (requestUrl?.encodedPath) {
+                "/prefix/Items/Filters2" -> json("""{"Genres":[{"Name":"科幻","Id":17},{"Name":"剧情","Id":18}]}""")
+                "/prefix/Years" -> json("""{"Items":[{"Name":"1999"},{"ProductionYear":2024},{"Name":"2024"}]}""")
+                else -> json("{}", 404)
+            }
         }) { client ->
             assertEquals(LibraryFacets(listOf("剧情", "科幻"), listOf(2024, 1999)),
                 client.libraryFacets("films", "movies"))
-            assertEquals(LibraryFacets(listOf("喜剧"), listOf(2023)), client.libraryFacets("shows", "tvshows"))
-            assertEquals(2, requests.size)
-            requests.forEach { request ->
-                assertEquals("/prefix/Items/Filters", request.requestUrl!!.encodedPath)
-                assertEquals("user", request.requestUrl!!.queryParameter("UserId"))
+            assertEquals(listOf("/prefix/Items/Filters2", "/prefix/Years"), requests.map { it.requestUrl!!.encodedPath })
+            assertTrue(requests.all { request ->
+                val url = checkNotNull(request.requestUrl)
+                url.queryParameter("UserId") == "user" && url.queryParameter("ParentId") == "films" &&
+                    url.queryParameter("IncludeItemTypes") == "Movie,Video" && request.getHeader("Accept") == "application/json"
+            })
+            assertEquals("true", requests.last().requestUrl!!.queryParameter("Recursive"))
+        }
+    }
+
+    @Test fun libraryFacetsFallBackToLegacyAggregateOnOlderServers() = withEmby({
+        when (requestUrl?.encodedPath) {
+            "/prefix/Items/Filters2" -> json("{}", 404)
+            "/prefix/Items/Filters" -> if (requestUrl!!.queryParameter("IncludeItemTypes") == "Series")
+                json("""{"Genres":["喜剧","喜剧"],"Years":[2023]}""") else json("{}", 400)
+            else -> json("{}", 404)
+        }
+    }) { client ->
+        assertEquals(LibraryFacets(listOf("喜剧"), listOf(2023)), client.libraryFacets("shows", "tvshows"))
+    }
+
+    @Test fun libraryFacetsFallBackToBothInventoriesWhenAggregatesAreNotUsable() = withEmby({
+        when (requestUrl?.encodedPath) {
+            "/prefix/Items/Filters2" -> json("<html>not an API</html>").setHeader("Content-Type", "text/html")
+            "/prefix/Items/Filters" -> json("""{"Tags":[]}""")
+            "/prefix/Genres" -> json("""{"Items":[{"Id":"genre","Name":"动作"}]}""")
+            "/prefix/Years" -> json("""{"Items":[{"Name":"2018"}]}""")
+            else -> json("{}", 404)
+        }
+    }) { client ->
+        assertEquals(LibraryFacets(listOf("动作"), listOf(2018)), client.libraryFacets("films", "movies"))
+    }
+
+    @Test fun libraryFacetsCanUseLegacyYearsWhenTheYearRouteIsUnavailable() = withEmby({
+        when (requestUrl?.encodedPath) {
+            "/prefix/Items/Filters2" -> json("""{"Genres":[{"Name":"动作","Id":2}]}""")
+            "/prefix/Years" -> json("{}", 405)
+            "/prefix/Items/Filters" -> json("""{"Years":[2001]}""")
+            else -> json("{}", 404)
+        }
+    }) { client ->
+        assertEquals(LibraryFacets(listOf("动作"), listOf(2001)), client.libraryFacets("films", "movies"))
+    }
+
+    @Test fun libraryFacetAuthenticationAndServerFailuresKeepTheRealStatus() {
+        for (status in listOf(401, 403, 503)) {
+            val paths = ConcurrentLinkedQueue<String>()
+            withEmby({
+                paths.add(checkNotNull(requestUrl).encodedPath)
+                json("{}", status)
+            }) { client ->
+                val failure = runCatching { client.libraryFacets("films", "movies") }.exceptionOrNull()
+                assertEquals(status, (failure as? EmbyException)?.status)
+                assertEquals(listOf("/prefix/Items/Filters2"), paths.toList())
             }
-            assertEquals("films", requests.first().requestUrl!!.queryParameter("ParentId"))
-            assertEquals("Movie,Video", requests.first().requestUrl!!.queryParameter("IncludeItemTypes"))
-            assertEquals("Series", requests.last().requestUrl!!.queryParameter("IncludeItemTypes"))
         }
     }
 

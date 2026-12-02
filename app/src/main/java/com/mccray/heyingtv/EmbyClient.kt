@@ -35,7 +35,8 @@ internal data class EmbyHomeConfiguration(
 internal enum class EmbyMethod { DirectPlay, DirectStream, Transcode }
 internal enum class EmbyReportStage { START, PROGRESS, STOP }
 internal data class EmbyOffer(val sourceId: String, val label: String, val stream: EmbyStream?, val reason: String?)
-internal class EmbyException(override val message: String, val status: Int? = null) : IOException(message)
+internal class EmbyException(override val message: String, val status: Int? = null, val invalidJson: Boolean = false) :
+    IOException(message)
 internal class EmbyMediaAuthenticationException : IOException("Emby 媒体认证已失效")
 
 internal data class EmbySourceVideo(
@@ -283,26 +284,64 @@ internal class EmbyClient private constructor(
         return get(libraryItemQuery(builder, parentId, query).build()).items().any()
     }
 
-    suspend fun libraryFacets(parentId: String, collectionType: String?): LibraryFacets {
-        val result = get(endpoint("Items", "Filters").newBuilder()
+    suspend fun libraryFacets(parentId: String, collectionType: String?): LibraryFacets = coroutineScope {
+        fun request(vararg path: String) = endpoint(*path).newBuilder()
             .addQueryParameter("UserId", userId)
             .addQueryParameter("ParentId", parentId)
             .addQueryParameter("IncludeItemTypes", libraryMediaTypes(collectionType))
-            .build())
-        val genres = result.optJSONArray("Genres")
-        val years = result.optJSONArray("Years")
-        return LibraryFacets(
-            genres = if (genres == null) emptyList() else (0 until genres.length()).mapNotNull { index ->
-                when (val value = genres.opt(index)) {
+
+        suspend fun facetJson(url: HttpUrl): JSONObject =
+            apiClient.json(Request.Builder().url(url).header("Accept", "application/json").build())
+
+        suspend fun aggregate(name: String): JSONObject? = try {
+            facetJson(request("Items", name).build())
+        } catch (failure: EmbyException) {
+            if (!failure.isFacetEndpointIncompatible()) throw failure
+            null
+        }
+
+        suspend fun itemsAt(name: String): Sequence<JSONObject> = facetJson(request(name)
+            .addQueryParameter("Recursive", "true")
+            .addQueryParameter("EnableImages", "false")
+            .addQueryParameter("EnableUserData", "false")
+            .build()).items()
+
+        val modern = aggregate("Filters2")
+        val modernGenres = modern?.optJSONArray("Genres")
+        val legacy = if (modernGenres == null) aggregate("Filters") else null
+        val genres = async {
+            val values = modernGenres ?: legacy?.optJSONArray("Genres")
+            val names = if (values != null) (0 until values.length()).asSequence().mapNotNull { index ->
+                when (val value = values.opt(index)) {
                     is String -> value
                     is JSONObject -> value.stringOrNull("Name")
                     else -> null
-                }?.trim()?.takeIf { it.isNotEmpty() }
-            }.distinct().sorted(),
-            years = if (years == null) emptyList() else (0 until years.length()).mapNotNull { index ->
-                years.opt(index)?.toString()?.toIntOrNull()?.takeIf { it > 0 }
-            }.distinct().sortedDescending(),
-        )
+                }
+            } else itemsAt("Genres").mapNotNull { it.stringOrNull("Name") }
+            names.map(String::trim).filter(String::isNotEmpty).distinct().sorted().toList()
+        }
+        val years = async {
+            val values = modern?.optJSONArray("Years") ?: legacy?.optJSONArray("Years")
+            val available = if (values != null) values.facetYears() else try {
+                // Filters2 normally omits Years; use the scoped year inventory, not pages of movies.
+                itemsAt("Years").mapNotNull {
+                    it.optInt("ProductionYear", -1).takeIf { year -> year > 0 }
+                        ?: it.stringOrNull("Name")?.toIntOrNull()
+                }.toList()
+            } catch (failure: EmbyException) {
+                if (modernGenres == null || !failure.isFacetEndpointIncompatible()) throw failure
+                aggregate("Filters")?.optJSONArray("Years")?.facetYears() ?: throw failure
+            }
+            available.filter { it > 0 }.distinct().sortedDescending()
+        }
+        LibraryFacets(genres.await(), years.await())
+    }
+
+    private fun EmbyException.isFacetEndpointIncompatible(): Boolean =
+        invalidJson || status == 400 || status == 404 || status == 405 || status == 501
+
+    private fun JSONArray.facetYears(): List<Int> = (0 until length()).mapNotNull { index ->
+        opt(index)?.toString()?.toIntOrNull()
     }
 
     private fun libraryMediaTypes(collectionType: String?): String = when (collectionType?.lowercase()) {
@@ -864,7 +903,7 @@ private suspend fun <T> OkHttpClient.decode(request: Request, empty: String, par
             } catch (e: Exception) {
                 if (continuation.isActive) continuation.resumeWithException(when (e) {
                     is EmbyException -> e
-                    is JSONException -> EmbyException("服务器返回了无效数据，请检查 Emby 接口路径")
+                    is JSONException -> EmbyException("服务器返回了无效数据，请检查 Emby 接口路径", invalidJson = true)
                     else -> EmbyException("读取服务器响应失败或超时")
                 })
             }

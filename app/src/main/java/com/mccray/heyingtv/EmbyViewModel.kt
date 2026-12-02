@@ -52,7 +52,7 @@ internal sealed class EmbyRoute(val key: Int) {
         val filtersByView = mutableMapOf<LibraryView, LibraryFilters>()
         var libraryFacets by mutableStateOf<LibraryFacets?>(null)
         var libraryFacetsLoading by mutableStateOf(false)
-        var libraryFacetsError by mutableStateOf(false)
+        var libraryFacetsError by mutableStateOf<String?>(null)
         var libraryViewsRequest: Job? = null
         var libraryFacetsRequest: Job? = null
         var favoritesChanged = false
@@ -294,12 +294,12 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         if (!current.canChooseView || !current.libraryQuery.view.supportsFilters ||
             current.libraryFacets != null || current.libraryFacetsLoading) return
         current.libraryFacetsLoading = true
-        current.libraryFacetsError = false
+        current.libraryFacetsError = null
         current.libraryFacetsRequest = viewModelScope.launch {
             try {
                 current.libraryFacets = connected.libraryFacets(library.id, library.collectionType)
             } catch (failure: IOException) {
-                if (!handleAuthentication(connected, failure)) current.libraryFacetsError = true
+                if (!handleAuthentication(connected, failure)) current.libraryFacetsError = failure.safeNetworkMessage()
             } finally {
                 current.libraryFacetsLoading = false
             }
