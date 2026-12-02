@@ -19,7 +19,7 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
         val model = ViewModelProvider(this)[EmbyViewModel::class.java]
-        setContent { TvApp(model) }
+        setContent { TvApp(model, onExit = ::finish) }
     }
 }
 

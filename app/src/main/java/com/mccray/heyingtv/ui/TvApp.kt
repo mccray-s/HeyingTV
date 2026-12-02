@@ -14,9 +14,13 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -47,8 +51,9 @@ private object EdgeReveal : BringIntoViewSpec {
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-internal fun TvApp(model: EmbyViewModel) {
+internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
     val input = remember { TvInput() }
+    var exitRequested by rememberSaveable { mutableStateOf(false) }
     val palette = remember(model.appearance.theme) { tvThemePalette(model.appearance.theme) }
     val resumed = LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
     val windowFocused = LocalWindowInfo.current.isWindowFocused
@@ -63,15 +68,19 @@ internal fun TvApp(model: EmbyViewModel) {
         ) {
             Box(Modifier.fillMaxSize().background(palette.background).observeInput(input)) {
                 val client = model.client
+                val route = model.route
+                val run = model.playback
+                val canFocus = model.prompt == null
+                val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                BackHandler(enabled = canFocus && !exitRequested && !ime && run == null &&
+                    (client == null || route is EmbyRoute.Home)) {
+                    exitRequested = true
+                }
                 if (client == null) {
                     ConnectionScreen(model)
                 } else key(client) {
                     val pages = rememberSaveableStateHolder()
-                    val route = model.route
                     val back: () -> Unit = { model.back()?.let { pages.removeState(it) } }
-                    val run = model.playback
-                    val canFocus = model.prompt == null
-                    val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
                     ArtworkScope(client) {
                         if (run != null) {
                             PlaybackSurface(client, run, model, resumed, windowFocused)
@@ -80,7 +89,7 @@ internal fun TvApp(model: EmbyViewModel) {
                             pages.SaveableStateProvider(route.key) {
                                 when (route) {
                                     is EmbyRoute.Home -> HomeScreen(client, route, model, canFocus,
-                                        canFocus && resumed && windowFocused && !ime)
+                                        canFocus && !exitRequested && resumed && windowFocused && !ime)
                                     is EmbyRoute.Browse -> BrowseScreen(client, route, model, canFocus, back)
                                     is EmbyRoute.Details -> DetailsScreen(client, route, model, canFocus, back)
                                     is EmbyRoute.Settings -> SettingsScreen(client, model, back)
@@ -90,8 +99,23 @@ internal fun TvApp(model: EmbyViewModel) {
                         model.prompt?.let { TranscodePrompt(it, model) }
                     }
                 }
+                if (exitRequested) ExitPrompt(onCancel = { exitRequested = false }, onConfirm = onExit)
             }
         }
+    }
+}
+
+@Composable
+private fun ExitPrompt(onCancel: () -> Unit, onConfirm: () -> Unit) {
+    Panel(onCancel) {
+        val focus = rememberTvFocus()
+        val confirm = control("exit", "confirm")
+        Text(stringResource(R.string.emby_exit_title), fontSize = 23.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Action(stringResource(R.string.emby_cancel), onCancel)
+            Action(stringResource(R.string.emby_exit_confirm), onConfirm, Modifier.anchor(focus, confirm), primary = true)
+        }
+        LaunchedEffect(Unit) { focus.request(confirm) }
     }
 }
 

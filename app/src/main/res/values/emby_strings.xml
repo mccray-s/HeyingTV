@@ -14,4 +14,6 @@
     <string name="emby_transcode_notice">转码会增加服务器负载，且可能降低画质或失去 HDR。</string>
     <string name="emby_transcode_allow">本次允许</string>
     <string name="emby_cancel">取消</string>
+    <string name="emby_exit_title">退出鹤映？</string>
+    <string name="emby_exit_confirm">确认退出</string>
 </resources>
