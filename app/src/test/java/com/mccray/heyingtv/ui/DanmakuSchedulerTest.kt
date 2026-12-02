@@ -1,0 +1,156 @@
+package com.mccray.heyingtv.ui
+
+import com.mccray.heyingtv.DanmakuComment
+import com.mccray.heyingtv.DanmakuMode
+import com.mccray.heyingtv.DanmakuStyle
+import org.junit.Assert.*
+import org.junit.Test
+
+class DanmakuSchedulerTest {
+    @Test fun speedUsesMediaTimeAndPreservesOriginalRgb() {
+        val normal = scheduler(listOf(comment(0)))
+        val fast = scheduler(listOf(comment(0)), style = DanmakuStyle(
+            speedPercent = 200, densityPercent = 100, areaPercent = 100,
+        ))
+        normal.advance(0)
+        fast.advance(0)
+        val normalEntry = normal.active.single()
+        val fastEntry = fast.active.single()
+        assertEquals(normal.x(normalEntry, 2_000), fast.x(fastEntry, 1_000), 0.01f)
+        assertEquals(0x123456, fastEntry.comment.rgb)
+        assertTrue(fastEntry.endMs < normalEntry.endMs)
+    }
+
+    private fun comment(time: Long, mode: DanmakuMode = DanmakuMode.Scroll, text: String = "弹幕") =
+        DanmakuComment(time, mode, 0x123456, text)
+
+    private fun scheduler(
+        comments: List<DanmakuComment>, start: Long = 0,
+        style: DanmakuStyle = DanmakuStyle(densityPercent = 100, areaPercent = 100),
+        height: Float = 100f,
+    ): DanmakuScheduler = DanmakuScheduler { it.length * 10f }.apply {
+        configure(style, 1_000f, height, 20f, start)
+        replace(comments, start)
+    }
+
+    @Test fun initializeAtCurrentTimeDoesNotReplayEarlierComments() {
+        val scheduler = scheduler(listOf(comment(1_000), comment(10_000)), start = 9_000)
+        scheduler.advance(9_000)
+        assertTrue(scheduler.active.isEmpty())
+        assertEquals(10_000L, scheduler.nextChangeMs(9_000))
+        scheduler.advance(10_000)
+        assertEquals(10_000L, scheduler.active.single().startMs)
+    }
+
+    @Test fun forwardSeekDropsSkippedIntervalAndBackwardSeekRepositions() {
+        val scheduler = scheduler(listOf(comment(1_000), comment(3_000), comment(20_000)))
+        scheduler.advance(1_000)
+        scheduler.reset(19_000)
+        scheduler.advance(19_000)
+        assertTrue(scheduler.active.isEmpty())
+        scheduler.advance(20_000)
+        assertEquals(20_000L, scheduler.active.single().startMs)
+        scheduler.reset(3_000)
+        scheduler.advance(3_000)
+        assertEquals(3_000L, scheduler.active.single().startMs)
+    }
+
+    @Test fun repeatedMediaTimestampFreezesMotionAndExpiry() {
+        val scheduler = scheduler(listOf(comment(0)))
+        scheduler.advance(0)
+        scheduler.advance(500)
+        val entry = scheduler.active.single()
+        val x = scheduler.x(entry, 500)
+        repeat(3) { scheduler.advance(500) }
+        assertSame(entry, scheduler.active.single())
+        assertEquals(x, scheduler.x(entry, 500), 0f)
+        scheduler.advance(1_000)
+        assertTrue(scheduler.x(entry, 1_000) < x)
+    }
+
+    @Test fun offsetMovesBothAdmissionAndSeekIndex() {
+        val scheduler = scheduler(listOf(comment(1_000)), style = DanmakuStyle(
+            offsetSeconds = 2, densityPercent = 100, areaPercent = 100,
+        ))
+        scheduler.advance(2_999)
+        assertTrue(scheduler.active.isEmpty())
+        scheduler.advance(3_000)
+        assertEquals(3_000L, scheduler.active.single().startMs)
+        scheduler.reset(3_001)
+        scheduler.advance(3_001)
+        assertTrue(scheduler.active.isEmpty())
+    }
+
+    @Test fun scrollingLaneRejectsOverlapAndAllowsSeparatedText() {
+        val scheduler = scheduler(listOf(comment(0), comment(1), comment(1_000)), height = 20f)
+        scheduler.advance(0)
+        scheduler.advance(1)
+        assertEquals(1, scheduler.active.size)
+        scheduler.advance(1_000)
+        assertEquals(2, scheduler.active.size)
+        val first = scheduler.active[0]
+        val second = scheduler.active[1]
+        assertTrue(scheduler.x(first, 1_000) + first.width < scheduler.x(second, 1_000))
+    }
+
+    @Test fun fixedAndScrollingModesNeverShareOccupiedLane() {
+        val scheduler = scheduler(listOf(comment(0, DanmakuMode.Top), comment(1)), height = 20f)
+        scheduler.advance(0)
+        scheduler.advance(1)
+        assertEquals(DanmakuMode.Top, scheduler.active.single().comment.mode)
+        assertEquals(4_000L, scheduler.nextChangeMs(1))
+        scheduler.advance(4_000)
+        assertTrue(scheduler.active.isEmpty())
+        assertNull(scheduler.nextChangeMs(4_000))
+    }
+
+    @Test fun disabledModesAndZeroDensityDoNotRender() {
+        val comments = listOf(comment(0), comment(0, DanmakuMode.Top), comment(0, DanmakuMode.Bottom))
+        val scheduler = scheduler(comments, style = DanmakuStyle(
+            scroll = false, top = false, bottom = true, densityPercent = 100, areaPercent = 100,
+        ))
+        scheduler.advance(0)
+        assertEquals(DanmakuMode.Bottom, scheduler.active.single().comment.mode)
+        val empty = scheduler(comments, style = DanmakuStyle(densityPercent = 0))
+        empty.advance(0)
+        assertTrue(empty.active.isEmpty())
+        assertNull(empty.nextChangeMs(0))
+    }
+
+    @Test fun burstBoundsMeasurementAndSimultaneousEntries() {
+        var measurements = 0
+        val scheduler = DanmakuScheduler { measurements++; 10f }
+        scheduler.configure(DanmakuStyle(densityPercent = 100, areaPercent = 100), 1_000f, 2_000f, 20f, 0)
+        scheduler.replace(List(20_000) { comment(1_000) }, 0)
+        scheduler.advance(1_000)
+        assertTrue(measurements <= DanmakuScheduler.MAX_CANDIDATES)
+        assertEquals(DanmakuScheduler.MAX_ACTIVE, scheduler.active.size)
+    }
+
+    @Test fun replacingSourceClearsOldActiveAndDoesNotReplayPast() {
+        val scheduler = scheduler(listOf(comment(0)))
+        scheduler.advance(0)
+        scheduler.replace(listOf(comment(500), comment(2_000)), 1_000)
+        scheduler.advance(1_000)
+        assertTrue(scheduler.active.isEmpty())
+        assertEquals(2_000L, scheduler.nextChangeMs(1_000))
+    }
+
+    @Test fun nonzeroAreaKeepsOneLaneWhenLargeTextFits() {
+        val renderer = scheduler(listOf(comment(0)), style = DanmakuStyle(areaPercent = 10, densityPercent = 100), height = 20f)
+        renderer.advance(1)
+        assertEquals(1, renderer.active.size)
+    }
+
+    @Test fun letterboxAndControlsReserveVideoSubtitleRegion() {
+        val wide = danmakuViewport(1_920, 1_080, 2.4f, 0)
+        assertEquals(140f, wide.top, 0.01f)
+        assertEquals(640f, wide.height, 0.01f)
+        val controls = danmakuViewport(1_920, 1_080, 2.4f, 500)
+        assertEquals(440f, controls.height, 0.01f)
+        val unknown = danmakuViewport(1_920, 1_080, 0f, 0)
+        assertEquals(0f, unknown.left, 0f)
+        assertEquals(864f, unknown.height, 0.01f)
+        assertEquals(0f, danmakuViewport(100, 100, 1f, 200).height, 0f)
+    }
+}

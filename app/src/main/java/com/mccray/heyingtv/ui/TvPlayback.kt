@@ -1,7 +1,10 @@
 package com.mccray.heyingtv.ui
 
+import android.content.ActivityNotFoundException
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -32,6 +35,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -53,9 +57,11 @@ import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import androidx.media3.common.VideoSize
 import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
+import com.mccray.heyingtv.danmakuBindingKey
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
@@ -72,9 +78,9 @@ import com.mccray.heyingtv.SubtitleOff
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Audio, More, Info, Timeline, Speed, Return, Queue, Capture }
+private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Timeline, Speed, Return, Queue, Capture }
 private enum class QuickMenu(val target: DockTarget) {
-    Subtitle(DockTarget.Subtitle), Audio(DockTarget.Audio), Speed(DockTarget.Speed)
+    Subtitle(DockTarget.Subtitle), Danmaku(DockTarget.Danmaku), Audio(DockTarget.Audio), Speed(DockTarget.Speed)
 }
 private val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
@@ -97,6 +103,7 @@ private class SurfaceState {
     var observedTracks by mutableStateOf(false)
     var plainTextCaptions by mutableStateOf(false)
     var bottomTextCues by mutableStateOf(false)
+    var videoAspect by mutableFloatStateOf(0f)
     var failureCheckpoint: PlaybackCheckpoint? = null
     var pending: PlaybackCheckpoint? = null
     var active = true
@@ -112,6 +119,7 @@ internal fun PlaybackSurface(
     val captionLayout = remember { PlaybackCaptionLayout() }
     val captionGap = with(LocalDensity.current) { 16.dp.roundToPx() }
     var dockTop by remember { mutableStateOf<Int?>(null) }
+    var viewportHeight by remember { mutableIntStateOf(0) }
     val input = LocalTvInput.current
     val host = LocalView.current
     val state = remember(run.id) { SurfaceState() }
@@ -149,6 +157,21 @@ internal fun PlaybackSurface(
     val speedEnabled = state.speedAvailable && canAdjustPlayback
     val queue = model.playbackQueue
     val itemId = run.stream.item.id
+    val danmakuKey = remember(client, itemId, run.stream.sourceId) {
+        danmakuBindingKey(client.danmakuNamespace, itemId, run.stream.sourceId)
+    }
+    val danmakuScope = rememberCoroutineScope()
+    val danmaku = remember(danmakuKey) { DanmakuPlaybackState(model.danmaku, danmakuKey, run.stream.item, danmakuScope) }
+    var mutedDanmaku by remember(itemId) { mutableStateOf(false) }
+    val danmakuStyle = model.danmaku.style
+    val displayDanmaku = danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released
+    var pendingImport by remember { mutableStateOf<String?>(null) }
+    val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && pendingImport == danmakuKey && !terminal && !state.released) danmaku.import(context, uri)
+        pendingImport = null
+    }
+    DisposableEffect(danmaku) { onDispose { danmaku.stop() } }
+    LaunchedEffect(danmaku, displayDanmaku) { if (displayDanmaku) danmaku.start() else danmaku.stop() }
     val queueIndex = remember(queue.items, itemId) { queue.items.indexOfFirst { it.id == itemId } }
     val previous = queue.items.getOrNull(queueIndex - 1)
     val next = if (queueIndex >= 0) queue.items.getOrNull(queueIndex + 1) else null
@@ -161,6 +184,7 @@ internal fun PlaybackSurface(
                 add(DockTarget.Play)
                 if (next != null) add(DockTarget.Next)
                 add(DockTarget.Subtitle)
+                add(DockTarget.Danmaku)
                 add(DockTarget.Audio)
             }
             add(DockTarget.More)
@@ -208,7 +232,7 @@ internal fun PlaybackSurface(
 
     fun closeQuickMenu(menu: QuickMenu) {
         if (quickMenu != menu) return
-        if (model.playbackSwitching) model.cancelPlaybackSwitch(run.id)
+        if ((menu == QuickMenu.Subtitle || menu == QuickMenu.Audio) && model.playbackSwitching) model.cancelPlaybackSwitch(run.id)
         quickMenu = null
         focusRequest = menu.target
         touchActivity()
@@ -378,6 +402,11 @@ internal fun PlaybackSurface(
                 state.released = true
                 session.finish { state.finishing = false }
             }
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (valid() && videoSize.height > 0) {
+                    state.videoAspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
+            }
             override fun onTracksChanged(tracks: Tracks) {
                 if (!valid()) return
                 state.plainTextCaptions = tracks.groups.any { group ->
@@ -522,7 +551,7 @@ internal fun PlaybackSurface(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black).onPreviewKeyEvent { event ->
+    Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { viewportHeight = it.height }.onPreviewKeyEvent { event ->
         if (blocked || state.finishing) return@onPreviewKeyEvent true
         touchActivity()
         if (wakeKey == event.key) {
@@ -560,6 +589,10 @@ internal fun PlaybackSurface(
                 captionLayout.update(subtitles, plainText, ceiling)
             }
         }, modifier = Modifier.fillMaxSize())
+        if (resumed && displayDanmaku && danmaku.comments.isNotEmpty()) {
+            val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
+            DanmakuOverlay(player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, Modifier.fillMaxSize())
+        }
         if (!controls && panel == null) {
             Box(Modifier.fillMaxSize().focusRequester(focus.getValue(DockTarget.Picture)).focusable()
                 .pointerInput(session, blocked) { detectTapGestures { if (!blocked) showControls(DockTarget.Play) } })
@@ -664,6 +697,23 @@ internal fun PlaybackSurface(
                                     emptyMessage = stringResource(R.string.tv_playback_no_subtitles),
                                     onSelect = { choose(PlaybackOptionGroup.SUBTITLE, it) },
                                     onDismiss = { closeQuickMenu(QuickMenu.Subtitle) })
+                            }
+                        }
+                        Box {
+                            val enabled = danmakuStyle.enabled && !mutedDanmaku
+                            PlaybackIcon(painterResource(R.drawable.ic_playback_danmaku), stringResource(R.string.danmaku),
+                                { openQuickMenu(QuickMenu.Danmaku) }, dockModifier(DockTarget.Danmaku),
+                                enabled = canAdjustPlayback, selected = enabled && danmaku.comments.isNotEmpty())
+                            if (quickMenu == QuickMenu.Danmaku && !blocked) {
+                                DanmakuMenu(model.danmaku, danmaku, mutedDanmaku, { mutedDanmaku = it }, onImport = {
+                                    pendingImport = danmakuKey
+                                    try {
+                                        importDocument.launch(arrayOf("text/xml", "application/xml", "application/json", "text/plain", "application/octet-stream"))
+                                    } catch (_: ActivityNotFoundException) {
+                                        pendingImport = null
+                                        danmaku.pickerUnavailable()
+                                    }
+                                }, onClose = { closeQuickMenu(QuickMenu.Danmaku) })
                             }
                         }
                         Box {

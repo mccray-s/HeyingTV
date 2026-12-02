@@ -56,6 +56,7 @@ internal class EmbyClient private constructor(
     private val deviceId: String,
     private val credentials: Credentials,
 ) {
+    val danmakuNamespace by lazy { danmakuBindingKey(base.toString(), userId) }
     val mediaClient = scopedClient(base, credentials, media = true)
 
     // The scoped interceptor follows each hop through this guard, including manifest children.

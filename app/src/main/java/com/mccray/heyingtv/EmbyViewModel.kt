@@ -65,6 +65,7 @@ internal data class PlaybackPrompt(
 internal enum class SessionPhase { Restoring, SignedOut, SignedIn, RestoreFailed }
 
 internal class EmbyViewModel(application: Application) : AndroidViewModel(application) {
+    val danmaku = DanmakuSettings(application)
     var client by mutableStateOf<EmbyClient?>(null)
         private set
     var sessionPhase by mutableStateOf(SessionPhase.Restoring)

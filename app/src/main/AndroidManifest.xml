@@ -10,6 +10,8 @@
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:theme="@style/Theme.HeyingTV"
+        android:dataExtractionRules="@xml/local_settings_extraction"
+        android:fullBackupContent="@xml/local_settings_backup"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"

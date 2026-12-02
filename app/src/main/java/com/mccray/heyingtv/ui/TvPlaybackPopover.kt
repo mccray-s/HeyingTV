@@ -41,6 +41,7 @@ internal fun PlaybackPopover(
     preferredWidth: Dp = 320.dp,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
+    footer: String? = null,
 ) {
     val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
     val placement = remember(preferAbove, gap) { PlaybackPopoverPlacement(preferAbove, gap) }
@@ -107,6 +108,7 @@ internal fun PlaybackPopover(
             }
             if (busy) Text(stringResource(R.string.tv_playback_switching), color = TvMuted, fontSize = 14.sp)
             notice?.let { Text(it, color = TvColors.error, fontSize = 14.sp) }
+            footer?.let { Text(it, color = TvMuted, fontSize = 14.sp, maxLines = 2) }
         }
         LaunchedEffect(available) {
             // Actual track observations and busy changes never reclaim a valid focus target.
