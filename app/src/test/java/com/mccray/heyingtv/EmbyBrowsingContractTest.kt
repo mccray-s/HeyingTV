@@ -360,6 +360,31 @@ class EmbyBrowsingContractTest {
         assertEquals(42_000L, second.startPositionMs)
     }
 
+    @Test fun nextEpisodeNegotiationDoesNotEnableRemuxingOrTranscoding() = withEmby({
+        assertEquals("/prefix/Items/next/PlaybackInfo", requestUrl?.encodedPath)
+        val payload = JSONObject(body.readUtf8())
+        assertTrue(payload.getBoolean("EnableDirectPlay"))
+        assertFalse(payload.getBoolean("EnableDirectStream"))
+        assertFalse(payload.getBoolean("EnableTranscoding"))
+        assertFalse(payload.getBoolean("AutoOpenLiveStream"))
+        assertEquals(0L, payload.getLong("StartTimeTicks"))
+        json("""{"PlaySessionId":"next-session","MediaSources":[
+            {"Id":"local","Protocol":"File","Container":"mkv","Path":"/shows/next.mkv","SupportsDirectPlay":true},
+            {"Id":"remote","Protocol":"Http","IsRemote":true,"SupportsDirectPlay":true},
+            {"Id":"hls","Protocol":"File","Container":"hls","SupportsDirectPlay":true},
+            {"Id":"remux","Protocol":"File","Container":"mp4","SupportsTranscoding":true,
+                "TranscodingUrl":"Videos/next/master.m3u8?VideoCodec=copy"}
+        ]}""")
+    }) { client ->
+        val offers = client.offers(EmbyItem("next", "下一集", 4_200, EmbyKind.EPISODE).forQueuePlayback(),
+            JSONObject(), forPreload = true)
+        assertEquals(listOf("local"), offers.filter { it.stream?.preloadEligible == true }.map { it.sourceId })
+        val direct = checkNotNull(offers.first().stream)
+        assertEquals("true", direct.url.queryParameter("Static"))
+        assertEquals("next-session", direct.playSessionId)
+        assertNull(offers.single { it.sourceId == "remux" }.stream)
+    }
+
     @Test fun playbackInfoKeepsSelectedSourceMetadataSeparateFromDeliveryAndPrivatePaths() = withEmby({
         json("""{"PlaySessionId":"session","MediaSources":[
             {"Id":"other","Container":"mkv","SupportsDirectPlay":true,

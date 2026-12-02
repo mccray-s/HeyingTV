@@ -46,6 +46,7 @@ private val infoOutline = RoundedCornerShape(8.dp)
 internal fun ColumnScope.PlaybackInfoPanel(
     diagnostics: PlayerDiagnostics,
     stream: EmbyStream,
+    preloadBytes: Long,
     display: Display?,
     close: () -> Unit,
 ) {
@@ -128,6 +129,10 @@ internal fun ColumnScope.PlaybackInfoPanel(
             source?.color?.let { InfoRow(R.string.playback_info_color, it) }
         }
         PlaybackAudioInfo(diagnostics)
+        if (preloadBytes > 0) {
+            InfoRow(R.string.tv_playback_preload_before_switch,
+                stringResource(R.string.tv_playback_preload_megabytes, numbers.format(preloadBytes / 1_048_576.0)))
+        }
         PlaybackQualityInfo(diagnostics, numbers)
         val context = LocalContext.current
         InfoSection(R.string.tv_playback_device_heading) {

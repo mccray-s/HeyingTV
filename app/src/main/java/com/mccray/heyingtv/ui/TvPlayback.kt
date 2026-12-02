@@ -70,6 +70,8 @@ import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
 import com.mccray.heyingtv.EmbyViewModel
+import com.mccray.heyingtv.NextEpisodePreloader
+import com.mccray.heyingtv.NextEpisodeTarget
 import com.mccray.heyingtv.PlaybackCheckpoint
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackOptionGroup
@@ -79,6 +81,7 @@ import com.mccray.heyingtv.PlaybackRun
 import com.mccray.heyingtv.PlaybackSession
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.SubtitleOff
+import com.mccray.heyingtv.canReadNextEpisode
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -145,8 +148,12 @@ internal fun PlaybackSurface(
     var focusRequest by remember { mutableStateOf<DockTarget?>(DockTarget.Picture) }
     var lastButton by remember { mutableStateOf(DockTarget.Play) }
     val preferences = model.playbackSettings.value
+    val preloadScope = rememberCoroutineScope()
+    val preloader = remember(client) { NextEpisodePreloader(context, client, model.playbackDiskCache, preloadScope) }
+    DisposableEffect(preloader) { onDispose { preloader.clear() } }
     val session = remember(client, run.id) {
-        PlaybackSession(context, client, run.stream, model.playbackDiskCache, preferences.cacheSize.bytes) { failure ->
+        PlaybackSession(context, client, run.stream, model.playbackDiskCache, preferences.cacheSize.bytes,
+            preloader.take(run.stream)) { failure ->
             when (failure) {
                 PlaybackReportFailure.Authentication -> model.playbackAuthenticationFailed(client)
                 PlaybackReportFailure.Network -> if (state.active && model.playback?.id == run.id) state.reportingFailed = true
@@ -183,6 +190,32 @@ internal fun PlaybackSurface(
     val queueIndex = remember(queue.items, itemId) { queue.items.indexOfFirst { it.id == itemId } }
     val previous = queue.items.getOrNull(queueIndex - 1)
     val next = if (queueIndex >= 0) queue.items.getOrNull(queueIndex + 1) else null
+    val preloadSettings = preferences.nextEpisodePreload
+    val preloadTarget = remember(run.id, next, preloadSettings, preferences.cacheSize) {
+        next?.takeIf { preloadSettings.thresholdPercent > 0 && it.playable }?.let {
+            NextEpisodeTarget(run.id, it.id, preloadSettings, preferences.cacheSize)
+        }
+    }
+    val preloadAvailable by rememberUpdatedState(foreground && canAdjustPlayback && state.ready)
+    LaunchedEffect(session, preloadTarget) {
+        val prepare = model::prepareNextEpisode
+        if (preloadTarget == null) {
+            preloader.update(null, false, prepare)
+            return@LaunchedEffect
+        }
+        try {
+            while (!state.released) {
+                val canRead = preloadAvailable && canReadNextEpisode(
+                    preloadSettings.thresholdPercent, player.contentPosition, player.duration,
+                    player.contentBufferedPosition, player.isPlaying, player.playbackParameters.speed,
+                )
+                preloader.update(preloadTarget, canRead, prepare)
+                delay(350)
+            }
+        } finally {
+            preloader.pause()
+        }
+    }
     val queueEnabled = !blocked && !state.finishing && !switching && !rateChanging && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
     val showMore = !terminal && run.offers.size >= 2
@@ -268,7 +301,9 @@ internal fun PlaybackSurface(
     fun selectQueueItem(id: String) {
         if (!queueEnabled) return
         val checkpoint = session.checkpoint().let { if (state.ended) it.copy(play = true) else it }
-        if (!model.requestPlaybackItem(run.id, checkpoint, id)) return
+        val plan = preloader.planFor(run.id, id)
+        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan)) return
+        preloader.reserve(plan?.takeIf { model.playbackReplacement?.stream === it.stream })
         if (panel == null) focusRequest = DockTarget.Play
         state.pending = checkpoint
         session.pause()
@@ -369,6 +404,7 @@ internal fun PlaybackSurface(
     }
     fun seek(position: Long) {
         if (!canSeek) return
+        preloader.pause()
         state.position = position.coerceIn(0, state.duration)
         state.bufferedPosition = state.position
         player.seekTo(state.position)
@@ -391,6 +427,7 @@ internal fun PlaybackSurface(
             override fun onEvents(player: Player, events: Player.Events) {
                 if (!valid()) return
                 state.playing = player.isPlaying
+                if (!state.playing) preloader.pause()
                 state.intendsToPlay = player.playWhenReady
                 state.buffering = player.playbackState == Player.STATE_BUFFERING
                 state.position = player.currentPosition.coerceAtLeast(0)

@@ -127,7 +127,7 @@ internal fun PlaybackSidePanel(
                         PlaybackPanel.Versions -> VersionPanel(versions, busy, notice, terminal, onVersion, dismiss)
                         PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
                             onQueueItem, onRetryQueue, dismiss)
-                        PlaybackPanel.Diagnostics -> PlaybackInfoPanel(session.diagnostics, run.stream, display, dismiss)
+                        PlaybackPanel.Diagnostics -> PlaybackInfoPanel(session.diagnostics, run.stream, session.preloadBytes, display, dismiss)
                     }
                 }
             }

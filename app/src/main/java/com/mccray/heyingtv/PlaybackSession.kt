@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -143,12 +145,14 @@ internal class PlaybackSession(
     private val stream: EmbyStream,
     diskCache: PlaybackDiskCache,
     cacheBytes: Long,
+    private val preloaded: WarmEpisodeSource?,
     failed: (PlaybackReportFailure) -> Unit,
 ) {
     val diagnostics = PlayerDiagnostics(onAudioInitialized = ::observePlaybackRate)
     val trackState = PlayerTracks(stream)
-    private val renderers = PlaybackRateRenderers(context.applicationContext)
+    private val renderers = preloaded?.renderers ?: PlaybackRateRenderers(context.applicationContext)
     val player: ExoPlayer
+    val preloadBytes: Long get() = preloaded?.bytesRead ?: 0
     var view: PlayerView? = null
     private val reports = PlaybackReports(client, stream, failed)
     private val clock = CoroutineScope(Job() + Dispatchers.Main.immediate)
@@ -170,11 +174,10 @@ internal class PlaybackSession(
     init {
         // Media library error logs can include authenticated request URIs.
         Log.setLogLevel(Log.LOG_LEVEL_OFF)
-        val upstream = OkHttpDataSource.Factory(client.mediaClientFor(stream))
-        player = ExoPlayer.Builder(context.applicationContext, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(diskCache.wrap(upstream, stream, cacheBytes)))
+        player = (preloaded?.buildPlayer() ?: ExoPlayer.Builder(context.applicationContext, renderers)
+            .setMediaSourceFactory(playbackMediaSourceFactory(client, stream, diskCache, cacheBytes))
             .setUsePlatformDiagnostics(false)
-            .build().apply {
+            .build()).apply {
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
                 setHandleAudioBecomingNoisy(true)
                 setSeekParameters(SeekParameters.EXACT)
@@ -188,12 +191,9 @@ internal class PlaybackSession(
         diagnostics.begin()
         waitingForInitialResume = !play && resumeOnFirstForeground
         trackState.prepare(player)
-        val media = MediaItem.Builder().setUri(stream.url.toString()).apply {
-            if (stream.hls) setMimeType(MimeTypes.APPLICATION_M3U8)
-            val subtitles = trackState.mediaSubtitles()
-            if (subtitles.isNotEmpty()) setSubtitleConfigurations(subtitles)
-        }.build()
-        player.setMediaItem(media, stream.startPositionMs.coerceAtLeast(0))
+        val start = stream.startPositionMs.coerceAtLeast(0)
+        if (preloaded == null) player.setMediaItem(playbackMediaItem(stream, trackState.mediaSubtitles()), start)
+        else player.setMediaSource(preloaded.handoff(), start)
         player.playWhenReady = play
         player.prepare()
     }
@@ -361,13 +361,31 @@ internal class PlaybackSession(
             view?.let { it.keepScreenOn = false; it.player = null }
             view = null
             player.release()
+            preloaded?.close()
         }
         reports.stop(last, after?.let { { it(last.position) } })
     }
 }
 
 @UnstableApi
-private class PlaybackRateRenderers(context: Context) : DefaultRenderersFactory(context) {
+internal fun playbackMediaItem(stream: EmbyStream, subtitles: List<MediaItem.SubtitleConfiguration>): MediaItem =
+    MediaItem.Builder().setUri(stream.url.toString()).apply {
+        if (stream.hls) setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (subtitles.isNotEmpty()) setSubtitleConfigurations(subtitles)
+    }.build()
+
+@UnstableApi
+internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
+    diskCache: PlaybackDiskCache, cacheBytes: Long, gate: PreloadReadGate? = null,
+): MediaSource.Factory {
+    val upstream = OkHttpDataSource.Factory(client.mediaClientFor(stream))
+    val source = diskCache.wrap(upstream, stream, cacheBytes)
+    return if (gate == null) DefaultMediaSourceFactory(source)
+    else ProgressiveMediaSource.Factory(gate.wrap(source)).setContinueLoadingCheckIntervalBytes(256 * 1024)
+}
+
+@UnstableApi
+internal class PlaybackRateRenderers(context: Context) : DefaultRenderersFactory(context) {
     @Volatile var pcmOnly = false
     @Volatile var configuredAudio: Format? = null
         private set

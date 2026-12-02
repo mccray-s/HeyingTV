@@ -343,16 +343,40 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         return true
     }
 
-    fun requestPlaybackItem(runId: Int, checkpoint: PlaybackCheckpoint, itemId: String): Boolean {
+    fun requestPlaybackItem(runId: Int, checkpoint: PlaybackCheckpoint, itemId: String,
+        prepared: PreparedNextEpisode? = null): Boolean {
         val connected = client ?: return false
         val active = playback?.takeIf { it.id == runId } ?: return false
         if (swap != null || prompt != null || active.recovery != null || itemId == active.stream.item.id) return false
         val item = playbackQueue.items.firstOrNull { it.id == itemId && it.playable } ?: return false
+        val start = item.forQueuePlayback()
         val pending = PlaybackSwap(active, checkpoint,
-            checkpoint.copy(positionMs = 0, choice = EmbyTrackChoice()), fallback = false, recover = false, item = item)
+            checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice()), fallback = false, recover = false, item = start)
         swap = pending
-        negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, EmbyTrackChoice())
+        if (prepared != null && prepared.target.runId == runId && prepared.target.itemId == itemId &&
+            prepared.stream.startPositionMs == start.positionMs && playbackQueue.nextAfter(active.stream.item.id)?.id == itemId) {
+            playbackNotice = null
+            pending.offers = prepared.offers
+            publishReplacement(pending, prepared.stream)
+        } else negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, EmbyTrackChoice())
         return true
+    }
+
+    suspend fun prepareNextEpisode(target: NextEpisodeTarget): PreparedNextEpisode? {
+        val connected = client ?: return null
+        val active = playback?.takeIf { it.id == target.runId && it.stream.item.kind == EmbyKind.EPISODE } ?: return null
+        val next = playbackQueue.nextAfter(active.stream.item.id)?.takeIf { it.id == target.itemId && it.playable } ?: return null
+        // A background failure must not interrupt the current video or prompt for transcoding.
+        val offers = try {
+            connected.offers(next.forQueuePlayback(), playbackProfile(),
+                diskCacheEnabled = target.cacheSize != PlaybackCacheSize.Off, forPreload = true)
+        } catch (_: IOException) {
+            return null
+        }
+        val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible } ?: return null
+        if (client !== connected || playback?.id != target.runId ||
+            playbackQueue.nextAfter(active.stream.item.id)?.id != target.itemId) return null
+        return PreparedNextEpisode(target, stream, offers)
     }
 
     fun retryPlaybackQueue() {
@@ -439,10 +463,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val stream = offer.stream
                 if (stream != null) {
                     if (stream.method == EmbyMethod.Transcode) consentedSources.add(consent)
-                    val recovery = pending.run.recovery ?: pending.from.takeUnless { pending.fallback || pending.recover }
-                    playbackReplacement = PlaybackRun(nextPlaybackId++, stream, pending.offers, pending.initialPosition.play,
-                        recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
-                        if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers)
+                    publishReplacement(pending, stream)
                 } else if (method == EmbyMethod.Transcode || consent in consentedSources) {
                     throw EmbyException(offer.reason ?: "Emby 未提供可用的视频转码流。")
                 } else {
@@ -455,6 +476,13 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 }
             }
         }
+    }
+
+    private fun publishReplacement(pending: PlaybackSwap, stream: EmbyStream) {
+        val recovery = pending.run.recovery ?: pending.from.takeUnless { pending.fallback || pending.recover }
+        playbackReplacement = PlaybackRun(nextPlaybackId++, stream, pending.offers, pending.initialPosition.play,
+            recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
+            if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers)
     }
 
     fun cancelPlaybackSwitch(runId: Int) {

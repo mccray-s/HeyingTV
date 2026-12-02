@@ -4,7 +4,15 @@ internal data class PlaybackQueue(
     val items: List<EmbyItem> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
-)
+) {
+    fun nextAfter(itemId: String): EmbyItem? {
+        val index = items.indexOfFirst { it.id == itemId }
+        return if (index < 0) null else items.getOrNull(index + 1)
+    }
+}
+
+/** Queue navigation starts a new episode; an explicit resume is a different action. */
+internal fun EmbyItem.forQueuePlayback(): EmbyItem = copy(positionMs = 0)
 
 /** Scans raw pages in server order. No adjacent item is exposed until membership is confirmed. */
 internal suspend fun loadPlaybackQueue(

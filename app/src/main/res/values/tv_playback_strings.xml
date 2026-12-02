@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tv_playback_diagnostics">视频信息</string>
+    <string name="tv_playback_preload_before_switch">切集前预读</string>
+    <string name="tv_playback_preload_megabytes">%1$s MB</string>
     <string name="tv_playback_play">播放</string>
     <string name="tv_playback_pause">暂停</string>
     <string name="tv_playback_close">关闭</string>

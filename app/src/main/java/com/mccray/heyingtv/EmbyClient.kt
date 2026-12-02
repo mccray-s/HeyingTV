@@ -64,6 +64,7 @@ internal class EmbyStream(
     internal val tracks: List<EmbyTrack>,
     internal val choice: EmbyTrackChoice,
     internal val diskCacheKey: String? = null,
+    internal val preloadEligible: Boolean = false,
 )
 
 /** Passwords are only sent during login; session tokens are never added to our URLs or errors. */
@@ -312,6 +313,7 @@ internal class EmbyClient private constructor(
         minimumMethod: EmbyMethod = EmbyMethod.DirectPlay,
         choice: EmbyTrackChoice = EmbyTrackChoice(),
         diskCacheEnabled: Boolean = false,
+        forPreload: Boolean = false,
     ): List<EmbyOffer> = coroutineScope {
         // Negotiate every version first; subsequent attempts can pin the user's chosen source.
         // Copy is an explicit codec, not AllowVideoStreamCopy (which is only permission).
@@ -322,7 +324,7 @@ internal class EmbyClient private constructor(
             .put("StartTimeTicks", item.positionMs.coerceIn(0, Long.MAX_VALUE / 10_000) * 10_000)
             .put("IsPlayback", true).put("AutoOpenLiveStream", false)
             .put("EnableDirectPlay", minimumMethod == EmbyMethod.DirectPlay)
-            .put("EnableDirectStream", !transcode).put("EnableTranscoding", true)
+            .put("EnableDirectStream", !transcode && !forPreload).put("EnableTranscoding", !forPreload)
             .put("AllowVideoStreamCopy", !transcode).put("AllowAudioStreamCopy", true)
             .put("AllowInterlacedVideoStreamCopy", false)
             .put("SubtitleStreamIndex", -1)
@@ -352,6 +354,7 @@ internal class EmbyClient private constructor(
             val container = source.optString("Container").lowercase()
             val remote = source.optBoolean("IsRemote") || container == "strm" ||
                 source.optString("Path").let { it.startsWith("http", true) || it.endsWith(".strm", true) }
+            val knownFileContainer = container in progressiveContainers
             if (minimumMethod == EmbyMethod.DirectPlay &&
                 (source.optBoolean("SupportsDirectPlay") || remote && source.optBoolean("SupportsDirectStream"))) {
                 method = EmbyMethod.DirectPlay
@@ -361,11 +364,14 @@ internal class EmbyClient private constructor(
                     .addQueryParameter("PlaySessionId", session).addQueryParameter("DeviceId", deviceId).build()
                 val mime = source.optString("MimeType").lowercase()
                 val knownHls = container in setOf("hls", "m3u8") || "mpegurl" in mime
-                val knownProgressive = container in setOf("mp4", "m4v", "mov", "mkv", "webm", "ts", "mpegts",
-                    "m2ts", "avi", "mpeg", "mpg") || mime.startsWith("video/") && "mpegurl" !in mime
-                // Probe only ambiguous remote sources, not known ordinary file types.
-                hls = knownHls || (!knownProgressive && remote && originalMediaClient.probeHls(url) == true)
+                val knownProgressive = knownFileContainer || mime.startsWith("video/") && "mpegurl" !in mime
+                // Speculative negotiation must not open an external URL to sniff its format.
+                hls = knownHls || (!forPreload && !knownProgressive && remote && originalMediaClient.probeHls(url) == true)
             } else {
+                if (forPreload) {
+                    offers.add(EmbyOffer(id, label, null, "此版本不能直接播放"))
+                    continue
+                }
                 val raw = source.stringOrNull("TranscodingUrl")
                 if (raw == null || !source.optBoolean("SupportsTranscoding")) {
                     offers.add(EmbyOffer(id, label, null, "此版本没有可用的${if (transcode) "视频转码" else "视频直拷"}方案"))
@@ -418,9 +424,12 @@ internal class EmbyClient private constructor(
             val cacheKey = if (revision != null && method == EmbyMethod.DirectPlay && !remote && !hls) {
                 playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
             } else null
+            val preloadEligible = method == EmbyMethod.DirectPlay && !hls && !remote && knownFileContainer &&
+                source.optString("Protocol").equals("File", true) && !source.optBoolean("IsInfiniteStream") &&
+                !source.optBoolean("IsLooping") && source.stringOrNull("LiveStreamId") == null
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
-                audioIndex, tracks, choice, cacheKey), null))
+                audioIndex, tracks, choice, cacheKey, preloadEligible), null))
         }
         revision?.cancel()
         if (offers.isEmpty()) throw EmbyException("没有匹配的媒体版本")
@@ -518,6 +527,10 @@ internal class EmbyClient private constructor(
     }
 }
 
+private val progressiveContainers = setOf(
+    "mp4", "m4v", "mov", "mkv", "webm", "ts", "mpegts", "m2ts", "avi", "mpeg", "mpg",
+)
+
 /** Only freshly negotiated, local static files have a reusable byte identity. */
 internal fun playbackDiskCacheKey(
     base: HttpUrl,
@@ -539,7 +552,7 @@ internal fun playbackDiskCacheKey(
     if (!source.optString("Protocol").equals("File", true) ||
         source.opt("IsRemote") != false ||
         path.isBlank() || path.startsWith("http", true) || path.endsWith(".strm", true) ||
-        container !in setOf("mp4", "m4v", "mov", "mkv", "webm", "ts", "mpegts", "m2ts", "avi", "mpeg", "mpg") ||
+        container !in progressiveContainers ||
         source.stringOrNull("LiveStreamId") != null || source.optBoolean("IsInfiniteStream") ||
         source.optBoolean("RequiresOpening") || source.optBoolean("RequiresClosing") ||
         source.optBoolean("IsLooping") || source.optLong("RunTimeTicks") <= 0 ||
