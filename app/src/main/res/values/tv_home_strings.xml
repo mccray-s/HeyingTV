@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_home_brand">鹤映</string>
+    <string name="tv_home_home">首页</string>
+    <string name="tv_home_library">全部媒体</string>
+    <string name="tv_home_search">搜索</string>
+    <string name="tv_home_settings">设置</string>
+    <string name="tv_home_loading">正在加载…</string>
+    <string name="tv_home_failed">首页暂时无法加载。</string>
+    <string name="tv_home_retry">重试加载</string>
+    <string name="tv_home_empty">暂无可显示的首页栏目。</string>
+    <string name="tv_home_section_empty">此栏目暂无内容</string>
+    <string name="tv_home_view_all">查看全部</string>
+    <string name="tv_home_view_count">查看全部 · %1$d</string>
+    <string name="tv_home_featured_details">查看详情</string>
+    <string name="tv_home_featured_indicator">精选第 %1$d 项，共 %2$d 项</string>
+</resources>

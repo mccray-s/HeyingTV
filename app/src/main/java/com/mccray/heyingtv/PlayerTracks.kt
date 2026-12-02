@@ -1,0 +1,208 @@
+package com.mccray.heyingtv
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import java.util.Locale
+import java.util.MissingResourceException
+
+@UnstableApi
+internal class PlayerTracks(private val stream: EmbyStream) {
+    private var rows by mutableStateOf<List<TrackRow>>(emptyList())
+    private var initial = true
+    var actual = EmbyTrackChoice()
+        private set
+
+    val attachedSidecar = stream.tracks.firstOrNull { it.index == stream.choice.subtitleIndex && canLoadSidecar(it) }
+
+    fun canLoadSidecar(track: EmbyTrack): Boolean =
+        track.playableAsSidecar && (stream.method != EmbyMethod.DirectPlay || track.external)
+
+    fun mediaSubtitles(): List<MediaItem.SubtitleConfiguration> = listOfNotNull(attachedSidecar?.let { track ->
+        val url = checkNotNull(track.sidecar)
+        MediaItem.SubtitleConfiguration.Builder(url.toString().toUri())
+            .setId("$SidecarPrefix${track.index}")
+            .setMimeType(track.mime)
+            .setLanguage(track.language)
+            .setLabel(track.label)
+            .build()
+    })
+
+    fun prepare(player: Player) {
+        if (stream.choice.subtitleIndex == SubtitleOff) disableSubtitles(player)
+    }
+
+    fun update(player: Player, tracks: Tracks): String? {
+        rows = buildList {
+            for ((groupIndex, group) in tracks.groups.withIndex()) {
+                if (group.type != C.TRACK_TYPE_AUDIO && group.type != C.TRACK_TYPE_TEXT) continue
+                for (i in 0 until group.length) add(TrackRow("local:$groupIndex:$i", group, i))
+            }
+        }
+        val previous = actual
+        val renderedAudio = rows.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.selected }
+        val renderedText = rows.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.selected }
+        actual = EmbyTrackChoice(
+            audioIndex = renderedAudio?.let { stream.audioStreamIndex ?: sourceFor(it)?.index },
+            subtitleIndex = if (renderedText != null) sourceFor(renderedText)?.index
+                else if (!tracks.isEmpty) SubtitleOff else null,
+        )
+        if (previous.audioIndex != actual.audioIndex) audioChanged = true
+        if (previous.subtitleIndex != actual.subtitleIndex) subtitleChanged = true
+        if (!initial || tracks.isEmpty) return null
+        initial = false
+        var failed = false
+        var builder = player.trackSelectionParameters.buildUpon()
+        if (stream.method == EmbyMethod.DirectPlay) stream.choice.audioIndex?.let { id ->
+            val row = rows.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.supported && sourceFor(it)?.index == id }
+            if (row != null) builder = apply(builder, row) else failed = true
+        }
+        val text = stream.choice.subtitleIndex
+        if (text != null && text != SubtitleOff) {
+            val row = rows.singleOrNull { it.type == C.TRACK_TYPE_TEXT && it.supported && sourceFor(it)?.index == text }
+            if (row != null) builder = apply(builder, row) else failed = true
+        }
+        player.trackSelectionParameters = builder.build()
+        return if (failed) "所选轨道无法与实际流唯一匹配，正在使用播放器默认选项。" else null
+    }
+
+    var audioChanged = false
+        private set
+    var subtitleChanged = false
+        private set
+
+    fun consumeEvents(onChange: (String) -> Unit) {
+        if (audioChanged) onChange("AudioTrackChange")
+        if (subtitleChanged) onChange("SubtitleTrackChange")
+        audioChanged = false
+        subtitleChanged = false
+    }
+
+    fun options(versions: List<EmbyOffer>, observed: Boolean = true): PlaybackOptions {
+        val rendered = rows.filter { it.type == C.TRACK_TYPE_AUDIO && it.supported }
+        val sourceAudio = stream.tracks.filterNot { it.subtitle }
+        val audio = if (stream.method != EmbyMethod.DirectPlay && rendered.size <= 1 && sourceAudio.isNotEmpty()) {
+            sourceAudio.map {
+                PlaybackOption("server:${it.index}", it.optionLabel(), it.optionDetail("切换后从当前位置继续"),
+                    selected = observed && actual.audioIndex == it.index)
+            }
+        } else rendered.mapIndexed { index, row -> option(row, index, "音轨", observed) }
+        val subtitles = rows.filter { it.type == C.TRACK_TYPE_TEXT && it.supported }
+        val external = stream.tracks.filter { canLoadSidecar(it) && it.index != attachedSidecar?.index }
+        val hasSubtitleChoice = subtitles.isNotEmpty() || external.isNotEmpty() || attachedSidecar != null
+        return PlaybackOptions(
+            versions = versions.versionOptions(stream.sourceId.takeIf { observed }),
+            audio = audio,
+            subtitles = if (!hasSubtitleChoice) emptyList() else
+                listOf(PlaybackOption(SubtitleOff.toString(), "关闭字幕",
+                    selected = observed && subtitles.none { it.selected } && (attachedSidecar == null || actual.subtitleIndex == SubtitleOff))) +
+                    subtitles.mapIndexed { index, row -> option(row, index, "字幕", observed) } +
+                    external.map { PlaybackOption("sidecar:${it.index}", it.optionLabel(), it.optionDetail("外挂字幕 · 从当前位置继续")) },
+        )
+    }
+
+    fun select(player: Player, group: PlaybackOptionGroup, id: String) {
+        if (group == PlaybackOptionGroup.SUBTITLE && id == SubtitleOff.toString()) {
+            disableSubtitles(player)
+            return
+        }
+        val type = if (group == PlaybackOptionGroup.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+        val row = rows.firstOrNull { it.id == id && it.type == type && it.supported } ?: return
+        if (!row.selected) player.trackSelectionParameters = apply(player.trackSelectionParameters.buildUpon(), row).build()
+    }
+
+    private fun option(row: TrackRow, index: Int, fallback: String, observed: Boolean): PlaybackOption {
+        val format = row.format
+        val source = sourceFor(row)
+        val label = source?.optionLabel() ?: listOfNotNull(safeTrackValue(format.label), safeTrackValue(format.language))
+            .distinct().joinToString(" · ").ifBlank { "$fallback ${index + 1}" }
+        val detail = listOfNotNull(safeTrackValue(sourceMime(format)?.substringAfter('/')),
+            format.channelCount.takeIf { it > 0 }?.let { "$it ch" }).joinToString(" · ").ifBlank { null }
+        return PlaybackOption(row.id, label, detail, selected = observed && row.selected)
+    }
+
+    private fun sourceFor(row: TrackRow): EmbyTrack? {
+        val sidecarIndex = row.format.id?.takeIf { it.startsWith(SidecarPrefix) }
+            ?.removePrefix(SidecarPrefix)?.toIntOrNull()
+        if (sidecarIndex != null) return stream.tracks.firstOrNull { it.subtitle && it.index == sidecarIndex }
+        val subtitle = row.type == C.TRACK_TYPE_TEXT
+        val matching = stream.tracks.filter { track ->
+            track.subtitle == subtitle && (!track.external || track.playableAsSidecar) && matches(row.format, track)
+        }
+        val titled = row.format.label?.let { title -> matching.singleOrNull { it.title.equals(title, true) } }
+        val match = titled ?: matching.singleOrNull() ?: return null
+        if (titled != null) return titled.takeIf {
+            rows.count { other -> other.type == row.type && matches(other.format, it) &&
+                it.title.equals(other.format.label, true) } == 1
+        }
+        // Container track IDs are not FFmpeg/Emby stream indexes; don't report a guessed correspondence.
+        return match.takeIf { rows.count { it.type == row.type && matches(it.format, match) } == 1 }
+    }
+}
+
+private const val SidecarPrefix = "emby-subtitle:"
+
+@UnstableApi
+private class TrackRow(val id: String, val group: Tracks.Group, val index: Int) {
+    val format: Format get() = group.getTrackFormat(index)
+    val type: Int get() = group.type
+    val selected: Boolean get() = group.isTrackSelected(index)
+    val supported: Boolean get() = group.isTrackSupported(index)
+}
+
+@UnstableApi
+private fun apply(builder: androidx.media3.common.TrackSelectionParameters.Builder, row: TrackRow) =
+    builder.setTrackTypeDisabled(row.type, false).setOverrideForType(TrackSelectionOverride(row.group.mediaTrackGroup, row.index))
+
+private fun disableSubtitles(player: Player) {
+    player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+}
+
+@UnstableApi
+private fun sourceMime(format: Format): String? =
+    if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs else format.sampleMimeType
+
+@UnstableApi
+private fun matches(format: Format, track: EmbyTrack): Boolean {
+    val mime = sourceMime(format) ?: return false
+    if (track.mime != mime && !((track.codec == "dts" || track.codec == "dca") && mime.startsWith("audio/vnd.dts"))) return false
+    val language = normalizedTrackLanguage(format.language)
+    val expected = normalizedTrackLanguage(track.language)
+    if (language != null && expected != null && language != expected) return false
+    return track.channels == null || format.channelCount <= 0 || track.channels == format.channelCount
+}
+
+private fun normalizedTrackLanguage(language: String?): String? {
+    val code = language?.lowercase()?.substringBefore('-')?.takeUnless { it == "und" || it.isEmpty() } ?: return null
+    return if (code.length == 2) try { Locale.forLanguageTag(code).isO3Language } catch (_: MissingResourceException) { code }
+    else when (code) { "chi" -> "zho"; "ger" -> "deu"; "fre" -> "fra"; else -> code }
+}
+
+private fun EmbyTrack.optionLabel(): String {
+    val role = safeTrackValue(title) ?: return label
+    val code = safeTrackValue(language)?.takeUnless { it.equals("und", ignoreCase = true) }
+    val name = code?.let {
+        Locale.forLanguageTag(it).displayLanguage.ifBlank { it }
+    }
+    return if (name == null || role.contains(name, ignoreCase = true)) role else "$name · $role"
+}
+
+private fun EmbyTrack.optionDetail(hint: String) = listOfNotNull(
+    safeTrackValue(codec)?.uppercase(Locale.ROOT),
+    channels?.let { "$it ch" },
+    hint,
+).joinToString(" · ")
+
+private fun safeTrackValue(value: String?): String? = value?.takeIf {
+    it.isNotBlank() && '/' !in it && '\\' !in it && "token=" !in it && "api_key" !in it
+}?.filterNot { it.isISOControl() }?.take(100)

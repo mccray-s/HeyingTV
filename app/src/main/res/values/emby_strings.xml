@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="emby_address">服务器地址</string>
+    <string name="emby_address_hint">https://域名:端口/路径</string>
+    <string name="emby_username">用户名</string>
+    <string name="emby_password">密码</string>
+    <string name="emby_http_notice">HTTP 不加密，仅建议在可信的局域网使用。登录后记住服务器，不保存密码。</string>
+    <string name="emby_connecting">正在连接…</string>
+    <string name="emby_login">登录</string>
+    <string name="emby_settings_title">设置 · 设备与账号</string>
+    <string name="emby_retry">重试</string>
+    <string name="emby_sign_out">退出登录</string>
+    <string name="emby_transcode_title">允许视频转码？</string>
+    <string name="emby_transcode_reason">Emby 未提供可用的直放或视频原样供流。</string>
+    <string name="emby_transcode_notice">转码会增加服务器负载，且可能降低画质或失去 HDR。</string>
+    <string name="emby_transcode_allow">本次允许</string>
+    <string name="emby_cancel">取消</string>
+</resources>

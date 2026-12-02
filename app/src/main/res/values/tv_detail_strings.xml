@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_detail_next">将播：%1$s</string>
+    <string name="tv_detail_source">片源：%1$s</string>
+    <string name="tv_detail_play">播放</string>
+    <string name="tv_detail_resume">继续播放</string>
+    <string name="tv_detail_resume_remaining">继续播放 · 剩余 %1$s</string>
+    <string name="tv_detail_versions">媒体版本</string>
+    <string name="tv_detail_saving">正在更新收藏…</string>
+    <string name="tv_detail_saved">已收藏</string>
+    <string name="tv_detail_favorite">收藏</string>
+    <string name="tv_detail_auto">自动（由服务器协商）</string>
+    <string name="tv_detail_seasons">分季</string>
+    <string name="tv_detail_episodes">选集</string>
+    <string name="tv_detail_episodes_loading">正在加载选集…</string>
+    <string name="tv_detail_episodes_empty">这一季还没有可播放的剧集。</string>
+    <string name="tv_detail_loading_more">正在加载更多…</string>
+    <string name="tv_detail_cast">演员</string>
+    <string name="tv_detail_similar">类似作品</string>
+</resources>

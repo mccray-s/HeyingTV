@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_browse_search_title">搜索</string>
+    <string name="tv_browse_all_title">全部媒体</string>
+    <string name="tv_browse_latest_title">%1$s · 最近加入</string>
+    <string name="tv_browse_loaded_total">已加载 %1$d / %2$d</string>
+    <string name="tv_browse_loaded">已加载 %1$d</string>
+    <string name="tv_browse_query_label">搜索影片、剧集</string>
+    <string name="tv_browse_query_hint">输入关键词</string>
+    <string name="tv_browse_search_action">搜索</string>
+    <string name="tv_browse_search_prompt">输入关键词并搜索</string>
+    <string name="tv_browse_loading">正在加载…</string>
+    <string name="tv_browse_load_failed">暂时无法加载媒体</string>
+    <string name="tv_browse_more_failed">后续媒体加载失败，已有内容仍可打开</string>
+    <string name="tv_browse_retry">重试</string>
+    <string name="tv_browse_retry_more">重试加载</string>
+    <string name="tv_browse_return">返回</string>
+    <string name="tv_browse_no_results">没有找到相关媒体，请尝试其他关键词</string>
+    <string name="tv_browse_empty">这个媒体库还没有内容</string>
+    <string name="tv_browse_end">已加载全部媒体</string>
+</resources>

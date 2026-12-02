@@ -1,0 +1,94 @@
+package com.mccray.heyingtv.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlaybackSeekPreviewTest {
+    @Test fun shortPressCommitsOneStepOnlyOnMatchingRelease() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1, 25_000, 100_000)
+        assertEquals(35_000L, preview.positionMs)
+        assertNull(preview.keyUp(false, 1))
+        assertEquals(35_000L, preview.keyUp(true, 1))
+        assertNull(preview.positionMs)
+        assertNull(preview.keyUp(true, 1))
+    }
+
+    @Test fun repeatsPreviewAgainstPressBaselineAndCommitExactlyOnce() {
+        val preview = PlaybackSeekPreview()
+        val commits = mutableListOf<Long>()
+        preview.keyDown(true, 0, 1, 20_000, 100_000)
+        preview.keyDown(true, 1, 1, 21_000, 100_000)
+        preview.keyDown(true, 2, 1, 22_000, 100_000)
+        assertEquals(50_000L, preview.positionMs)
+        assertTrue(commits.isEmpty())
+        preview.keyUp(true, 1)?.let(commits::add)
+        preview.keyUp(true, 1)?.let(commits::add)
+        assertEquals(listOf(50_000L), commits)
+    }
+
+    @Test fun cancellationRejectsReleaseAndOrphanRepeatsButAllowsNewPress() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1, 20_000, 100_000)
+        assertTrue(preview.cancel())
+        assertFalse(preview.cancel())
+        preview.keyDown(true, 1, 1, 20_000, 100_000)
+        assertNull(preview.positionMs)
+        assertNull(preview.keyUp(true, 1))
+        preview.keyDown(false, 0, 2, 20_000, 100_000)
+        assertNull(preview.keyUp(false, 1))
+        assertEquals(10_000L, preview.keyUp(false, 2))
+    }
+
+    @Test fun canceledAndroidReleaseDoesNotCommit() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1, 20_000, 100_000)
+        assertNull(preview.keyUp(true, 1, canceled = true))
+        preview.keyDown(true, 1, 1, 20_000, 100_000)
+        assertNull(preview.positionMs)
+    }
+
+    @Test fun endpointsClampWithoutOverflowOrRebasing() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1, Long.MAX_VALUE - 5, Long.MAX_VALUE)
+        preview.keyDown(true, 1, 1, 0, Long.MAX_VALUE)
+        assertEquals(Long.MAX_VALUE, preview.keyUp(true, 1))
+        preview.keyDown(false, 0, 2, 5, 100_000)
+        preview.keyDown(false, 1, 2, 50_000, 100_000)
+        assertEquals(0L, preview.keyUp(false, 2))
+    }
+
+    @Test fun canceledTouchCannotBeRevivedByMovesOrUpAndOldUpCannotFinishNewTouch() {
+        val preview = PlaybackSeekPreview()
+        val old = preview.touchDown(40_000, 100_000)
+        preview.cancel()
+        preview.touchMove(old, 60_000)
+        assertNull(preview.touchUp(old))
+        assertNull(preview.positionMs)
+        val current = preview.touchDown(90_000, 100_000)
+        assertNull(preview.touchUp(old))
+        preview.touchCancel(old)
+        preview.touchMove(current, 110_000)
+        assertEquals(100_000L, preview.touchUp(current))
+        assertNull(preview.touchUp(current))
+    }
+
+    @Test fun losingRemoteFocusDoesNotCancelAnActiveTouchDrag() {
+        val preview = PlaybackSeekPreview()
+        val touch = preview.touchDown(20_000, 100_000)
+        preview.cancelRemote()
+        preview.touchMove(touch, 70_000)
+        assertEquals(70_000L, preview.touchUp(touch))
+    }
+
+    @Test fun touchReplacesKeyPreviewWithoutCommittingOldKey() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1, 20_000, 100_000)
+        val touch = preview.touchDown(80_000, 100_000)
+        assertNull(preview.keyUp(true, 1))
+        assertEquals(80_000L, preview.touchUp(touch))
+    }
+}

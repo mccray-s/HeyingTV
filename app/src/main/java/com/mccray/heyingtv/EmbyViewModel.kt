@@ -1,0 +1,887 @@
+package com.mccray.heyingtv
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.os.Build
+import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import javax.net.ssl.SSLHandshakeException
+import java.io.IOException
+import java.net.SocketTimeoutException
+
+internal sealed class EmbyRoute(val key: Int) {
+    var focusAnchor by mutableStateOf<com.mccray.heyingtv.ui.FocusAnchor?>(null)
+
+    class Home(key: Int) : EmbyRoute(key) {
+        var data by mutableStateOf(Dashboard())
+        val sectionCursors = mutableMapOf<String, PageCursor>()
+        val sectionJobs = mutableMapOf<String, Job>()
+    }
+
+    class Browse(key: Int, val library: EmbyItem? = null, val search: Boolean = false, val latest: Boolean = false) : EmbyRoute(key) {
+        var page by mutableStateOf(BrowsePage())
+        val pagination = PageLedger()
+        var pageRequest: Job? = null
+    }
+
+    class Details(key: Int, val entry: EmbyItem) : EmbyRoute(key) {
+        var page by mutableStateOf(DetailPage(entry))
+        val episodePagination = PageLedger()
+        var episodeRequest: Job? = null
+        var detailRequest: Job? = null
+        var seasonsRequest: Job? = null
+        var similarRequest: Job? = null
+        var favoriteRequest: Job? = null
+        var versionRequest: Job? = null
+    }
+
+    class Settings(key: Int) : EmbyRoute(key)
+}
+
+internal data class PlaybackPrompt(
+    val item: EmbyItem,
+    val sourceId: String,
+    val reason: String?,
+    val choice: EmbyTrackChoice,
+    val offers: List<EmbyOffer>,
+)
+
+internal enum class SessionPhase { Restoring, SignedOut, SignedIn, RestoreFailed }
+
+internal class EmbyViewModel(application: Application) : AndroidViewModel(application) {
+    var client by mutableStateOf<EmbyClient?>(null)
+        private set
+    var sessionPhase by mutableStateOf(SessionPhase.Restoring)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+    val versionUnavailable get() = error == VersionUnavailable
+    var route by mutableStateOf<EmbyRoute>(EmbyRoute.Home(0))
+        private set
+    var prompt by mutableStateOf<PlaybackPrompt?>(null)
+        private set
+    var playback by mutableStateOf<PlaybackRun?>(null)
+        private set
+    var playbackReplacement by mutableStateOf<PlaybackRun?>(null)
+        private set
+    var playbackNotice by mutableStateOf<String?>(null)
+        private set
+    var playbackQueue by mutableStateOf(PlaybackQueue())
+        private set
+    private var queueJob: Job? = null
+    private var queueGeneration = 0
+    private var swap by mutableStateOf<PlaybackSwap?>(null)
+    val playbackSwitching get() = swap != null
+    private var swapJob: Job? = null
+    private var resumeRefresh: Job? = null
+    private var nextPlaybackId = 1
+    private val consentedSources = mutableSetOf<Pair<String, String>>()
+
+    private var profile: JSONObject? = null
+    private val backStack = ArrayDeque<EmbyRoute>()
+    private var nextKey = 1
+    private var requestJob: Job? = null
+    private var homeRequest: Job? = null
+    private var expirationRequest: Job? = null
+    private val sectionSlots = Semaphore(2)
+    private val sessions = EmbySessionStore(application)
+
+    @SuppressLint("HardwareIds") // Emby 用应用签名作用域的 ID 区分播放设备。
+    private val deviceId = Settings.Secure.getString(application.contentResolver, Settings.Secure.ANDROID_ID)
+
+    init { restoreSession() }
+
+    fun retryRestore() {
+        if (sessionPhase == SessionPhase.RestoreFailed) restoreSession()
+    }
+
+    private fun restoreSession() {
+        sessionPhase = SessionPhase.Restoring
+        error = null
+        viewModelScope.launch {
+            val session = try {
+                withContext(Dispatchers.IO) { sessions.read() }
+            } catch (failure: EmbySessionStorageException) {
+                error = failure.message
+                sessionPhase = SessionPhase.RestoreFailed
+                return@launch
+            }
+            if (session == null) {
+                sessionPhase = SessionPhase.SignedOut
+            } else {
+                val connected = EmbyClient.restore(session, deviceId, Build.MODEL)
+                client = connected
+                sessionPhase = SessionPhase.SignedIn
+                requestHome(connected, route as EmbyRoute.Home)
+            }
+        }
+    }
+
+    fun connect(address: String, username: String, password: String) = request {
+        val authenticated = EmbyClient.connect(address, username, password, deviceId, Build.MODEL)
+        client = authenticated
+        val saveWarning = try {
+            withContext(Dispatchers.IO) { sessions.save(authenticated.session()) }
+            null
+        } catch (failure: EmbySessionStorageException) {
+            failure.message
+        }
+        sessionPhase = SessionPhase.SignedIn
+        error = saveWarning
+        requestHome(authenticated, route as EmbyRoute.Home)
+    }
+
+    fun openEntry(item: EmbyItem) {
+        when (item.kind) {
+            EmbyKind.LIBRARY -> enter(EmbyRoute.Browse(nextKey++, library = item))
+            else -> enter(EmbyRoute.Details(nextKey++, item))
+        }
+    }
+
+    fun openBrowse(search: Boolean = false) {
+        enter(EmbyRoute.Browse(nextKey++, search = search))
+    }
+
+    fun openLatestLibrary(library: EmbyItem) {
+        enter(EmbyRoute.Browse(nextKey++, library = library, latest = true))
+    }
+
+    fun openSettings() = enter(EmbyRoute.Settings(nextKey++))
+
+    fun back(): Int? {
+        if (route is EmbyRoute.Settings && busy) return null
+        val previous = backStack.removeLastOrNull() ?: return null
+        cancelRequest()
+        cancelRoute(route)
+        error = null
+        val popped = route.key
+        route = previous
+        return popped
+    }
+
+    fun refresh() {
+        val connected = client ?: return
+        val current = route
+        when (current) {
+            is EmbyRoute.Home -> requestHome(connected, current)
+            is EmbyRoute.Browse -> if (!current.search || current.page.query.isNotBlank()) {
+                if (current.page.initial != LoadPhase.Loading) startBrowse(connected, current, current.page.query)
+            }
+            is EmbyRoute.Details -> loadDetails(connected, current)
+            is EmbyRoute.Settings -> Unit
+        }
+    }
+
+    fun search(term: String) {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Browse ?: return
+        if (!current.search) return
+        val query = term.trim()
+        if (query == current.page.query && current.page.initial in setOf(LoadPhase.Loading, LoadPhase.Ready)) return
+        startBrowse(connected, current, query)
+    }
+
+    fun loadMore() = nextPage(retry = false)
+    fun retryMore() = nextPage(retry = true)
+
+    private fun nextPage(retry: Boolean) {
+        val connected = client ?: return
+        val phase = if (retry) AppendPhase.Failed else AppendPhase.Idle
+        when (val current = route) {
+            is EmbyRoute.Browse -> if (current.page.append == phase) loadBrowse(connected, current, append = true)
+            is EmbyRoute.Details -> if (current.page.episodesAppend == phase) loadEpisodes(connected, current, append = true)
+            else -> Unit
+        }
+    }
+
+    fun loadHomeSection(id: String) = requestHomeSection(id, retry = false)
+    fun retryHomeSection(id: String) = requestHomeSection(id, retry = true)
+
+    private fun requestHomeSection(id: String, retry: Boolean) {
+        val home = route as? EmbyRoute.Home ?: return
+        val connected = client ?: return
+        val section = home.data.sections.firstOrNull { it.id == id } ?: return
+        if (section.loading || (section.error != null) != retry || section.loaded && !section.hasMore && !retry) return
+        updateSection(home, id) { it.copy(loading = true, error = null) }
+        home.sectionJobs[id] = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val limit = if (section.kind == EmbySectionKind.SPOTLIGHT) 8 else HomePageSize
+                val result = sectionSlots.withPermit {
+                    nextVisiblePage(section.items, home.sectionCursors[id] ?: PageCursor()) { start ->
+                        connected.sectionItems(section, start, limit)
+                    }
+                }
+                if (client !== connected) return@launch
+                home.sectionCursors[id] = result.cursor
+                val updated = section.copy(items = result.items, loaded = true, loading = false, error = null,
+                    hasMore = section.kind != EmbySectionKind.SPOTLIGHT && result.hasMore,
+                    totalCount = result.totalCount)
+                home.data = home.data.copy(sections = applyHomeSection(home.data, updated))
+            } catch (failure: IOException) {
+                if (!handleAuthentication(connected, failure) && client === connected) {
+                    updateSection(home, id) { it.copy(loading = false, error = failure.safeNetworkMessage()) }
+                }
+            } finally {
+                if (home.sectionJobs[id] === currentCoroutineContext()[Job]) home.sectionJobs.remove(id)
+            }
+        }.also { it.start() }
+    }
+
+    fun toggleFavorite() {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Details ?: return
+        val item = current.page.item
+        if (current.favoriteRequest?.isActive == true) return
+        current.page = current.page.copy(favoriteBusy = true, favoriteError = null)
+        current.favoriteRequest = viewModelScope.launch {
+            try {
+                val favorite = connected.setFavorite(item.id, !item.favorite)
+                if (client !== connected) return@launch
+                fun update(screen: EmbyRoute) = updateItem(screen, item.id) { it.copy(favorite = favorite) }
+                backStack.forEach(::update)
+                update(route)
+                if (favorite == item.favorite) current.page = current.page.copy(favoriteError = "Emby 未更新收藏状态。")
+            } catch (failure: IOException) {
+                if (!handleAuthentication(connected, failure)) current.page = current.page.copy(favoriteError = failure.safeNetworkMessage())
+            } finally {
+                current.page = current.page.copy(favoriteBusy = false)
+            }
+        }
+    }
+
+    fun selectSeason(seasonId: String) {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Details ?: return
+        if (current.page.seasonId == seasonId || current.page.seasons.none { it.id == seasonId }) return
+        startEpisodes(connected, current, seasonId)
+    }
+
+    private fun enter(destination: EmbyRoute) {
+        if (playback != null || prompt != null) return
+        cancelRequest()
+        backStack.addLast(route)
+        route = destination
+        error = null
+        if (destination !is EmbyRoute.Browse || !destination.search) refresh()
+    }
+
+    fun selectVideoVersion(id: String?) {
+        val details = route as? EmbyRoute.Details ?: return
+        val versions = details.page.videoVersions ?: return
+        if (versions.itemId == details.page.playItem?.id && (id == null || versions.options.any { it.id == id })) {
+            details.page = details.page.copy(videoVersions = versions.copy(selectedId = id))
+            if (versionUnavailable) error = null
+        }
+    }
+
+    private class PlaybackSwap(val run: PlaybackRun, val from: PlaybackCheckpoint,
+        val initialPosition: PlaybackCheckpoint, val fallback: Boolean, val recover: Boolean,
+        val item: EmbyItem = run.stream.item,
+        var offers: List<EmbyOffer> = run.offers)
+
+    fun select(item: EmbyItem) {
+        val connected = client ?: return
+        if (playback != null || prompt != null) return
+        val preferred = (route as? EmbyRoute.Details)?.page?.videoVersions?.takeIf { it.itemId == item.id }?.selectedId
+        request {
+            val offers = connected.offers(item, playbackProfile())
+            val selected = if (preferred == null) offers.first() else offers.firstOrNull { it.sourceId == preferred }
+                ?: throw EmbyException(VersionUnavailable)
+            if (selected.stream == null) prompt = PlaybackPrompt(item, selected.sourceId, selected.reason, EmbyTrackChoice(), offers)
+            else openPlayback(selected.stream, offers)
+        }
+    }
+
+    fun confirmTranscode(confirmation: PlaybackPrompt) {
+        val connected = client ?: return
+        if (prompt !== confirmation) return
+        val pending = swap
+        if (pending == null) {
+            request {
+                prompt = null
+                val result = connected.offers(confirmation.item, playbackProfile(), confirmation.sourceId,
+                    EmbyMethod.Transcode, confirmation.choice).single()
+                val stream = result.stream ?: throw EmbyException(result.reason ?: "Emby 未提供可用的视频转码流。")
+                openPlayback(stream, confirmation.offers)
+                consentedSources.add(stream.item.id to stream.sourceId)
+            }
+        } else {
+            prompt = null
+            negotiateSwap(connected, pending, confirmation.sourceId, EmbyMethod.Transcode, confirmation.choice)
+        }
+    }
+
+    fun requestPlaybackSwitch(runId: Int, checkpoint: PlaybackCheckpoint, sourceId: String, choice: EmbyTrackChoice): Boolean {
+        val connected = client ?: return false
+        val active = playback?.takeIf { it.id == runId } ?: return false
+        if (swap != null || prompt != null || active.offers.none { it.sourceId == sourceId }) return false
+        val pending = PlaybackSwap(active, checkpoint, checkpoint, fallback = false, recover = false)
+        swap = pending
+        val minimum = if (checkpoint.sourceId == sourceId) checkpoint.method else EmbyMethod.DirectPlay
+        negotiateSwap(connected, pending, sourceId, minimum, choice)
+        return true
+    }
+
+    fun requestPlaybackItem(runId: Int, checkpoint: PlaybackCheckpoint, itemId: String): Boolean {
+        val connected = client ?: return false
+        val active = playback?.takeIf { it.id == runId } ?: return false
+        if (swap != null || prompt != null || active.recovery != null || itemId == active.stream.item.id) return false
+        val item = playbackQueue.items.firstOrNull { it.id == itemId && it.playable } ?: return false
+        val pending = PlaybackSwap(active, checkpoint,
+            checkpoint.copy(positionMs = 0, choice = EmbyTrackChoice()), fallback = false, recover = false, item = item)
+        swap = pending
+        negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, EmbyTrackChoice())
+        return true
+    }
+
+    fun retryPlaybackQueue() {
+        if (playbackQueue.loading || playbackQueue.error == null) return
+        playback?.let { loadQueue(it.stream.item, preserve = true) }
+    }
+
+    private fun loadQueue(item: EmbyItem, preserve: Boolean = false) {
+        val connected = client ?: return
+        queueJob?.cancel()
+        val generation = ++queueGeneration
+        playbackQueue = PlaybackQueue(if (preserve) playbackQueue.items else listOf(item),
+            loading = item.kind == EmbyKind.EPISODE)
+        if (item.kind != EmbyKind.EPISODE) return
+        queueJob = viewModelScope.launch {
+            try {
+                loadPlaybackQueue(item, connected::details,
+                    { series, start, limit -> connected.episodes(series, null, start, limit) }) { items ->
+                    if (generation == queueGeneration && client === connected && playback != null) {
+                        playbackQueue = PlaybackQueue(items, loading = true)
+                    }
+                }
+                if (generation == queueGeneration && client === connected && playback != null) {
+                    playbackQueue = playbackQueue.copy(loading = false)
+                }
+            } catch (failure: IOException) {
+                if (generation == queueGeneration && client === connected && playback != null &&
+                    !handleAuthentication(connected, failure)) {
+                    playbackQueue = playbackQueue.copy(loading = false, error = failure.safeNetworkMessage())
+                }
+            }
+        }
+    }
+
+    private fun clearPlaybackQueue() {
+        ++queueGeneration
+        queueJob?.cancel()
+        queueJob = null
+        playbackQueue = PlaybackQueue()
+    }
+
+    fun playbackSourceFailed(runId: Int, checkpoint: PlaybackCheckpoint) {
+        val connected = client ?: return
+        val active = playback?.takeIf { it.id == runId } ?: return
+        if (swap != null || active.recovery != null || checkpoint.method == EmbyMethod.Transcode) return
+        val pending = PlaybackSwap(active, checkpoint, checkpoint, fallback = true, recover = false)
+        swap = pending
+        if (checkpoint.method == EmbyMethod.DirectPlay) {
+            negotiateSwap(connected, pending, checkpoint.sourceId, EmbyMethod.DirectStream, checkpoint.choice)
+        } else if ((active.stream.item.id to checkpoint.sourceId) in consentedSources) {
+            negotiateSwap(connected, pending, checkpoint.sourceId, EmbyMethod.Transcode, checkpoint.choice)
+        } else prompt = PlaybackPrompt(active.stream.item.copy(positionMs = checkpoint.positionMs), checkpoint.sourceId,
+            "保留原视频的播放方式仍不可用。", checkpoint.choice, active.offers)
+    }
+
+    fun retryPlaybackSource(runId: Int, checkpoint: PlaybackCheckpoint): Boolean {
+        val connected = client ?: return false
+        val active = playback?.takeIf { it.id == runId } ?: return false
+        if (swap != null || prompt != null) return false
+        val target = active.recovery ?: checkpoint
+        val pending = PlaybackSwap(active, checkpoint, target, fallback = false, recover = true,
+            item = active.recoveryItem ?: active.stream.item, offers = active.recoveryOffers ?: active.offers)
+        swap = pending
+        negotiateSwap(connected, pending, target.sourceId, target.method, target.choice)
+        return true
+    }
+
+    private fun negotiateSwap(connected: EmbyClient, pending: PlaybackSwap, sourceId: String?,
+        method: EmbyMethod, choice: EmbyTrackChoice) {
+        playbackNotice = null
+        swapJob = viewModelScope.launch {
+            val item = pending.item.copy(positionMs = pending.initialPosition.positionMs)
+            try {
+                val profile = playbackProfile()
+                val offers = connected.offers(item, profile, sourceId, method, choice)
+                if (sourceId == null) pending.offers = offers
+                var offer = if (sourceId == null) offers.first() else offers.single()
+                val consent = item.id to offer.sourceId
+                if (offer.stream == null && method != EmbyMethod.Transcode && consent in consentedSources) {
+                    offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice).single()
+                }
+                if (swap !== pending || client !== connected) return@launch
+                val stream = offer.stream
+                if (stream != null) {
+                    if (stream.method == EmbyMethod.Transcode) consentedSources.add(consent)
+                    val recovery = pending.run.recovery ?: pending.from.takeUnless { pending.fallback || pending.recover }
+                    playbackReplacement = PlaybackRun(nextPlaybackId++, stream, pending.offers, pending.initialPosition.play,
+                        recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
+                        if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers)
+                } else if (method == EmbyMethod.Transcode || consent in consentedSources) {
+                    throw EmbyException(offer.reason ?: "Emby 未提供可用的视频转码流。")
+                } else {
+                    prompt = PlaybackPrompt(item, offer.sourceId, offer.reason, choice, pending.offers)
+                }
+            } catch (failure: IOException) {
+                if (swap === pending && !handleAuthentication(connected, failure)) {
+                    playbackNotice = failure.safeNetworkMessage()
+                    swap = null
+                }
+            }
+        }
+    }
+
+    fun cancelPlaybackSwitch(runId: Int) {
+        if (swap?.run?.id != runId || playbackReplacement != null) return
+        clearSwap()
+    }
+
+    fun commitPlaybackSwitch(runId: Int, replacementId: Int) {
+        val replacement = playbackReplacement?.takeIf { it.id == replacementId } ?: return
+        if (playback?.id != runId || swap?.run?.id != runId) return
+        clearSwap()
+        playback = replacement
+        if (playbackQueue.items.none { it.id == replacement.stream.item.id }) loadQueue(replacement.stream.item)
+    }
+
+    fun playbackReady(runId: Int) {
+        val current = playback ?: return
+        if (current.id == runId && current.recovery != null) {
+            playback = current.copy(recovery = null, recoveryItem = null, recoveryOffers = null)
+        }
+    }
+
+    fun playbackAuthenticationFailed(owner: EmbyClient) {
+        if (client === owner) expireSession()
+    }
+
+    fun closePlayback(runId: Int) {
+        val itemId = playback?.takeIf { it.id == runId }?.stream?.item?.id ?: return
+        clearSwap()
+        clearPlaybackQueue()
+        playback = null
+        playbackNotice = null
+        consentedSources.clear()
+        val connected = client ?: return
+        resumeRefresh?.cancel()
+        resumeRefresh = viewModelScope.launch {
+            coroutineScope {
+                val fresh = async {
+                    try { connected.details(itemId) }
+                    catch (failure: IOException) { handleAuthentication(connected, failure); null }
+                }
+                val home = (route as? EmbyRoute.Home) ?: backStack.filterIsInstance<EmbyRoute.Home>().firstOrNull()
+                val resume = home?.data?.sections.orEmpty().filter {
+                    it.kind == EmbySectionKind.CONTINUE && it.loaded && !it.loading
+                }.associateWith { section ->
+                    async {
+                        try { sectionSlots.withPermit { connected.sectionItems(section, 0, HomePageSize) } }
+                        catch (failure: IOException) {
+                            handleAuthentication(connected, failure)
+                            null
+                        }
+                    }
+                }
+                val details = route as? EmbyRoute.Details
+                val previousPlayItem = details?.page?.playItem?.id
+                fresh.await()?.let { updated ->
+                    if (client !== connected) return@coroutineScope
+                    fun update(screen: EmbyRoute) = updateItem(screen, updated.id) {
+                        it.copy(positionMs = updated.positionMs, played = updated.played, favorite = updated.favorite)
+                    }
+                    backStack.forEach(::update)
+                    update(route)
+                    if (details != null && details.page.playItem?.id != previousPlayItem) discoverVersions(connected, details)
+                }
+                if (home != null) for ((section, response) in resume) {
+                    val first = response.await() ?: continue
+                    updateSection(home, section.id) {
+                        if (!it.loading && (home.sectionCursors[it.id]?.start ?: 0) <= HomePageSize) {
+                            home.sectionCursors[it.id] = PageCursor(first.consumed, first.rawIds)
+                            it.copy(items = first.items, hasMore = first.hasMore, totalCount = first.totalCount)
+                        } else it.copy(items = appendDistinct(first.items, it.items.filterNot { existing ->
+                            existing.id == itemId && first.items.none { row -> row.id == itemId }
+                        }))
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissPrompt() {
+        swap?.run?.id?.let(::cancelPlaybackSwitch) ?: run { prompt = null }
+    }
+
+    fun disconnect() {
+        val connected = client ?: return
+        request {
+            withContext(Dispatchers.IO) { sessions.clear() }
+            resetSession()
+            viewModelScope.launch {
+                try {
+                    connected.logout()
+                } catch (_: IOException) {
+                    // 本地已退出；不能把失败的服务器响应或请求地址写进日志。
+                }
+            }
+        }
+    }
+
+    private fun openPlayback(stream: EmbyStream, offers: List<EmbyOffer>) {
+        prompt = null
+        error = null
+        playbackNotice = null
+        consentedSources.clear()
+        resumeRefresh?.cancel()
+        playback = PlaybackRun(nextPlaybackId++, stream, offers)
+        loadQueue(stream.item)
+    }
+
+    private fun clearSwap() {
+        swapJob?.cancel()
+        swapJob = null
+        swap = null
+        playbackReplacement = null
+        prompt = null
+    }
+
+    private fun requestHome(connected: EmbyClient, home: EmbyRoute.Home) {
+        if (homeRequest?.isActive == true) return
+        if (home.data.sections.isEmpty()) home.data = home.data.copy(initial = LoadPhase.Loading, initialError = null)
+        homeRequest = viewModelScope.launch {
+            try {
+                loadHome(connected, home)
+            } catch (failure: IOException) {
+                if (client !== connected) return@launch
+                if (!handleAuthentication(connected, failure)) {
+                    home.data = if (home.data.sections.isEmpty()) {
+                        home.data.copy(initial = LoadPhase.Failed, initialError = failure.safeNetworkMessage())
+                    } else home.data.copy(warning = failure.safeNetworkMessage())
+                }
+            }
+        }
+    }
+
+    private suspend fun loadHome(connected: EmbyClient, home: EmbyRoute.Home) {
+        val configuration = connected.homeSections()
+        cancelSections(home)
+        home.sectionCursors.clear()
+        home.data = Dashboard(configuration.sections, configuration.warning, LoadPhase.Ready, defaultLayout = configuration.defaultLayout)
+    }
+
+    private fun startBrowse(connected: EmbyClient, browse: EmbyRoute.Browse, term: String) {
+        browse.pageRequest?.cancel()
+        browse.pagination.reset(PageScope(browse.key, term))
+        if (browse.focusAnchor?.itemId != null) browse.focusAnchor = null
+        browse.page = BrowsePage(query = term)
+        if (!browse.search || term.isNotEmpty()) loadBrowse(connected, browse, append = false)
+    }
+
+    private fun loadBrowse(connected: EmbyClient, browse: EmbyRoute.Browse, append: Boolean) {
+        val term = browse.page.query
+        val request = browse.pagination.begin(PageScope(browse.key, term)) ?: return
+        browse.page = if (append) browse.page.copy(pageError = null, append = AppendPhase.Loading)
+        else browse.page.copy(initial = LoadPhase.Loading, initialError = null)
+        val previous = browse.page.items
+        browse.pageRequest = viewModelScope.launch {
+            try {
+                val result = nextVisiblePage(previous, request.cursor) { start ->
+                    connected.browse(start, PageSize, term = term, parentId = browse.library?.id, recent = browse.latest)
+                }
+                if (client === connected && browse.pagination.commit(request, result)) {
+                    browse.page = BrowsePage(items = result.items, query = term, totalCount = result.totalCount,
+                        initial = LoadPhase.Ready, append = if (result.hasMore) AppendPhase.Idle else AppendPhase.End)
+                }
+            } catch (failure: IOException) {
+                if (!handleAuthentication(connected, failure) && client === connected && browse.pagination.fail(request)) {
+                    val message = failure.safeNetworkMessage()
+                    browse.page = if (append) browse.page.copy(pageError = message, append = AppendPhase.Failed)
+                    else browse.page.copy(initial = LoadPhase.Failed, initialError = message)
+                }
+            }
+        }
+    }
+
+    private fun loadDetails(connected: EmbyClient, details: EmbyRoute.Details) {
+        val id = details.entry.id
+        if (details.detailRequest?.isActive != true) {
+            details.page = details.page.copy(detailError = null)
+            details.detailRequest = viewModelScope.launch {
+                try {
+                    val info = connected.detailPage(id)
+                    if (!owns(connected, details)) return@launch
+                    val old = details.page.videoVersions
+                    val versions = info.videoVersions?.let { fresh ->
+                        fresh.copy(selectedId = old?.takeIf { it.itemId == fresh.itemId }?.selectedId)
+                    }
+                    val item = if (details.page.favoriteBusy) info.item.copy(favorite = details.page.item.favorite) else info.item
+                    details.page = details.page.copy(item = item, cast = info.cast, officialRating = info.officialRating,
+                        videoVersions = versions ?: old)
+                    discoverVersions(connected, details)
+                } catch (failure: IOException) {
+                    if (!handleAuthentication(connected, failure)) {
+                        details.page = details.page.copy(detailError = failure.safeNetworkMessage())
+                        discoverVersions(connected, details)
+                    }
+                }
+            }
+        }
+        if (details.entry.kind == EmbyKind.SERIES && details.seasonsRequest?.isActive != true && details.page.seasons.isEmpty()) {
+            details.page = details.page.copy(episodesInitial = LoadPhase.Loading, episodesInitialError = null)
+            details.seasonsRequest = viewModelScope.launch {
+                try {
+                    val seasons = connected.seasons(id).distinctBy { it.id }
+                    if (!owns(connected, details)) return@launch
+                    val seasonId = details.page.seasonId?.takeIf { current -> seasons.any { it.id == current } }
+                        ?: seasons.firstOrNull { it.seasonNumber != 0 }?.id ?: seasons.firstOrNull()?.id
+                    details.page = details.page.copy(seasons = seasons)
+                    startEpisodes(connected, details, seasonId)
+                } catch (failure: IOException) {
+                    if (!handleAuthentication(connected, failure)) details.page = details.page.copy(
+                        episodesInitial = LoadPhase.Failed, episodesInitialError = failure.safeNetworkMessage())
+                }
+            }
+        }
+        if (details.similarRequest?.isActive != true && details.page.similar.isEmpty()) {
+            details.similarRequest = viewModelScope.launch {
+                try {
+                    val items = connected.similar(id).distinctBy { it.id }
+                    if (owns(connected, details)) details.page = details.page.copy(similar = items)
+                } catch (failure: IOException) {
+                    handleAuthentication(connected, failure)
+                }
+            }
+        }
+    }
+
+    private fun owns(connected: EmbyClient, details: EmbyRoute.Details) =
+        client === connected && (route === details || details in backStack)
+
+    private fun discoverVersions(connected: EmbyClient, details: EmbyRoute.Details) {
+        val item = details.page.playItem ?: return
+        if (details.page.videoVersions?.itemId == item.id || details.versionRequest?.isActive == true) return
+        details.page = details.page.copy(videoVersions = null)
+        details.versionRequest = viewModelScope.launch {
+            try {
+                val versions = withTimeoutOrNull(8_000) { connected.videoVersions(item.id) } ?: return@launch
+                if (owns(connected, details) && details.page.playItem?.id == item.id && versions.isNotEmpty() &&
+                    details.page.videoVersions?.itemId != item.id) {
+                    details.page = details.page.copy(videoVersions = VideoVersions(item.id, versions))
+                }
+            } catch (failure: IOException) {
+                handleAuthentication(connected, failure)
+                // Optional metadata; never block the main play action.
+            }
+        }
+    }
+
+    fun retryEpisodes() {
+        val current = route as? EmbyRoute.Details ?: return
+        val connected = client ?: return
+        if (current.page.episodesInitial != LoadPhase.Failed) return
+        if (current.page.seasons.isEmpty() && current.episodeRequest == null) loadDetails(connected, current)
+        else loadEpisodes(connected, current, append = false)
+    }
+
+    private fun startEpisodes(connected: EmbyClient, details: EmbyRoute.Details, seasonId: String?) {
+        details.episodeRequest?.cancel()
+        details.versionRequest?.cancel()
+        details.versionRequest = null
+        details.episodePagination.reset(PageScope(details.key, seasonId))
+        details.page = details.page.copy(seasonId = seasonId, episodes = emptyList(),
+            videoVersions = null, lockedEpisodeId = null, episodesPageError = null,
+            episodesAppend = AppendPhase.End)
+        loadEpisodes(connected, details, append = false)
+    }
+
+    private fun loadEpisodes(connected: EmbyClient, details: EmbyRoute.Details, append: Boolean) {
+        val seasonId = details.page.seasonId
+        val request = details.episodePagination.begin(PageScope(details.key, seasonId)) ?: return
+        details.page = if (append) details.page.copy(episodesPageError = null, episodesAppend = AppendPhase.Loading)
+        else details.page.copy(episodesInitial = LoadPhase.Loading, episodesInitialError = null)
+        val previous = details.page.episodes
+        details.episodeRequest = viewModelScope.launch {
+            try {
+                val result = nextVisiblePage(previous, request.cursor) { start ->
+                    connected.episodes(details.entry.id, seasonId, start, PageSize)
+                }
+                if (client === connected && details.episodePagination.commit(request, result)) {
+                    val updated = details.page.copy(episodes = result.items, episodesInitial = LoadPhase.Ready,
+                        episodesAppend = if (result.hasMore) AppendPhase.Idle else AppendPhase.End)
+                    details.page = updated.copy(lockedEpisodeId = updated.playItem?.id)
+                    discoverVersions(connected, details)
+                }
+            } catch (failure: IOException) {
+                if (!handleAuthentication(connected, failure) && client === connected && details.episodePagination.fail(request)) {
+                    val message = failure.safeNetworkMessage()
+                    details.page = if (append) details.page.copy(episodesPageError = message,
+                        episodesAppend = AppendPhase.Failed)
+                    else details.page.copy(episodesInitial = LoadPhase.Failed, episodesInitialError = message)
+                }
+            }
+        }
+    }
+
+    private fun appendDistinct(previous: List<EmbyItem>, next: List<EmbyItem>): List<EmbyItem> =
+        if (previous.isEmpty()) next.distinctBy { it.id } else if (next.isEmpty()) previous
+        else (previous + next).distinctBy { it.id }
+
+    private fun updateItem(screen: EmbyRoute, id: String, change: (EmbyItem) -> EmbyItem) {
+        fun List<EmbyItem>.updated(): List<EmbyItem> {
+            val index = indexOfFirst { it.id == id }
+            if (index < 0) return this
+            val updated = change(this[index])
+            return if (this[index] == updated) this else toMutableList().apply { this[index] = updated }
+        }
+        when (screen) {
+            is EmbyRoute.Home -> screen.data = screen.data.copy(sections = screen.data.sections.map { section ->
+                section.copy(items = section.items.updated())
+            })
+            is EmbyRoute.Browse -> screen.page = screen.page.copy(items = screen.page.items.updated())
+            is EmbyRoute.Details -> screen.page = screen.page.let {
+                it.copy(item = if (it.item.id == id) change(it.item) else it.item, episodes = it.episodes.updated(), similar = it.similar.updated())
+            }
+            is EmbyRoute.Settings -> Unit
+        }
+    }
+
+    private fun updateSection(home: EmbyRoute.Home, id: String, change: (EmbyHomeSection) -> EmbyHomeSection) {
+        val sections = home.data.sections
+        val index = sections.indexOfFirst { it.id == id }
+        if (index >= 0) home.data = home.data.copy(sections = sections.toMutableList().apply { this[index] = change(this[index]) })
+    }
+
+    private fun cancelSections(home: EmbyRoute.Home) {
+        val jobs = home.sectionJobs.values.toList()
+        home.sectionJobs.clear()
+        jobs.forEach { it.cancel() }
+    }
+
+    private fun cancelRoute(screen: EmbyRoute) {
+        when (screen) {
+            is EmbyRoute.Home -> cancelSections(screen)
+            is EmbyRoute.Browse -> screen.pageRequest?.cancel()
+            is EmbyRoute.Details -> {
+                screen.episodeRequest?.cancel()
+                screen.detailRequest?.cancel()
+                screen.seasonsRequest?.cancel()
+                screen.similarRequest?.cancel()
+                screen.favoriteRequest?.cancel()
+                screen.versionRequest?.cancel()
+            }
+            is EmbyRoute.Settings -> Unit
+        }
+    }
+
+    private fun handleAuthentication(connected: EmbyClient, failure: IOException): Boolean {
+        if (failure !is EmbyMediaAuthenticationException && (failure !is EmbyException || failure.status != 401)) return false
+        if (client === connected) expireSession()
+        return true
+    }
+
+    private suspend fun playbackProfile(): JSONObject = profile ?: withContext(Dispatchers.Default) { deviceProfile() }
+        .also { profile = it }
+
+    private fun cancelRequest() {
+        requestJob?.cancel()
+        requestJob = null
+        busy = false
+    }
+
+    private fun request(work: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                work()
+            } catch (failure: IOException) {
+                if (client?.let { handleAuthentication(it, failure) } != true) {
+                    error = failure.safeNetworkMessage()
+                }
+            } finally {
+                if (requestJob === currentCoroutineContext()[Job]) {
+                    requestJob = null
+                    busy = false
+                }
+            }
+        }
+        requestJob = job
+        job.start()
+    }
+
+    private fun expireSession() {
+        val expired = client ?: return
+        if (expirationRequest?.isActive == true) return
+        expirationRequest = viewModelScope.launch {
+            val message = try {
+                withContext(Dispatchers.IO) { sessions.clear() }
+                "Emby 登录已失效，请重新登录。"
+            } catch (failure: EmbySessionStorageException) {
+                failure.message
+            }
+            if (client === expired) {
+                resetSession()
+                error = message
+            }
+        }
+    }
+
+    private fun resetSession() {
+        homeRequest?.cancel()
+        homeRequest = null
+        requestJob?.cancel()
+        requestJob = null
+        busy = false
+        cancelRoute(route)
+        backStack.forEach(::cancelRoute)
+        client = null
+        sessionPhase = SessionPhase.SignedOut
+        backStack.clear()
+        route = EmbyRoute.Home(nextKey++)
+        clearSwap()
+        clearPlaybackQueue()
+        playback = null
+        playbackNotice = null
+        consentedSources.clear()
+        resumeRefresh?.cancel()
+        resumeRefresh = null
+        error = null
+    }
+
+    private companion object {
+        const val PageSize = 36
+        const val HomePageSize = 18
+        const val VersionUnavailable = "所选媒体版本已不可用。"
+    }
+}
+
+private fun IOException.safeNetworkMessage(): String = when (this) {
+    is EmbyException -> message
+    is EmbySessionStorageException -> message ?: "无法保存 Emby 登录状态。"
+    is SSLHandshakeException -> "HTTPS 证书验证失败，请检查服务器域名和证书。"
+    is SocketTimeoutException -> "连接 Emby 超时，请检查地址和网络。"
+    else -> "无法连接 Emby，请检查地址和网络。"
+}

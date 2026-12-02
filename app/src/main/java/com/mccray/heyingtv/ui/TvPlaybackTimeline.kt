@@ -1,0 +1,248 @@
+package com.mccray.heyingtv.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.mccray.heyingtv.R
+
+private val playheadRadius = 5.dp
+
+/** A gesture owns its preview until release; playback clock updates never rebase it. */
+internal class PlaybackSeekPreview {
+    var positionMs: Long? by mutableStateOf(null)
+        private set
+    private var keyForward: Boolean? = null
+    private var keyGesture = 0L
+    private var touchGesture: Long? = null
+    private var generation = 0L
+    private var limit = 0L
+
+    fun cancel(): Boolean {
+        val pending = positionMs != null
+        positionMs = null
+        keyForward = null
+        touchGesture = null
+        return pending
+    }
+
+    fun cancelRemote() {
+        if (keyForward != null) cancel()
+    }
+
+    fun keyDown(forward: Boolean, repeatCount: Int, gesture: Long, position: Long, duration: Long) {
+        if (duration <= 0 || touchGesture != null) return
+        if (keyForward == null) {
+            // A repeat after focus loss or cancellation cannot start a new gesture.
+            if (repeatCount != 0) return
+            keyForward = forward
+            keyGesture = gesture
+            limit = duration
+            positionMs = position.coerceIn(0, limit)
+        } else if (keyForward != forward || keyGesture != gesture || repeatCount == 0) return
+        val current = positionMs ?: return
+        positionMs = if (forward) current + minOf(10_000L, limit - current)
+            else current - minOf(10_000L, current)
+    }
+
+    fun keyUp(forward: Boolean, gesture: Long, canceled: Boolean = false): Long? {
+        if (keyForward != forward || keyGesture != gesture) return null
+        val target = positionMs.takeUnless { canceled }
+        cancel()
+        return target
+    }
+
+    fun touchDown(target: Long, duration: Long): Long {
+        cancel()
+        val gesture = ++generation
+        if (duration > 0) {
+            limit = duration
+            touchGesture = gesture
+            positionMs = target.coerceIn(0, limit)
+        }
+        return gesture
+    }
+
+    fun touchMove(gesture: Long, target: Long) {
+        if (touchGesture == gesture) positionMs = target.coerceIn(0, limit)
+    }
+
+    fun touchCancel(gesture: Long) {
+        if (touchGesture == gesture) cancel()
+    }
+
+    fun touchUp(gesture: Long): Long? {
+        if (touchGesture != gesture) return null
+        val target = positionMs
+        cancel()
+        return target
+    }
+}
+
+@Composable
+internal fun PlaybackTimeline(
+    position: Long,
+    duration: Long,
+    enabled: Boolean,
+    preview: PlaybackSeekPreview,
+    modifier: Modifier = Modifier,
+    currentPosition: () -> Long,
+    onSeek: (Long) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val input = LocalTvInput.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val available = enabled && duration > 0 && windowFocused
+    val applySeek by rememberUpdatedState(onSeek)
+    val label = stringResource(R.string.tv_playback_timeline)
+    val target = preview.positionMs
+    val limit = duration.coerceAtLeast(0)
+    val current = position.coerceIn(0, limit)
+    val time = clock(current)
+    val targetTime = target?.let { stringResource(R.string.tv_playback_seek_target, clock(it)) }
+    val total = if (duration > 0) clock(duration) else stringResource(R.string.playback_unknown)
+    val highlight = focused && input.remote
+
+    DisposableEffect(preview, available, duration) {
+        if (!available) preview.cancel()
+        onDispose { preview.cancel() }
+    }
+
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .onFocusChanged {
+            focused = it.isFocused
+            if (!it.isFocused) preview.cancelRemote()
+        }
+        .semantics(mergeDescendants = true) {
+            contentDescription = label
+            stateDescription = if (targetTime == null) "$time / $total" else "$time / $total · $targetTime"
+            if (available) {
+                progressBarRangeInfo = ProgressBarRangeInfo((target ?: current).toFloat(), 0f..duration.toFloat())
+                setProgress { value ->
+                    if (!value.isFinite()) false else {
+                        preview.cancel()
+                        applySeek(value.toLong().coerceIn(0, duration))
+                        true
+                    }
+                }
+            } else disabled()
+        }
+        .onPreviewKeyEvent { event ->
+            val forward = when (event.key) {
+                Key.DirectionRight -> true
+                Key.DirectionLeft -> false
+                else -> return@onPreviewKeyEvent false
+            }
+            if (!focused || !available) {
+                preview.cancelRemote()
+                false
+            } else {
+                val native = event.nativeKeyEvent
+                if (native.isCanceled) preview.cancelRemote()
+                else if (event.type == KeyEventType.KeyDown) {
+                    val baseline = if (native.repeatCount == 0) currentPosition() else position
+                    preview.keyDown(forward, native.repeatCount, native.downTime, baseline, duration)
+                } else if (event.type == KeyEventType.KeyUp) {
+                    preview.keyUp(forward, native.downTime)?.let(applySeek)
+                }
+                true
+            }
+        }
+        .focusable(available), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        val clockWidth = if (duration >= 3_600_000L) 72.dp else 48.dp
+        PlaybackText(time, Modifier.widthIn(min = clockWidth), fontSize = 16.sp)
+        Box(Modifier.weight(1f).height(48.dp).pointerInput(preview, available, duration) {
+            if (available) awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val inset = playheadRadius.toPx()
+                val span = (size.width - 2 * inset).coerceAtLeast(1f)
+                fun targetAt(x: Float): Long =
+                    (((x - inset) / span).coerceIn(0f, 1f).toDouble() * duration).toLong()
+                val gesture = preview.touchDown(targetAt(down.position.x), duration)
+                down.consume()
+                try {
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed) break
+                        val released = change.changedToUp()
+                        preview.touchMove(gesture, targetAt(change.position.x))
+                        change.consume()
+                        if (released) {
+                            preview.touchUp(gesture)?.let(applySeek)
+                            break
+                        }
+                    }
+                } finally {
+                    preview.touchCancel(gesture)
+                }
+            }
+        }) {
+            Canvas(Modifier.matchParentSize()) {
+                val radius = playheadRadius.toPx()
+                val start = Offset(radius, center.y)
+                val end = Offset((size.width - radius).coerceAtLeast(radius), center.y)
+                fun marker(ms: Long): Offset {
+                    val fraction = if (duration > 0) (ms.toDouble() / duration).toFloat() else 0f
+                    return Offset(start.x + (end.x - start.x) * fraction, center.y)
+                }
+                val played = marker(current)
+                drawLine(Color.Black.copy(alpha = .8f), start, end, 6.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color.White.copy(alpha = .62f), start, end, 3.dp.toPx(), cap = StrokeCap.Round)
+                if (current > 0) drawLine(TvColors.primary, start, played, 3.dp.toPx(), cap = StrokeCap.Round)
+                if (highlight || target != null) {
+                    val thumb = if (target == null) played else marker(target)
+                    drawCircle(Color.Black, radius, thumb)
+                    drawCircle(Color.White, 3.dp.toPx(), thumb)
+                }
+            }
+            if (targetTime != null) {
+                PlaybackText(targetTime, Modifier.align(Alignment.TopCenter).offset(y = (-10).dp),
+                    color = TvColors.primary, fontSize = 15.sp, maxLines = 1)
+            }
+        }
+        Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
+            PlaybackText(total, fontSize = 16.sp)
+        }
+    }
+}

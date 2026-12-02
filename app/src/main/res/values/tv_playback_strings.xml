@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_playback_diagnostics">视频信息</string>
+    <string name="tv_playback_play">播放</string>
+    <string name="tv_playback_pause">暂停</string>
+    <string name="tv_playback_close">关闭</string>
+    <string name="tv_playback_timeline">播放进度，左右键短按 10 秒，长按预览</string>
+    <string name="tv_playback_seek_target">定位到 %1$s</string>
+    <string name="tv_playback_starting">正在起播…</string>
+    <string name="tv_playback_buffering">正在缓冲…</string>
+    <string name="tv_playback_switching">正在重新供流…</string>
+    <string name="tv_playback_decode_failed">视频解码失败。可重试先前片源或返回。</string>
+    <string name="tv_playback_source_failed">连接或片源播放失败。可重试先前片源或返回。</string>
+    <string name="tv_playback_authentication">登录已失效，请重新登录。</string>
+    <string name="tv_playback_retry">重试先前片源</string>
+    <string name="tv_playback_versions">版本</string>
+    <string name="tv_playback_audio">音轨</string>
+    <string name="tv_playback_subtitles">字幕</string>
+    <string name="tv_playback_track_summary">%1$s · %2$s</string>
+    <string name="tv_playback_no_subtitles">没有可用字幕</string>
+    <string name="tv_playback_more">更多</string>
+    <string name="tv_playback_no_audio">没有可用音轨</string>
+    <string name="tv_playback_diagnostics_details">详细数据</string>
+    <string name="tv_playback_speed">播放速度</string>
+    <string name="tv_playback_previous">上一集</string>
+    <string name="tv_playback_next">下一集</string>
+    <string name="tv_playback_queue">播放列表</string>
+    <string name="tv_playback_queue_loading">正在读取剧集…</string>
+    <string name="tv_playback_queue_unavailable">没有其他可播放条目</string>
+    <string name="tv_playback_capture">截屏</string>
+    <string name="tv_playback_source_heading">原视频 · 服务器片源</string>
+    <string name="tv_playback_observed_video">当前设备实际解码</string>
+    <string name="tv_playback_decoder_input">解码器输入：%1$s</string>
+    <string name="tv_playback_observed_audio">【已观测】音频输入与 AudioSink 输出</string>
+    <string name="tv_playback_observed_quality">【已观测】首帧、缓冲与丢帧</string>
+    <string name="tv_playback_device_heading">【设备声明】显示与 HDR 能力</string>
+    <string name="tv_playback_unverified_heading">【未验证】物理 HDR 与 eARC 输出</string>
+    <string name="tv_playback_unobserved">未观测</string>
+</resources>

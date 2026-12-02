@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_capture_unsupported">截图需要 Android 7.0 或更高版本。</string>
+    <string name="tv_capture_not_ready">视频画面尚未就绪，请在画面出现后重试截图。</string>
+    <string name="tv_capture_protected">受保护的视频不支持截图。</string>
+    <string name="tv_capture_source_failure">无法读取视频画面：画面可能已关闭或受到内容保护。</string>
+    <string name="tv_capture_copy_failure">未能复制视频画面，请稍后重试。部分设备或受保护内容不支持截图。</string>
+    <string name="tv_capture_memory_failure">可用内存不足，无法截图。请关闭其他应用后重试。</string>
+    <string name="tv_capture_picker_missing">没有可用的系统文件保存器。请安装或启用系统“文件”应用后重试。</string>
+    <string name="tv_capture_picker_failure">无法打开系统文件保存器，请返回播放画面后重新截图。</string>
+    <string name="tv_capture_frame_lost">播放页面已重建，截图未保留。请返回播放画面后重新截图。</string>
+    <string name="tv_capture_cancelled">已取消保存截图。</string>
+    <string name="tv_capture_saved_gallery">视频截图已保存到相册的 HeyingTV 图片集。</string>
+    <string name="tv_capture_saved_document">视频截图已保存到所选位置。</string>
+    <string name="tv_capture_save_failure">截图保存失败，请检查可用存储空间或保存位置后重试。</string>
+</resources>
