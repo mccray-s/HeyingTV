@@ -107,6 +107,7 @@ internal fun Artwork(
 internal fun TvTarget(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     selected: Boolean? = null, plain: Boolean = false, primary: Boolean = false, role: Role = Role.Button,
+    scaleOnFocus: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val input = LocalTvInput.current
@@ -131,7 +132,7 @@ internal fun TvTarget(
     }
     Box(modifier.heightIn(min = 48.dp)
         .graphicsLayer {
-            val scale = if (lit) if (plain) 1.13f else 1.045f else 1f
+            val scale = if (lit && scaleOnFocus) if (plain) 1.13f else 1.045f else 1f
             scaleX = scale
             scaleY = scale
             alpha = when { pressed -> 0.68f; !enabled -> 0.55f; plain && !lit -> 0.82f; else -> 1f }

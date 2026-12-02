@@ -1,19 +1,34 @@
 package com.mccray.heyingtv.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.DanmakuAnime
 import com.mccray.heyingtv.DanmakuApi
@@ -25,7 +40,13 @@ import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.R
 import kotlin.math.abs
 
-private enum class DanmakuPage { Menu, Lines, Modes, Display, Search }
+private enum class DanmakuPage(val trigger: String) {
+    Menu(""), Lines("line"), Modes("modes"), Display("display"), Search("search"),
+}
+
+private val danmakuSubmenus = DanmakuPage.entries.drop(1).associateBy { it.trigger }
+private val danmakuMenuLayout = CompactPlaybackMenu(submenus = danmakuSubmenus.keys)
+private val danmakuChoiceLayout = CompactPlaybackMenu(showChecks = true, isSubmenu = true)
 
 @Composable
 internal fun DanmakuMenu(
@@ -37,42 +58,52 @@ internal fun DanmakuMenu(
     onClose: () -> Unit,
 ) {
     var page by remember { mutableStateOf(DanmakuPage.Menu) }
+    var returnTo by remember { mutableStateOf<String?>(null) }
+    fun backToMenu() {
+        returnTo = page.trigger
+        page = DanmakuPage.Menu
+    }
     val style = settings.style
     val currentApi = playback.api
     when (page) {
         DanmakuPage.Menu -> {
             val active = style.enabled && !muted
             val options = listOf(
-                PlaybackOption("search", stringResource(R.string.danmaku_search), enabled = currentApi != null),
+                PlaybackOption(DanmakuPage.Search.trigger, stringResource(R.string.danmaku_search), enabled = currentApi != null),
                 PlaybackOption("import", stringResource(R.string.danmaku_import)),
-                PlaybackOption("line", stringResource(R.string.danmaku_line), currentApi?.name ?: stringResource(R.string.danmaku_no_api)),
+                PlaybackOption(DanmakuPage.Lines.trigger, stringResource(R.string.danmaku_line),
+                    currentApi?.name ?: stringResource(R.string.danmaku_not_configured)),
                 PlaybackOption("auto", stringResource(R.string.danmaku_auto), enabled = currentApi != null && active),
                 PlaybackOption("toggle", stringResource(if (muted) R.string.danmaku_unmute else R.string.danmaku_mute), enabled = style.enabled),
-                PlaybackOption("modes", stringResource(R.string.danmaku_modes)),
-                PlaybackOption("display", stringResource(R.string.danmaku_display)),
+                PlaybackOption(DanmakuPage.Modes.trigger, stringResource(R.string.danmaku_modes)),
+                PlaybackOption(DanmakuPage.Display.trigger, stringResource(R.string.danmaku_display)),
                 PlaybackOption("permanent", stringResource(if (style.enabled) R.string.danmaku_disable else R.string.danmaku_enable)),
             )
             val status = playback.notice?.let { stringResource(it) }
-                ?: if (playback.busy) stringResource(R.string.danmaku_loading) else playback.source
+                ?: when {
+                    playback.busy -> stringResource(R.string.danmaku_loading)
+                    playback.source != null -> playback.source
+                    currentApi == null -> stringResource(R.string.danmaku_configure_hint)
+                    else -> null
+                }
             PlaybackPopover(stringResource(R.string.danmaku), options, preferAbove = true,
                 onSelect = { option ->
-                    when (option) {
-                        "search" -> page = DanmakuPage.Search
+                    val submenu = danmakuSubmenus[option]
+                    if (submenu != null) page = submenu
+                    else when (option) {
                         "import" -> { onClose(); onImport() }
-                        "line" -> page = DanmakuPage.Lines
                         "auto" -> playback.retryAutomatic()
                         "toggle" -> onMute(!muted)
-                        "modes" -> page = DanmakuPage.Modes
-                        "display" -> page = DanmakuPage.Display
                         "permanent" -> { settings.setDisplay(style.copy(enabled = !style.enabled)); onMute(false) }
                     }
-                }, onDismiss = onClose, footer = status, notice = playback.error)
+                }, onDismiss = onClose, footer = status, notice = playback.error, compact = danmakuMenuLayout,
+                initialFocusId = returnTo ?: DanmakuPage.Lines.trigger.takeIf { currentApi == null })
         }
         DanmakuPage.Lines -> PlaybackPopover(stringResource(R.string.danmaku_line), settings.apis.map { api ->
             PlaybackOption(api.id, api.name, selected = api.id == currentApi?.id)
         }, preferAbove = true, emptyMessage = stringResource(R.string.danmaku_no_api),
-            onSelect = { playback.switchApi(it, style.enabled && !muted); page = DanmakuPage.Menu },
-            onDismiss = { page = DanmakuPage.Menu })
+            onSelect = { playback.switchApi(it, style.enabled && !muted); backToMenu() },
+            onDismiss = ::backToMenu, compact = danmakuChoiceLayout)
         DanmakuPage.Modes -> PlaybackPopover(stringResource(R.string.danmaku_modes), listOf(
             PlaybackOption("scroll", stringResource(R.string.danmaku_scroll), selected = style.scroll),
             PlaybackOption("top", stringResource(R.string.danmaku_top), selected = style.top),
@@ -83,9 +114,11 @@ internal fun DanmakuMenu(
                 "top" -> style.copy(top = !style.top)
                 else -> style.copy(bottom = !style.bottom)
             })
-        }, onDismiss = { page = DanmakuPage.Menu })
-        DanmakuPage.Display -> DanmakuDisplayPanel(settings, onClose)
-        DanmakuPage.Search -> if (currentApi != null) DanmakuSearchPanel(settings, currentApi, playback, onClose)
+        }, onDismiss = ::backToMenu, compact = danmakuChoiceLayout)
+        DanmakuPage.Display -> DanmakuDisplayPanel(settings, ::backToMenu)
+        DanmakuPage.Search -> if (currentApi != null) {
+            DanmakuSearchPanel(settings, currentApi, playback, onBack = ::backToMenu, onSelected = onClose)
+        }
     }
 }
 
@@ -96,7 +129,10 @@ private sealed interface SearchStep {
 }
 
 @Composable
-private fun DanmakuSearchPanel(settings: DanmakuSettings, initialApi: DanmakuApi, playback: DanmakuPlaybackState, onClose: () -> Unit) {
+private fun DanmakuSearchPanel(
+    settings: DanmakuSettings, initialApi: DanmakuApi, playback: DanmakuPlaybackState,
+    onBack: () -> Unit, onSelected: () -> Unit,
+) {
     var api by remember { mutableStateOf(initialApi) }
     var term by remember { mutableStateOf(playback.query) }
     var editing by remember { mutableStateOf(false) }
@@ -118,7 +154,7 @@ private fun DanmakuSearchPanel(settings: DanmakuSettings, initialApi: DanmakuApi
     val noEpisodes = stringResource(R.string.danmaku_no_episodes)
     fun back() {
         val current = step
-        if (current is SearchStep.Episodes) { status = null; step = current.titles } else onClose()
+        if (current is SearchStep.Episodes) { status = null; step = current.titles } else onBack()
     }
     fun search() {
         keyboard?.hide(); editing = false
@@ -166,7 +202,7 @@ private fun DanmakuSearchPanel(settings: DanmakuSettings, initialApi: DanmakuApi
                         val episode = episodes[index]
                         Action(episode.title, {
                             playback.select(current.titles.api, current.titles.term, current.anime, episode)
-                            onClose()
+                            onSelected()
                         }, Modifier.fillMaxWidth().then(if (index == 0) Modifier.anchor(focus, firstEpisode) else Modifier))
                     }
                 }
@@ -186,7 +222,7 @@ private fun DanmakuSearchPanel(settings: DanmakuSettings, initialApi: DanmakuApi
                     onEdit = { editing = true }, onLeave = { editing = false }, onSubmit = ::search)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Action(stringResource(R.string.danmaku_search_submit), { if (!busy) search() })
-                    Action(stringResource(R.string.tv_playback_close), onClose)
+                    Action(stringResource(R.string.tv_back), onBack)
                 }
                 if (!editing) {
                     LazyColumn(state = titleScroll, modifier = Modifier.fillMaxWidth().heightIn(max = 206.dp),
@@ -249,31 +285,70 @@ private enum class DanmakuDisplayControl(val label: Int, val min: Int, val max: 
 private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) {
     Panel(onClose) {
         val focus = rememberTvFocus()
-        val close = control("danmaku-display", "close")
-        Text(stringResource(R.string.danmaku_display), fontSize = 23.sp)
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 285.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            items(DanmakuDisplayControl.entries) { control ->
-                val label = stringResource(control.label)
-                val minus = stringResource(R.string.danmaku_decrease, label)
-                val plus = stringResource(R.string.danmaku_increase, label)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(label, Modifier.weight(1f), fontSize = 16.sp)
-                    Action("−", { settings.setDisplay(control.adjust(settings.style, -1)) },
-                        Modifier.semantics { contentDescription = minus })
-                    Text(control.format(control.get(settings.style)), Modifier.width(74.dp), fontSize = 16.sp)
-                    Action("+", { settings.setDisplay(control.adjust(settings.style, 1)) },
-                        Modifier.semantics { contentDescription = plus })
-                }
+        val first = control("danmaku-display", DanmakuDisplayControl.Offset.name)
+        val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 168.dp).coerceAtLeast(48.dp)
+        Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(stringResource(R.string.danmaku_display), fontSize = 23.sp)
+            Text(stringResource(R.string.danmaku_display_remote_hint), color = TvMuted, fontSize = 14.sp)
+        }
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()).focusGroup()) {
+            DanmakuDisplayControl.entries.forEach { stepper ->
+                val anchor = control("danmaku-display", stepper.name)
+                DanmakuSettingRow(stepper, settings, Modifier.anchor(focus, anchor))
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Action(stringResource(R.string.tv_playback_close), onClose, Modifier.anchor(focus, close))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             Action(stringResource(R.string.danmaku_defaults), {
                 val current = settings.style
                 settings.setDisplay(DanmakuStyle(enabled = current.enabled, scroll = current.scroll, top = current.top, bottom = current.bottom))
             })
+            Action(stringResource(R.string.tv_back), onClose)
         }
-        LaunchedEffect(Unit) { focus.request(close) }
+        LaunchedEffect(Unit) { focus.request(first) }
+    }
+}
+
+@Composable
+private fun DanmakuSettingRow(stepper: DanmakuDisplayControl, settings: DanmakuSettings, modifier: Modifier) {
+    val label = stringResource(stepper.label)
+    val value = stepper.get(settings.style)
+    val formatted = stepper.format(value)
+    val remote = LocalTvInput.current.remote
+    var focused by remember { mutableStateOf(false) }
+    val highlighted = focused && remote
+    val shape = RoundedCornerShape(8.dp)
+    val adjust: (Int) -> Unit = { settings.setDisplay(stepper.adjust(settings.style, it)) }
+    Row(modifier.fillMaxWidth()
+        .onFocusChanged { focused = it.isFocused }
+        .onPreviewKeyEvent {
+            val direction = when (it.key) {
+                Key.DirectionLeft -> -1
+                Key.DirectionRight -> 1
+                else -> return@onPreviewKeyEvent false
+            }
+            if (it.type == KeyEventType.KeyDown) adjust(direction)
+            true
+        }
+        .semantics { contentDescription = label; stateDescription = formatted }
+        .focusable()
+        .clip(shape)
+        .then(if (highlighted) Modifier.background(TvColors.primary.copy(alpha = .12f))
+            .border(2.dp, TvColors.primary, shape) else Modifier)
+        .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, Modifier.weight(1f), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        DanmakuStep("−", stringResource(R.string.danmaku_decrease, label), value > stepper.min) { adjust(-1) }
+        Text(formatted, Modifier.width(80.dp), color = if (highlighted) TvColors.primary else TvColors.onSurface,
+            textAlign = TextAlign.Center, fontSize = 16.sp, maxLines = 1,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
+        DanmakuStep("+", stringResource(R.string.danmaku_increase, label), value < stepper.max) { adjust(1) }
+    }
+}
+
+@Composable
+private fun DanmakuStep(symbol: String, label: String, enabled: Boolean, onClick: () -> Unit) {
+    TvTarget(onClick, Modifier.size(48.dp).focusProperties { canFocus = false }.semantics { contentDescription = label },
+        enabled = enabled, plain = true) {
+        Text(symbol, fontSize = 21.sp)
     }
 }

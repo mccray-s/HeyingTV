@@ -16,6 +16,8 @@
     <string name="danmaku">弹幕</string>
     <string name="danmaku_apis">弹幕 API</string>
     <string name="danmaku_no_api">尚未配置线路，请在设置 → 弹幕 API 中添加。</string>
+    <string name="danmaku_not_configured">未配置</string>
+    <string name="danmaku_configure_hint">到设置 → 弹幕 API 添加线路。</string>
     <string name="danmaku_default_label">%1$s · 默认</string>
     <string name="danmaku_api_add">添加线路</string>
     <string name="danmaku_api_edit">编辑线路</string>
@@ -58,6 +60,7 @@
     <string name="danmaku_top">顶部弹幕</string>
     <string name="danmaku_bottom">底部弹幕</string>
     <string name="danmaku_display">弹幕设置</string>
+    <string name="danmaku_display_remote_hint">遥控器：按上下键选择，左右键调节</string>
     <string name="danmaku_offset">时间偏移</string>
     <string name="danmaku_font">字体大小</string>
     <string name="danmaku_outline">描边大小</string>
