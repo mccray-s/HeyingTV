@@ -208,6 +208,208 @@ class EmbyBrowsingContractTest {
         assertEquals(EmbyArtworkRef("film", "Primary", "cover"), media.poster)
     }
 
+    @Test fun libraryQueriesApplyWholeLibrarySortAndFiltersOnEveryPage() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            val start = checkNotNull(requestUrl).queryParameter("StartIndex")!!.toInt()
+            json("""{"Items":[{"Id":"film-$start","Name":"影片 $start","Type":"Movie",
+                "UserData":{"Played":false,"IsFavorite":true},"ProductionYear":2024}],
+                "TotalRecordCount":100}""")
+        }) { client ->
+            val query = LibraryQuery(view = LibraryView.Favorites, sort = LibrarySort.Rating, descending = true,
+                filters = LibraryFilters(WatchFilter.Unplayed, "科幻 & 奇幻", 2024), collectionType = "movies")
+            for (start in listOf(0, 36, 72)) {
+                val page = client.browse(start, 36, parentId = "films", libraryQuery = query)
+                assertEquals("film-$start", page.items.single().id)
+                assertEquals(2024, page.items.single().year)
+                assertTrue(page.items.single().favorite)
+                assertFalse(page.items.single().played)
+                assertTrue(page.hasMore)
+                assertEquals(100, page.totalCount)
+            }
+            assertEquals(listOf("0", "36", "72"), requests.map { it.requestUrl!!.queryParameter("StartIndex") })
+            requests.forEach { request ->
+                val url = checkNotNull(request.requestUrl)
+                assertEquals("/prefix/Items", url.encodedPath)
+                assertEquals("user", url.queryParameter("UserId"))
+                assertEquals("films", url.queryParameter("ParentId"))
+                assertEquals("36", url.queryParameter("Limit"))
+                assertEquals("true", url.queryParameter("Recursive"))
+                assertEquals("false", url.queryParameter("GroupItemsIntoCollections"))
+                assertEquals("Movie,Video", url.queryParameter("IncludeItemTypes"))
+                assertEquals("CommunityRating,SortName", url.queryParameter("SortBy"))
+                assertEquals("Descending,Ascending", url.queryParameter("SortOrder"))
+                assertEquals("true", url.queryParameter("IsFavorite"))
+                assertEquals("IsUnplayed", url.queryParameter("Filters"))
+                assertEquals("科幻 & 奇幻", url.queryParameter("Genres"))
+                assertEquals("2024", url.queryParameter("Years"))
+            }
+        }
+    }
+
+    @Test fun libraryMediaTypesAndSortsUseServerFieldsAndKeepSeriesAsSeries() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            json("""{"Items":[{"Id":"show","Name":"剧集","Type":"Series","IsFolder":true}],
+                "TotalRecordCount":1}""")
+        }) { client ->
+            val fields = listOf(
+                LibrarySort.Name to "SortName",
+                LibrarySort.Added to "DateCreated,SortName",
+                LibrarySort.Released to "PremiereDate,SortName",
+                LibrarySort.Rating to "CommunityRating,SortName",
+            )
+            for ((sort, field) in fields) {
+                val page = client.browse(36, 18, parentId = "shows", libraryQuery = LibraryQuery(
+                    sort = sort, collectionType = "tvshows", filters = LibraryFilters(watch = WatchFilter.Played)))
+                assertEquals(EmbyKind.SERIES, page.items.single().kind)
+                val url = checkNotNull(requests.last().requestUrl)
+                assertEquals("Series", url.queryParameter("IncludeItemTypes"))
+                assertEquals(field, url.queryParameter("SortBy"))
+                assertEquals(if (sort == LibrarySort.Name) "Ascending" else "Ascending,Ascending",
+                    url.queryParameter("SortOrder"))
+                assertEquals("IsPlayed", url.queryParameter("Filters"))
+            }
+            client.browse(0, 18, parentId = "mixed", libraryQuery = LibraryQuery())
+            val mixed = checkNotNull(requests.last().requestUrl)
+            assertEquals("Movie,Series,Video", mixed.queryParameter("IncludeItemTypes"))
+            assertNull(mixed.queryParameter("Filters"))
+            assertNull(mixed.queryParameter("IsFavorite"))
+        }
+    }
+
+    @Test fun collectionsRemainNavigableAndFoldersKeepLooseFilesWithoutMediaFilters() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            if (requestUrl!!.queryParameter("IncludeItemTypes") == "BoxSet")
+                json("""{"Items":[{"Id":"set","Name":"合集","Type":"BoxSet","IsFolder":true,
+                    "ImageTags":{"Primary":"set-cover"}}],"TotalRecordCount":1}""")
+            else json("""{"Items":[{"Id":"folder","Name":"目录","Type":"Folder"},
+                {"Id":"loose","Name":"散装视频","Type":"Video"}],"TotalRecordCount":2}""")
+        }) { client ->
+            for (view in listOf(LibraryView.Collections, LibraryView.Folders)) {
+                val page = client.browse(0, 18, parentId = "films", libraryQuery = LibraryQuery(
+                    view = view, sort = LibrarySort.Added, descending = true,
+                    filters = LibraryFilters(WatchFilter.Played, "剧情", 2020), collectionType = "movies"))
+                assertEquals(EmbyKind.LIBRARY, page.items.first().kind)
+                val url = checkNotNull(requests.last().requestUrl)
+                assertEquals("films", url.queryParameter("ParentId"))
+                assertNull(url.queryParameter("Filters"))
+                assertNull(url.queryParameter("Genres"))
+                assertNull(url.queryParameter("Years"))
+                assertNull(url.queryParameter("IsFavorite"))
+                assertEquals("DateCreated,SortName", url.queryParameter("SortBy"))
+                if (view == LibraryView.Collections) {
+                    assertEquals("true", url.queryParameter("Recursive"))
+                    assertEquals(EmbyArtworkRef("set", "Primary", "set-cover"), page.items.single().poster)
+                } else {
+                    assertEquals("false", url.queryParameter("Recursive"))
+                    assertEquals("Movie,Series,Video,Episode,Folder,BoxSet", url.queryParameter("IncludeItemTypes"))
+                    assertNull(url.queryParameter("GroupItemsIntoCollections"))
+                    assertEquals(EmbyKind.VIDEO, page.items.last().kind)
+                }
+            }
+            assertEquals(2, requests.size)
+        }
+    }
+
+    @Test fun tabPresenceUsesOneScopedItemWithoutArtworkOrFullItemDecoding() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            if (requestUrl!!.queryParameter("ParentId") == "empty") json("""{"Items":[]}""")
+            else json("""{"Items":[{"Id":"present"}]}""")
+        }) { client ->
+            assertTrue(client.libraryHasItems("films",
+                LibraryQuery(view = LibraryView.Collections, collectionType = "movies")))
+            assertTrue(client.libraryHasItems("shows",
+                LibraryQuery(view = LibraryView.Favorites, collectionType = "tvshows")))
+            assertFalse(client.libraryHasItems("empty", LibraryQuery(view = LibraryView.Favorites)))
+            assertEquals(3, requests.size)
+            requests.forEach { request ->
+                val url = checkNotNull(request.requestUrl)
+                assertEquals("/prefix/Items", url.encodedPath)
+                assertEquals("user", url.queryParameter("UserId"))
+                assertEquals("1", url.queryParameter("Limit"))
+                assertEquals("false", url.queryParameter("EnableImages"))
+                assertEquals("false", url.queryParameter("EnableUserData"))
+                assertEquals("false", url.queryParameter("EnableTotalRecordCount"))
+                assertNull(url.queryParameter("Fields"))
+            }
+            assertEquals("BoxSet", requests.first().requestUrl!!.queryParameter("IncludeItemTypes"))
+            assertEquals("Series", requests.elementAt(1).requestUrl!!.queryParameter("IncludeItemTypes"))
+            assertEquals("true", requests.elementAt(1).requestUrl!!.queryParameter("IsFavorite"))
+        }
+    }
+
+    @Test fun libraryFacetsUseOfficialScopedEndpointAndRealResponseCasing() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            if (requestUrl!!.queryParameter("ParentId") == "films")
+                json("""{"Genres":["科幻",{"Name":"剧情","Id":"genre"},"科幻"],"Years":[2024,1999,2024]}""")
+            else json("""{"Genres":["喜剧"],"Years":[2023]}""")
+        }) { client ->
+            assertEquals(LibraryFacets(listOf("剧情", "科幻"), listOf(2024, 1999)),
+                client.libraryFacets("films", "movies"))
+            assertEquals(LibraryFacets(listOf("喜剧"), listOf(2023)), client.libraryFacets("shows", "tvshows"))
+            assertEquals(2, requests.size)
+            requests.forEach { request ->
+                assertEquals("/prefix/Items/Filters", request.requestUrl!!.encodedPath)
+                assertEquals("user", request.requestUrl!!.queryParameter("UserId"))
+            }
+            assertEquals("films", requests.first().requestUrl!!.queryParameter("ParentId"))
+            assertEquals("Movie,Video", requests.first().requestUrl!!.queryParameter("IncludeItemTypes"))
+            assertEquals("Series", requests.last().requestUrl!!.queryParameter("IncludeItemTypes"))
+        }
+    }
+
+    @Test fun libraryQueriesDoNotChangeSearchRecentResumeOrUnscopedBrowsing() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            json("""{"Items":[{"Id":"film","Name":"影片","Type":"Movie"}],"TotalRecordCount":1}""")
+        }) { client ->
+            val query = LibraryQuery(view = LibraryView.Favorites, sort = LibrarySort.Rating,
+                filters = LibraryFilters(WatchFilter.Played, "剧情", 2020), collectionType = "tvshows")
+            client.browse(36, 18, term = "search", parentId = "films", libraryQuery = query)
+            client.browse(0, 18, parentId = "films", recent = true, libraryQuery = query)
+            client.browse(0, 18, resumable = true, libraryQuery = query)
+            client.browse(0, 18, libraryQuery = query)
+            assertEquals("search", requests.first().requestUrl!!.queryParameter("SearchTerm"))
+            assertEquals("Movie,Series,Episode,Video", requests.first().requestUrl!!.queryParameter("IncludeItemTypes"))
+            assertEquals("DateCreated", requests.elementAt(1).requestUrl!!.queryParameter("SortBy"))
+            assertEquals("DatePlayed", requests.elementAt(2).requestUrl!!.queryParameter("SortBy"))
+            assertEquals("IsResumable", requests.elementAt(2).requestUrl!!.queryParameter("Filters"))
+            assertEquals("SortName", requests.last().requestUrl!!.queryParameter("SortBy"))
+            requests.forEach {
+                assertNull(it.requestUrl!!.queryParameter("IsFavorite"))
+                assertNull(it.requestUrl!!.queryParameter("Genres"))
+                assertNull(it.requestUrl!!.queryParameter("Years"))
+            }
+        }
+    }
+
+    @Test fun libraryBrowseKeysAreOpaqueStableAndScopedToServerAccountAndLibrary() = withEmby({
+        json("{}", 400)
+    }) { client ->
+        val session = client.session()
+        val key = client.libraryBrowseKey("films")
+        assertTrue(key.matches(Regex("[0-9a-f]{64}")))
+        assertEquals(key, client.libraryBrowseKey("films"))
+        assertEquals(key, EmbyClient.restore(EmbySession(session.base, session.userId, "rotated-token"),
+            "another-device", "Pad").libraryBrowseKey("films"))
+        assertFalse(key == client.libraryBrowseKey("shows"))
+        assertFalse(key == EmbyClient.restore(EmbySession(session.base, "other-user", session.token),
+            "test", "TV").libraryBrowseKey("films"))
+        assertFalse(key == EmbyClient.restore(EmbySession(session.base.newBuilder().addPathSegment("other").build(),
+            session.userId, session.token), "test", "TV").libraryBrowseKey("films"))
+        assertFalse(key == client.danmakuNamespace)
+    }
+
     @Test fun folderCoverUsesAnAdvertisedChildImageAndReusesLookups() {
         val lookups = ConcurrentLinkedQueue<String>()
         withEmby({

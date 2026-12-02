@@ -1,7 +1,5 @@
 package com.mccray.heyingtv.ui
 
-import kotlinx.coroutines.flow.collect
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +58,7 @@ import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.EmbyRoute
 import com.mccray.heyingtv.EmbyViewModel
+import com.mccray.heyingtv.LibraryFilters
 import com.mccray.heyingtv.LoadPhase
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.flow.first
@@ -76,6 +76,7 @@ internal fun BrowseScreen(
     onBack: () -> Unit,
 ) {
     val page = route.page
+    val query = route.libraryQuery
     val entryAnchor = remember(route.key) { route.focusAnchor }
     var restoreAnchor by remember(route.key) { mutableStateOf(entryAnchor) }
     val focus = rememberTvFocus { route.focusAnchor = it }
@@ -85,16 +86,28 @@ internal fun BrowseScreen(
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var draft by rememberSaveable(route.key) { mutableStateOf(page.query) }
     var displayedQuery by rememberSaveable(route.key) { mutableStateOf(page.query) }
+    val currentLibraryKey = if (route.canChooseView) libraryQueryKey(query) else ""
+    var displayedLibraryKey by rememberSaveable(route.key) { mutableStateOf(currentLibraryKey) }
     var editing by remember { mutableStateOf(false) }
+    var openPanel by remember { mutableStateOf<LibraryControlPanel?>(null) }
+    var returnPanelAnchor by remember { mutableStateOf<FocusAnchor?>(null) }
+    val controlsEnabled = canFocus && openPanel == null
+
     val back = control(BrowseHeader, "back")
     val search = control(BrowseHeader, "query")
     val submit = control(BrowseHeader, "submit")
     val retry = control(BrowseHeader, "retry")
     val emptyBack = control(BrowseHeader, "empty-back")
+    val emptyClear = control(BrowseHeader, "empty-clear")
     val retryMore = control(BrowseGrid, "retry-more")
-    val mediaView = control(BrowseHeader, "media-view")
-    val folderView = control(BrowseHeader, "folder-view")
-    val selectedView = if (route.folderView) folderView else mediaView
+    val sortAnchor = control(BrowseHeader, "sort")
+    val filterAnchor = control(BrowseHeader, "filter")
+    val clearFiltersAnchor = control(BrowseHeader, "clear-filters")
+    val selectedViewAnchor = if (route.canChooseView) {
+        val active = query.view.takeIf { it in route.libraryViews } ?: route.libraryViews.firstOrNull()
+        active?.let(::libraryViewAnchor) ?: sortAnchor
+    } else back
+    val filteredEmpty = route.canChooseView && query.view.supportsFilters && query.filters.count > 0
     val safe = if (route.search) search else back
 
     fun submitSearch(anchor: FocusAnchor) {
@@ -115,19 +128,38 @@ internal fun BrowseScreen(
         return true
     }
 
+    fun enterBelowToolbar(): Boolean = when {
+        route.page.items.isNotEmpty() -> enterResults()
+        route.page.initial == LoadPhase.Failed -> focus.requester(retry)?.requestFocus() ?: false
+        route.page.initial == LoadPhase.Ready -> {
+            val target = if (filteredEmpty) emptyClear else emptyBack
+            focus.requester(target)?.requestFocus() ?: false
+        }
+        else -> false
+    }
+
     val input = LocalTvInput.current
-    val entryActivity = androidx.compose.runtime.remember { input.activity }
+    val entryActivity = remember { input.activity }
     var firstFocusPending by rememberSaveable { mutableStateOf(!route.search && route.focusAnchor == null) }
-    LaunchedEffect(canFocus, page.initial, input.activity) {
+    LaunchedEffect(controlsEnabled, page.initial, input.activity) {
         if (!firstFocusPending) return@LaunchedEffect
         if (entryActivity != input.activity) {
             firstFocusPending = false
-        } else if (canFocus && input.remote && page.initial != LoadPhase.Loading && page.initial != LoadPhase.Unsubmitted) {
+        } else if (controlsEnabled && input.remote && page.initial != LoadPhase.Loading && page.initial != LoadPhase.Unsubmitted) {
             firstFocusPending = false
             if (page.items.isNotEmpty()) {
                 grid.reveal(0)
                 focus.request(mediaAnchor(BrowseGrid, page.items.first().id, 0))
             } else if (page.initial == LoadPhase.Failed) focus.request(retry)
+        }
+    }
+
+    LaunchedEffect(openPanel) {
+        if (openPanel == null) {
+            val target = returnPanelAnchor ?: return@LaunchedEffect
+            returnPanelAnchor = null
+            withFrameNanos { }
+            if (canFocus && input.remote) focus.request(target)
         }
     }
 
@@ -143,31 +175,54 @@ internal fun BrowseScreen(
                 grid.reveal(index)
                 mediaAnchor(BrowseGrid, items[index].id, index)
             } else safe
-        } else when (saved) {
-            retryMore -> if (route.page.append == AppendPhase.Failed && route.page.items.isNotEmpty()) {
+        } else when {
+            saved == retryMore -> if (route.page.append == AppendPhase.Failed && route.page.items.isNotEmpty()) {
                 grid.reveal(route.page.items.size)
                 retryMore
             } else safe
-            retry -> if (route.page.initial == LoadPhase.Failed) {
+            saved == retry -> if (route.page.initial == LoadPhase.Failed) {
                 if (route.page.items.isNotEmpty()) grid.reveal(route.page.items.size)
                 retry
             } else safe
-            search, submit -> if (route.search) saved else back
-            mediaView, folderView -> if (route.canChooseView) saved else back
-            emptyBack -> if (route.page.items.isEmpty() && route.page.initial == LoadPhase.Ready) emptyBack else safe
+            saved == search || saved == submit -> if (route.search) saved else back
+            saved == sortAnchor -> if (route.canChooseView) sortAnchor else back
+            saved == filterAnchor -> when {
+                route.canChooseView && route.libraryQuery.view.supportsFilters -> filterAnchor
+                route.canChooseView -> selectedViewAnchor
+                else -> back
+            }
+            saved == clearFiltersAnchor -> when {
+                route.canChooseView && route.libraryQuery.view.supportsFilters && route.libraryQuery.filters.count > 0 -> clearFiltersAnchor
+                route.canChooseView && route.libraryQuery.view.supportsFilters -> filterAnchor
+                route.canChooseView -> selectedViewAnchor
+                else -> back
+            }
+            saved.sectionId == BrowseHeader && saved.controlId.startsWith("view:") -> when {
+                route.canChooseView && route.libraryViews.any { libraryViewAnchor(it) == saved } -> saved
+                route.canChooseView -> selectedViewAnchor
+                else -> back
+            }
+            saved == emptyClear -> if (route.page.items.isEmpty() && route.page.initial == LoadPhase.Ready && filteredEmpty) emptyClear else safe
+            saved == emptyBack -> if (route.page.items.isEmpty() && route.page.initial == LoadPhase.Ready) emptyBack else safe
             else -> back
         }
     }
 
-    // The saved comparison avoids resetting a returned route's scroll position.
+    // The saved comparisons avoid resetting a returned route's scroll position on real Back navigation.
     LaunchedEffect(page.query) {
         if (displayedQuery != page.query) {
             displayedQuery = page.query
             grid.scrollToItem(0)
         }
     }
-    LaunchedEffect(grid, route, canFocus) {
-        if (canFocus) snapshotFlow {
+    LaunchedEffect(currentLibraryKey) {
+        if (displayedLibraryKey != currentLibraryKey) {
+            displayedLibraryKey = currentLibraryKey
+            grid.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(grid, route, controlsEnabled) {
+        if (controlsEnabled) snapshotFlow {
             val current = route.page
             Triple(current.items.size, grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
                 current.append == AppendPhase.Idle && current.initial == LoadPhase.Ready)
@@ -195,7 +250,14 @@ internal fun BrowseScreen(
             editing = false
             keyboard?.hide()
             onBack()
-        }, backModifier = Modifier.anchor(focus, back).focusProperties { this.canFocus = canFocus }) {
+        }, backModifier = Modifier.anchor(focus, back)
+            .focusProperties { this.canFocus = controlsEnabled }
+            .onPreviewKeyEvent { event ->
+                if (route.canChooseView && event.key == Key.DirectionDown) {
+                    if (event.type == KeyEventType.KeyDown) focus.requester(selectedViewAnchor)?.requestFocus()
+                    true
+                } else false
+            }) {
             if (page.items.isNotEmpty()) Text(
                 if (page.totalCount != null) stringResource(R.string.tv_browse_loaded_total, page.items.size, page.totalCount)
                 else stringResource(R.string.tv_browse_loaded, page.items.size),
@@ -203,34 +265,50 @@ internal fun BrowseScreen(
             )
         }
         if (route.canChooseView) {
-            val mediaLabel = when (route.library?.collectionType) {
-                "movies" -> R.string.tv_browse_movies
-                "tvshows" -> R.string.tv_browse_series
-                else -> R.string.tv_browse_media
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = TvSafe, vertical = 6.dp)
-                .onPreviewKeyEvent {
-                    if (it.key == Key.DirectionDown && route.page.items.isNotEmpty()) {
-                        if (it.type == KeyEventType.KeyDown) enterResults()
-                        true
-                    } else false
-                }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (folders in listOf(false, true)) {
-                    val anchor = if (folders) folderView else mediaView
-                    TvTarget(onClick = {
-                        route.focusAnchor = anchor
-                        if (route.folderView != folders) {
-                            model.chooseLibraryView(folders)
-                            scope.launch { grid.scrollToItem(0) }
-                        }
-                    }, modifier = Modifier.anchor(focus, anchor).focusProperties { this.canFocus = canFocus }
-                        .upTo { focus.requester(back)?.requestFocus() ?: false },
-                        selected = route.folderView == folders, scaleOnFocus = false) {
-                        Text(stringResource(if (folders) R.string.tv_browse_folders else mediaLabel),
-                            Modifier.padding(horizontal = 18.dp), fontSize = 16.sp)
+            LibraryControlBar(
+                views = route.libraryViews,
+                query = query,
+                collectionType = route.library?.collectionType,
+                focus = focus,
+                canFocus = controlsEnabled,
+                sortAnchor = sortAnchor,
+                filterAnchor = filterAnchor,
+                clearFiltersAnchor = clearFiltersAnchor,
+                onUp = { focus.requester(back)?.requestFocus() ?: false },
+                onDown = ::enterBelowToolbar,
+                onSelectView = { view ->
+                    val anchor = libraryViewAnchor(view)
+                    route.focusAnchor = anchor
+                    if (query.view != view) {
+                        model.chooseLibraryView(view)
+                        scope.launch { grid.scrollToItem(0) }
                     }
-                }
-            }
+                },
+                onOpenSort = {
+                    route.focusAnchor = sortAnchor
+                    returnPanelAnchor = sortAnchor
+                    openPanel = LibraryControlPanel.Sort
+                },
+                onOpenFilter = {
+                    route.focusAnchor = filterAnchor
+                    returnPanelAnchor = filterAnchor
+                    if (route.libraryFacets == null && !route.libraryFacetsLoading) {
+                        model.loadLibraryFacets()
+                    }
+                    openPanel = LibraryControlPanel.Filter
+                },
+                onClearFilters = {
+                    route.focusAnchor = filterAnchor
+                    model.setLibraryFilters(LibraryFilters())
+                    scope.launch {
+                        grid.scrollToItem(0)
+                        if (input.remote) {
+                            withFrameNanos { }
+                            focus.request(filterAnchor)
+                        }
+                    }
+                },
+            )
         }
         if (route.search) Row(
             Modifier.fillMaxWidth().padding(horizontal = TvSafe, vertical = 12.dp)
@@ -245,7 +323,7 @@ internal fun BrowseScreen(
             Box(Modifier.weight(1f)) {
                 RemoteTextField(
                     draft, { draft = it }, stringResource(R.string.tv_browse_query_label),
-                    Modifier.anchor(focus, search).focusProperties { this.canFocus = canFocus },
+                    Modifier.anchor(focus, search).focusProperties { this.canFocus = controlsEnabled },
                     hint = stringResource(R.string.tv_browse_query_hint), action = ImeAction.Search,
                     editing = editing,
                     onEdit = { route.focusAnchor = search; editing = true },
@@ -254,7 +332,7 @@ internal fun BrowseScreen(
                 )
             }
             Action(stringResource(R.string.tv_browse_search_action), { submitSearch(submit) },
-                Modifier.anchor(focus, submit).focusProperties { this.canFocus = canFocus })
+                Modifier.anchor(focus, submit).focusProperties { this.canFocus = controlsEnabled })
         }
 
         if (page.items.isEmpty()) {
@@ -291,6 +369,9 @@ internal fun BrowseScreen(
                     }
                 }
             } else Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = TvSafe), contentAlignment = Alignment.Center) {
+                val upToToolbar: Modifier.() -> Modifier = {
+                    if (route.canChooseView) upTo { focus.requester(selectedViewAnchor)?.requestFocus() ?: false } else this
+                }
                 when (page.initial) {
                     LoadPhase.Unsubmitted -> TvStatus(stringResource(R.string.tv_browse_search_prompt))
                     LoadPhase.Loading -> Unit
@@ -298,15 +379,39 @@ internal fun BrowseScreen(
                         Action(stringResource(R.string.tv_browse_retry), {
                             route.focusAnchor = retry
                             model.refresh()
-                        }, Modifier.anchor(focus, retry).focusProperties { this.canFocus = canFocus })
+                        }, Modifier.anchor(focus, retry).focusProperties { this.canFocus = controlsEnabled }.upToToolbar())
                     }
                     LoadPhase.Ready -> TvStatus(stringResource(
-                        if (route.search) R.string.tv_browse_no_results else R.string.tv_browse_empty,
+                        when {
+                            route.search -> R.string.tv_browse_no_results
+                            filteredEmpty -> R.string.tv_browse_filtered_empty
+                            else -> R.string.tv_browse_empty
+                        },
                     )) {
-                        Action(stringResource(R.string.tv_browse_return), {
-                            route.focusAnchor = emptyBack
-                            onBack()
-                        }, Modifier.anchor(focus, emptyBack).focusProperties { this.canFocus = canFocus })
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (filteredEmpty) {
+                                Action(
+                                    stringResource(R.string.tv_browse_filter_clear_all),
+                                    {
+                                        route.focusAnchor = filterAnchor
+                                        model.setLibraryFilters(LibraryFilters())
+                                        scope.launch {
+                                            grid.scrollToItem(0)
+                                            if (input.remote) {
+                                                withFrameNanos { }
+                                                focus.request(filterAnchor)
+                                            }
+                                        }
+                                    },
+                                    Modifier.anchor(focus, emptyClear).focusProperties { this.canFocus = controlsEnabled }.upToToolbar(),
+                                    primary = true,
+                                )
+                            }
+                            Action(stringResource(R.string.tv_browse_return), {
+                                route.focusAnchor = emptyBack
+                                onBack()
+                            }, Modifier.anchor(focus, emptyBack).focusProperties { this.canFocus = controlsEnabled }.upToToolbar())
+                        }
                     }
                 }
             }
@@ -318,10 +423,10 @@ internal fun BrowseScreen(
             itemsIndexed(page.items, key = { _, item -> item.id }, contentType = { _, _ -> "media" }) { index, item ->
                 val anchor = mediaAnchor(BrowseGrid, item.id, index)
                 MediaTile(client, item, Modifier.anchor(focus, anchor)
-                    .focusProperties { this.canFocus = canFocus }
+                    .focusProperties { this.canFocus = controlsEnabled }
                     .upTo {
                         if (grid.layoutInfo.visibleItemsInfo.any { it.index == index && it.row == 0 }) {
-                            focus.requester(if (route.canChooseView) selectedView else safe)?.requestFocus() ?: false
+                            focus.requester(if (route.canChooseView) selectedViewAnchor else safe)?.requestFocus() ?: false
                         } else false
                     }, folderFrame = item.kind == EmbyKind.LIBRARY) {
                     route.focusAnchor = anchor
@@ -334,7 +439,7 @@ internal fun BrowseScreen(
                         Action(stringResource(R.string.tv_browse_retry), {
                             route.focusAnchor = retry
                             model.refresh()
-                        }, Modifier.anchor(focus, retry).focusProperties { this.canFocus = canFocus })
+                        }, Modifier.anchor(focus, retry).focusProperties { this.canFocus = controlsEnabled })
                     }
                     page.initial == LoadPhase.Loading || page.append == AppendPhase.Loading ->
                         TvLoadingInline(stringResource(R.string.tv_browse_loading))
@@ -342,11 +447,43 @@ internal fun BrowseScreen(
                         Action(stringResource(R.string.tv_browse_retry_more), {
                             route.focusAnchor = retryMore
                             model.retryMore()
-                        }, Modifier.anchor(focus, retryMore).focusProperties { this.canFocus = canFocus })
+                        }, Modifier.anchor(focus, retryMore).focusProperties { this.canFocus = controlsEnabled })
                     }
                     page.append == AppendPhase.End -> TvStatus(stringResource(R.string.tv_browse_end))
                 }
             }
+        }
+    }
+
+    if (route.canChooseView) {
+        when (openPanel) {
+            LibraryControlPanel.Sort -> LibrarySortDialog(
+                view = query.view,
+                currentSort = query.sort,
+                descending = query.descending,
+                onSelect = { sort, descending ->
+                    if (sort != query.sort || descending != query.descending) {
+                        model.setLibrarySort(sort, descending)
+                        scope.launch { grid.scrollToItem(0) }
+                    }
+                },
+                onClose = { openPanel = null },
+            )
+            LibraryControlPanel.Filter -> LibraryFilterDialog(
+                initialFilters = query.filters,
+                facets = route.libraryFacets,
+                facetsLoading = route.libraryFacetsLoading,
+                facetsError = route.libraryFacetsError,
+                onLoadFacets = model::loadLibraryFacets,
+                onApply = { filters ->
+                    if (filters != query.filters) {
+                        model.setLibraryFilters(filters)
+                        scope.launch { grid.scrollToItem(0) }
+                    }
+                },
+                onClose = { openPanel = null },
+            )
+            null -> Unit
         }
     }
 }

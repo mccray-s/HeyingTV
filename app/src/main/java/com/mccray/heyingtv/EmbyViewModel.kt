@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,9 +36,26 @@ internal sealed class EmbyRoute(val key: Int) {
     }
 
     class Browse(key: Int, val library: EmbyItem? = null, val search: Boolean = false, val latest: Boolean = false,
-        folders: Boolean = false,
+        initialQuery: LibraryQuery = LibraryQuery(),
     ) : EmbyRoute(key) {
-        var folderView by mutableStateOf(folders)
+        var libraryQuery by mutableStateOf(initialQuery)
+        var hasCollections by mutableStateOf(false)
+        var hasFavorites by mutableStateOf(false)
+        val libraryViews by derivedStateOf {
+            buildList {
+                add(LibraryView.Media)
+                if (hasCollections || libraryQuery.view == LibraryView.Collections) add(LibraryView.Collections)
+                if (hasFavorites || libraryQuery.view == LibraryView.Favorites) add(LibraryView.Favorites)
+                add(LibraryView.Folders)
+            }
+        }
+        val filtersByView = mutableMapOf<LibraryView, LibraryFilters>()
+        var libraryFacets by mutableStateOf<LibraryFacets?>(null)
+        var libraryFacetsLoading by mutableStateOf(false)
+        var libraryFacetsError by mutableStateOf(false)
+        var libraryViewsRequest: Job? = null
+        var libraryFacetsRequest: Job? = null
+        var favoritesChanged = false
         val canChooseView get() = library != null && !latest
         var page by mutableStateOf(BrowsePage())
         val pagination = PageLedger()
@@ -72,6 +90,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     val appearance = AppearanceSettings(application)
     val danmaku = DanmakuSettings(application)
     val playbackSettings = PlaybackSettings(application)
+    private val libraryPreferences = LibraryBrowsePreferences(application)
     val playbackDiskCache = PlaybackDiskCache.get(application)
     var client by mutableStateOf<EmbyClient?>(null)
         private set
@@ -159,7 +178,18 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
 
     fun openEntry(item: EmbyItem) {
         when (item.kind) {
-            EmbyKind.LIBRARY -> enter(EmbyRoute.Browse(nextKey++, library = item, folders = route is EmbyRoute.Browse))
+            EmbyKind.LIBRARY -> {
+                val connected = client ?: return
+                val key = connected.libraryBrowseKey(item.id)
+                val fallback = if (route is EmbyRoute.Browse) LibraryView.Folders else LibraryView.Media
+                val view = libraryPreferences.view(key, fallback).let {
+                    if (it == LibraryView.Collections && item.collectionType != "movies") fallback else it
+                }
+                val query = storedLibraryQuery(connected, item, view)
+                val browse = EmbyRoute.Browse(nextKey++, library = item, initialQuery = query)
+                enter(browse)
+                if (route === browse) loadLibraryViews(connected, browse)
+            }
             else -> enter(EmbyRoute.Details(nextKey++, item))
         }
     }
@@ -182,6 +212,14 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         error = null
         val popped = route.key
         route = previous
+        if (previous is EmbyRoute.Browse && previous.favoritesChanged) {
+            previous.favoritesChanged = false
+            client?.let { connected ->
+                if (previous.libraryQuery.view == LibraryView.Favorites)
+                    startBrowse(connected, previous, "", keepFocus = true)
+                loadLibraryViews(connected, previous, includeCollections = false)
+            }
+        }
         return popped
     }
 
@@ -207,12 +245,93 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         startBrowse(connected, current, query)
     }
 
-    fun chooseLibraryView(folders: Boolean) {
+    private fun storedLibraryQuery(connected: EmbyClient, library: EmbyItem, view: LibraryView): LibraryQuery {
+        val (sort, descending) = libraryPreferences.sort(connected.libraryBrowseKey(library.id), view)
+        return LibraryQuery(view, sort, descending, collectionType = library.collectionType)
+    }
+
+    fun chooseLibraryView(view: LibraryView) {
         val connected = client ?: return
         val current = route as? EmbyRoute.Browse ?: return
-        if (!current.canChooseView || current.folderView == folders) return
-        current.folderView = folders
+        val library = current.library ?: return
+        if (!current.canChooseView || current.libraryQuery.view == view || view !in current.libraryViews) return
+        switchLibraryView(connected, current, library, view)
+    }
+
+    private fun switchLibraryView(connected: EmbyClient, browse: EmbyRoute.Browse, library: EmbyItem, view: LibraryView) {
+        browse.libraryQuery = storedLibraryQuery(connected, library, view)
+            .copy(filters = browse.filtersByView[view] ?: LibraryFilters())
+        libraryPreferences.storeView(connected.libraryBrowseKey(library.id), view)
+        startBrowse(connected, browse, "")
+    }
+
+    fun setLibrarySort(sort: LibrarySort, descending: Boolean) {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Browse ?: return
+        val library = current.library ?: return
+        val query = current.libraryQuery
+        if (!current.canChooseView || sort !in query.view.sortOptions() ||
+            (query.sort == sort && query.descending == descending)) return
+        current.libraryQuery = query.copy(sort = sort, descending = descending)
+        libraryPreferences.storeSort(connected.libraryBrowseKey(library.id), current.libraryQuery)
         startBrowse(connected, current, "")
+    }
+
+    fun setLibraryFilters(filters: LibraryFilters) {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Browse ?: return
+        val query = current.libraryQuery
+        if (!current.canChooseView || !query.view.supportsFilters || query.filters == filters) return
+        current.filtersByView[query.view] = filters
+        current.libraryQuery = query.copy(filters = filters)
+        startBrowse(connected, current, "")
+    }
+
+    fun loadLibraryFacets() {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Browse ?: return
+        val library = current.library ?: return
+        if (!current.canChooseView || !current.libraryQuery.view.supportsFilters ||
+            current.libraryFacets != null || current.libraryFacetsLoading) return
+        current.libraryFacetsLoading = true
+        current.libraryFacetsError = false
+        current.libraryFacetsRequest = viewModelScope.launch {
+            try {
+                current.libraryFacets = connected.libraryFacets(library.id, library.collectionType)
+            } catch (failure: IOException) {
+                if (!handleAuthentication(connected, failure)) current.libraryFacetsError = true
+            } finally {
+                current.libraryFacetsLoading = false
+            }
+        }
+    }
+
+    private fun loadLibraryViews(connected: EmbyClient, browse: EmbyRoute.Browse, includeCollections: Boolean = true) {
+        val library = browse.library ?: return
+        browse.libraryViewsRequest?.cancel()
+        browse.libraryViewsRequest = viewModelScope.launch {
+            suspend fun available(view: LibraryView): Boolean? = try {
+                connected.libraryHasItems(library.id, LibraryQuery(view = view, collectionType = library.collectionType))
+            } catch (failure: IOException) {
+                handleAuthentication(connected, failure)
+                null
+            }
+            val collections = if (includeCollections && library.collectionType == "movies") {
+                async { available(LibraryView.Collections) }
+            } else null
+            val favorites = available(LibraryView.Favorites)
+            val hasCollections = collections?.await()
+            if (client !== connected) return@launch
+            hasCollections?.let { browse.hasCollections = it }
+            favorites?.let { browse.hasFavorites = it }
+            val selected = browse.libraryQuery.view
+            val empty = selected == LibraryView.Collections && hasCollections == false ||
+                selected == LibraryView.Favorites && favorites == false
+            if (empty && route === browse) {
+                browse.focusAnchor = null
+                switchLibraryView(connected, browse, library, LibraryView.Media)
+            }
+        }
     }
 
     fun loadMore() = nextPage(retry = false)
@@ -271,7 +390,11 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             try {
                 val favorite = connected.setFavorite(item.id, !item.favorite)
                 if (client !== connected) return@launch
-                fun update(screen: EmbyRoute) = updateItem(screen, item.id) { it.copy(favorite = favorite) }
+                fun update(screen: EmbyRoute) {
+                    updateItem(screen, item.id) { it.copy(favorite = favorite) }
+                    if (favorite != item.favorite && screen is EmbyRoute.Browse && screen.canChooseView)
+                        screen.favoritesChanged = true
+                }
                 backStack.forEach(::update)
                 update(route)
                 if (favorite == item.favorite) current.page = current.page.copy(favoriteError = "Emby 未更新收藏状态。")
@@ -636,10 +759,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         home.data = Dashboard(configuration.sections, configuration.warning, LoadPhase.Ready, defaultLayout = configuration.defaultLayout)
     }
 
-    private fun startBrowse(connected: EmbyClient, browse: EmbyRoute.Browse, term: String) {
+    private fun startBrowse(connected: EmbyClient, browse: EmbyRoute.Browse, term: String, keepFocus: Boolean = false) {
         browse.pageRequest?.cancel()
         browse.pagination.reset(PageScope(browse.key, term))
-        if (browse.focusAnchor?.itemId != null) browse.focusAnchor = null
+        if (!keepFocus && browse.focusAnchor?.itemId != null) browse.focusAnchor = null
         browse.page = BrowsePage(query = term)
         if (!browse.search || term.isNotEmpty()) loadBrowse(connected, browse, append = false)
     }
@@ -650,12 +773,12 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         browse.page = if (append) browse.page.copy(pageError = null, append = AppendPhase.Loading)
         else browse.page.copy(initial = LoadPhase.Loading, initialError = null)
         val previous = browse.page.items
-        val folders = browse.folderView
+        val libraryQuery = browse.libraryQuery.takeIf { browse.canChooseView }
         browse.pageRequest = viewModelScope.launch {
             try {
                 val result = nextVisiblePage(previous, request.cursor) { start ->
                     connected.browse(start, PageSize, term = term, parentId = browse.library?.id, recent = browse.latest,
-                        folderView = folders)
+                        libraryQuery = libraryQuery)
                 }
                 if (client === connected && browse.pagination.commit(request, result)) {
                     browse.page = BrowsePage(items = result.items, query = term, totalCount = result.totalCount,
@@ -829,7 +952,11 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private fun cancelRoute(screen: EmbyRoute) {
         when (screen) {
             is EmbyRoute.Home -> cancelSections(screen)
-            is EmbyRoute.Browse -> screen.pageRequest?.cancel()
+            is EmbyRoute.Browse -> {
+                screen.pageRequest?.cancel()
+                screen.libraryViewsRequest?.cancel()
+                screen.libraryFacetsRequest?.cancel()
+            }
             is EmbyRoute.Details -> {
                 screen.episodeRequest?.cancel()
                 screen.detailRequest?.cancel()

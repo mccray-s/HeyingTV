@@ -78,6 +78,9 @@ internal class EmbyClient private constructor(
 ) {
     val serverHost: String get() = base.host
     val danmakuNamespace by lazy { danmakuBindingKey(base.toString(), userId) }
+    fun libraryBrowseKey(libraryId: String): String =
+        danmakuBindingKey("library-browse-v1", danmakuNamespace, libraryId)
+
     val mediaClient = scopedClient(base, credentials, media = true)
 
     // The scoped interceptor follows each hop through this guard, including manifest children.
@@ -239,7 +242,13 @@ internal class EmbyClient private constructor(
         resumable: Boolean = false,
         recent: Boolean = false,
         folderView: Boolean = parentId != null && !recent,
+        libraryQuery: LibraryQuery? = null,
     ): EmbyPage {
+        if (libraryQuery != null && parentId != null && term.isBlank() && !resumable && !recent) {
+            val builder = libraryItemQuery(itemQuery(endpoint("Items"), start, limit), parentId, libraryQuery)
+            return get(builder.build()).toPage(start, limit,
+                videoOnly = libraryQuery.view.supportsFilters)
+        }
         val flattened = parentId != null && !recent && !folderView
         val types = when {
             resumable -> "Movie,Episode,Video"
@@ -262,6 +271,80 @@ internal class EmbyClient private constructor(
         if (term.isNotBlank()) builder.addQueryParameter("SearchTerm", term)
         if (resumable) builder.addQueryParameter("Filters", "IsResumable")
         return get(builder.build()).toPage(start, limit, videoOnly = flattened)
+    }
+
+    suspend fun libraryHasItems(parentId: String, query: LibraryQuery): Boolean {
+        val builder = endpoint("Items").newBuilder()
+            .addQueryParameter("UserId", userId)
+            .addQueryParameter("Limit", "1")
+            .addQueryParameter("EnableTotalRecordCount", "false")
+            .addQueryParameter("EnableUserData", "false")
+            .addQueryParameter("EnableImages", "false")
+        return get(libraryItemQuery(builder, parentId, query).build()).items().any()
+    }
+
+    suspend fun libraryFacets(parentId: String, collectionType: String?): LibraryFacets {
+        val result = get(endpoint("Items", "Filters").newBuilder()
+            .addQueryParameter("UserId", userId)
+            .addQueryParameter("ParentId", parentId)
+            .addQueryParameter("IncludeItemTypes", libraryMediaTypes(collectionType))
+            .build())
+        val genres = result.optJSONArray("Genres")
+        val years = result.optJSONArray("Years")
+        return LibraryFacets(
+            genres = if (genres == null) emptyList() else (0 until genres.length()).mapNotNull { index ->
+                when (val value = genres.opt(index)) {
+                    is String -> value
+                    is JSONObject -> value.stringOrNull("Name")
+                    else -> null
+                }?.trim()?.takeIf { it.isNotEmpty() }
+            }.distinct().sorted(),
+            years = if (years == null) emptyList() else (0 until years.length()).mapNotNull { index ->
+                years.opt(index)?.toString()?.toIntOrNull()?.takeIf { it > 0 }
+            }.distinct().sortedDescending(),
+        )
+    }
+
+    private fun libraryMediaTypes(collectionType: String?): String = when (collectionType?.lowercase()) {
+        "movies" -> "Movie,Video"
+        "tvshows" -> "Series"
+        else -> "Movie,Series,Video"
+    }
+
+    private fun libraryItemQuery(
+        builder: HttpUrl.Builder,
+        parentId: String,
+        query: LibraryQuery,
+    ): HttpUrl.Builder = builder.apply {
+        addQueryParameter("ParentId", parentId)
+        addQueryParameter("Recursive", (query.view != LibraryView.Folders).toString())
+        addQueryParameter("IncludeItemTypes", when (query.view) {
+            LibraryView.Folders -> "Movie,Series,Video,Episode,Folder,BoxSet"
+            LibraryView.Collections -> "BoxSet"
+            else -> libraryMediaTypes(query.collectionType)
+        })
+        if (query.view != LibraryView.Folders) addQueryParameter("GroupItemsIntoCollections", "false")
+        val sort = query.sort.takeIf { it in query.view.sortOptions() } ?: LibrarySort.Name
+        val field = when (sort) {
+            LibrarySort.Name -> "SortName"
+            LibrarySort.Added -> "DateCreated"
+            LibrarySort.Released -> "PremiereDate"
+            LibrarySort.Rating -> "CommunityRating"
+        }
+        val order = if (query.descending) "Descending" else "Ascending"
+        // Keep equal dates/ratings stable across pages, independently of the primary direction.
+        addQueryParameter("SortBy", if (sort == LibrarySort.Name) field else "$field,SortName")
+        addQueryParameter("SortOrder", if (sort == LibrarySort.Name) order else "$order,Ascending")
+        if (query.view == LibraryView.Favorites) addQueryParameter("IsFavorite", "true")
+        if (query.view.supportsFilters) {
+            when (query.filters.watch) {
+                WatchFilter.All -> Unit
+                WatchFilter.Unplayed -> addQueryParameter("Filters", "IsUnplayed")
+                WatchFilter.Played -> addQueryParameter("Filters", "IsPlayed")
+            }
+            query.filters.genre?.let { addQueryParameter("Genres", it) }
+            query.filters.year?.let { addQueryParameter("Years", it.toString()) }
+        }
     }
 
     suspend fun details(id: String): EmbyItem = get(endpoint("Users", userId, "Items", id)).toEmbyItem()
