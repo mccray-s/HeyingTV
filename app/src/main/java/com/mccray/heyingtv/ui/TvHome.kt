@@ -321,13 +321,16 @@ internal fun HomeScreen(
             Text(stringResource(R.string.tv_home_brand), Modifier.weight(1f), fontSize = 25.sp)
             NavIcon(Icons.Default.Home, stringResource(R.string.tv_home_home), {
                 activate(homeAction) { scope.launch { list.scrollToItem(0) } }
-            }, target(homeAction), selected = true)
+            }, target(homeAction), selected = true, focusCircle = true)
             val browse = control(HomeNav, "browse")
-            NavIcon(Icons.AutoMirrored.Filled.List, stringResource(R.string.tv_home_library), { activate(browse) { model.openBrowse() } }, target(browse))
+            NavIcon(Icons.AutoMirrored.Filled.List, stringResource(R.string.tv_home_library),
+                { activate(browse) { model.openBrowse() } }, target(browse), focusCircle = true)
             val search = control(HomeNav, "search")
-            NavIcon(Icons.Default.Search, stringResource(R.string.tv_home_search), { activate(search) { model.openBrowse(search = true) } }, target(search))
+            NavIcon(Icons.Default.Search, stringResource(R.string.tv_home_search),
+                { activate(search) { model.openBrowse(search = true) } }, target(search), focusCircle = true)
             val settings = control(HomeNav, "settings")
-            NavIcon(Icons.Default.Settings, stringResource(R.string.tv_home_settings), { activate(settings) { model.openSettings() } }, target(settings))
+            NavIcon(Icons.Default.Settings, stringResource(R.string.tv_home_settings),
+                { activate(settings) { model.openSettings() } }, target(settings), focusCircle = true)
         }
     }
 }

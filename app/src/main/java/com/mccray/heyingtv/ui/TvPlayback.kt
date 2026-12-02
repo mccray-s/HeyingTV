@@ -849,6 +849,7 @@ internal fun PlaybackText(
 @Composable
 internal fun PlaybackTarget(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean? = null,
+    scaleOnFocus: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val input = LocalTvInput.current
@@ -863,7 +864,7 @@ internal fun PlaybackTarget(
             drawRoundRect(Color.Black.copy(alpha = .85f), start, area, corner, style = Stroke(4.dp.toPx()))
             drawRoundRect(Color.White, start, area, corner, style = Stroke(2.dp.toPx()))
         }
-    }, enabled = enabled, selected = selected, plain = true, content = content)
+    }, enabled = enabled, selected = selected, plain = true, scaleOnFocus = scaleOnFocus, content = content)
 }
 
 @Composable

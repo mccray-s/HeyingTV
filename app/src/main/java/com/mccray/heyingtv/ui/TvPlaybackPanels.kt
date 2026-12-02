@@ -225,7 +225,7 @@ private fun ColumnScope.QueuePanel(
             PlaybackTarget(onClick = { if (!busy && !current) onQueueItem(item.id) },
                 modifier = Modifier.fillMaxWidth().focusRequester(requester)
                     .onFocusChanged { if (it.isFocused) focusedRow = item.id },
-                selected = current) {
+                selected = current, scaleOnFocus = false) {
                 QueueEpisodeRow(client, item, current)
             }
             Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .17f)))

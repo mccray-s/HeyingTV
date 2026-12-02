@@ -1,6 +1,7 @@
 package com.mccray.heyingtv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -36,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
@@ -116,6 +118,7 @@ internal fun TvTarget(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     selected: Boolean? = null, plain: Boolean = false, primary: Boolean = false, role: Role = Role.Button,
     scaleOnFocus: Boolean = true, containerColor: Color = MaterialTheme.colorScheme.surface,
+    focusBorder: Color? = null,
     content: @Composable () -> Unit,
 ) {
     val input = LocalTvInput.current
@@ -124,17 +127,18 @@ internal fun TvTarget(
     val pressed by interaction.collectIsPressedAsState()
     val lit = focused && input.remote
     val scheme = MaterialTheme.colorScheme
+    val filledFocus = lit && !plain && focusBorder == null
     val foreground = when {
         !enabled -> TvMuted
         plain && selected == true -> scheme.primary
-        lit && !plain -> scheme.background
+        filledFocus -> scheme.background
         primary -> scheme.onPrimary
         selected == true -> scheme.primary
         else -> scheme.onSurface
     }
     val background = when {
         plain -> Color.Transparent
-        lit -> scheme.onSurface
+        filledFocus -> scheme.onSurface
         primary -> scheme.primary
         else -> containerColor
     }
@@ -146,6 +150,7 @@ internal fun TvTarget(
             alpha = when { pressed -> 0.68f; !enabled -> 0.55f; plain && !lit -> 0.82f; else -> 1f }
         }
         .clip(tileShape).background(background)
+        .then(if (lit && focusBorder != null) Modifier.border(2.dp, focusBorder, tileShape) else Modifier)
         .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
         .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -164,9 +169,18 @@ internal fun Action(label: String, onClick: () -> Unit, modifier: Modifier = Mod
 
 @Composable
 internal fun NavIcon(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
-    selected: Boolean? = null) {
-    TvTarget(onClick, modifier.size(48.dp), selected = selected, plain = true) {
-        Icon(icon, label, Modifier.size(26.dp))
+    selected: Boolean? = null, focusCircle: Boolean = false) {
+    var focused by remember { mutableStateOf(false) }
+    val target = modifier.size(48.dp)
+        .then(if (focusCircle) Modifier.onFocusChanged { focused = it.isFocused } else Modifier)
+    TvTarget(onClick, target, selected = selected, plain = true, scaleOnFocus = !focusCircle) {
+        if (focused && LocalTvInput.current.remote) {
+            Box(Modifier.fillMaxSize().background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(icon, label, Modifier.size(26.dp), tint = TvColors.background)
+            }
+        } else {
+            Icon(icon, label, Modifier.size(26.dp))
+        }
     }
 }
 
@@ -228,7 +242,7 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
     } else item.poster ?: item.thumb ?: item.backdrop
     val showProgress = resume || episode
     val progress = if (showProgress) item.progress else 0f
-    TvTarget(onClick, modifier, containerColor = Color.Transparent) {
+    TvTarget(onClick, modifier, scaleOnFocus = false, containerColor = Color.Transparent, focusBorder = TvColors.primary) {
         val foreground = LocalContentColor.current
         val secondary = foreground.copy(alpha = .68f)
         Column(Modifier.fillMaxWidth()) {
