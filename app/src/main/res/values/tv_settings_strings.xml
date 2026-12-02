@@ -24,4 +24,18 @@
     <string name="tv_settings_danmaku_url_preview">完整地址预览</string>
     <string name="tv_settings_danmaku_section_routes">已配置线路</string>
     <string name="tv_settings_danmaku_section_manage">线路管理</string>
+    <string name="tv_settings_theme">显示主题</string>
+    <string name="tv_settings_theme_summary">全局深色配色与质感</string>
+    <string name="tv_settings_theme_section">配色方案</string>
+    <string name="tv_settings_theme_note">主题配色实时生效并自动保存，不会影响视频画面、HDR 输出、字幕及弹幕内容颜色。</string>
+    <string name="tv_settings_theme_current">当前使用</string>
+    <string name="tv_settings_theme_default_tag">默认</string>
+    <string name="tv_theme_midnight_azure">夜影天青</string>
+    <string name="tv_theme_midnight_azure_summary">午夜蓝灰底色与冰川天青高光，沉静通透</string>
+    <string name="tv_theme_jade_obsidian">墨玉青岚</string>
+    <string name="tv_theme_jade_obsidian_summary">经典深炭黑底色与翡翠玉青点缀，利落清晰</string>
+    <string name="tv_theme_cinema_amber">暗金影院</string>
+    <string name="tv_theme_cinema_amber_summary">温润暖黑底色与鎏金琥珀焦点，影厅氛围</string>
+    <string name="tv_theme_nebula_violet">星夜紫岚</string>
+    <string name="tv_theme_nebula_violet_summary">深邃夜空靛紫底色与柔紫微光，层次柔和</string>
 </resources>

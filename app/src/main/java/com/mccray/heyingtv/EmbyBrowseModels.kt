@@ -37,6 +37,7 @@ internal data class EmbyItem(
     val seriesEndYear: Int? = null,
     val seriesId: String? = null,
     val playable: Boolean = true,
+    val collectionType: String? = null,
 ) {
     val displayTitle: String
         get() = if (kind != EmbyKind.EPISODE || seriesTitle == null) title else buildString {

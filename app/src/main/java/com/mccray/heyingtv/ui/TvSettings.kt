@@ -2,6 +2,7 @@ package com.mccray.heyingtv.ui
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -35,6 +37,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
@@ -57,31 +60,22 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Text
+import com.mccray.heyingtv.AppThemePreset
+import com.mccray.heyingtv.AppearanceSettings
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.R
 
-internal val SettingsCanvas = TvColors.background
-internal val SettingsRailSurface = Color(0xFF141A23)
-internal val SettingsPanelSurface = Color(0xFF171F2A)
-internal val SettingsControlSurface = Color(0xFF1E2734)
-internal val SettingsFocusFill = Color(0xFF1D2C38)
-internal val SettingsDangerFill = Color(0xFF331D20)
-internal val SettingsHairline = Color.White.copy(alpha = 0.08f)
-internal val SettingsPanelBorder = Color.White.copy(alpha = 0.09f)
 internal val SettingsContentInset = 14.dp
 internal val SettingsRowShape = RoundedCornerShape(12.dp)
 private val SettingsButtonShape = RoundedCornerShape(10.dp)
 private val SettingsRailItemShape = RoundedCornerShape(12.dp)
-private val SettingsFocusIvory = Color(0xFFF1F4F7)
-private val SettingsFocusInk = Color(0xFF0D1217)
-private val SettingsFocusInkMuted = Color(0xFF42505E)
-private val SettingsRailActiveBar = Color(0xFF0E8A63)
 
 internal enum class SettingsButtonTone { Primary, Neutral, Danger }
 
 private enum class SettingsCategory(val label: Int, val title: Int, val summary: Int) {
     Account(R.string.tv_settings_account, R.string.tv_settings_account, R.string.tv_settings_account_summary),
+    Theme(R.string.tv_settings_theme, R.string.tv_settings_theme, R.string.tv_settings_theme_summary),
     Playback(R.string.tv_settings_playback, R.string.playback_settings_title, R.string.tv_settings_playback_summary),
     Danmaku(R.string.danmaku, R.string.danmaku_apis, R.string.tv_settings_danmaku_summary),
     About(R.string.tv_settings_about, R.string.tv_settings_about, R.string.tv_settings_about_summary),
@@ -90,6 +84,7 @@ private enum class SettingsCategory(val label: Int, val title: Int, val summary:
 @Composable
 internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: () -> Unit) {
     val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
     val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val context = LocalContext.current
     @Suppress("DEPRECATION")
@@ -141,7 +136,10 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(SettingsCanvas).imePadding()) {
+    val ambientPrimary = theme.ambientPrimary
+    val ambientStage = theme.ambientStage
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(theme.background).imePadding()) {
         val compact = maxWidth < 760.dp
         val outerInset = if (compact) 24.dp else TvSafe
         val railWidth = (maxWidth * if (compact) 0.34f else 0.315f).coerceIn(220.dp, 336.dp)
@@ -154,12 +152,12 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
             // Left dedicated navigation plane
             Column(
                 Modifier.width(railWidth).fillMaxHeight()
-                    .background(SettingsRailSurface)
+                    .background(theme.railSurface)
                     .drawWithCache {
                         val glow = Brush.radialGradient(
-                            colors = listOf(TvColors.primary.copy(alpha = 0.08f), Color.Transparent),
+                            colors = listOf(ambientPrimary.copy(alpha = 0.085f), Color.Transparent),
                             center = Offset(size.width * 0.12f, 0f),
-                            radius = (size.width * 1.15f).coerceAtLeast(1f),
+                            radius = size.width * 1.15f,
                         )
                         onDrawBehind { drawRect(glow) }
                     }
@@ -194,24 +192,24 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                         )
                         Text(
                             stringResource(R.string.app_name),
-                            color = TvMuted.copy(alpha = 0.72f),
+                            color = theme.muted.copy(alpha = 0.72f),
                             fontSize = 12.sp,
                             maxLines = 1,
                         )
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 Text(
                     stringResource(R.string.tv_settings_categories),
-                    Modifier.padding(start = 12.dp, bottom = 8.dp),
-                    color = TvMuted.copy(alpha = 0.68f),
+                    Modifier.padding(start = 12.dp, bottom = 6.dp),
+                    color = theme.muted.copy(alpha = 0.68f),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     letterSpacing = 0.5.sp,
                 )
                 Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     SettingsCategory.entries.forEachIndexed { index, category ->
                         val modifier = Modifier.fillMaxWidth().focusRequester(rail.getValue(category))
@@ -238,8 +236,8 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                     }
                 }
                 if (!ime) {
-                    Spacer(Modifier.height(12.dp))
-                    Spacer(Modifier.fillMaxWidth().height(1.dp).background(SettingsHairline))
+                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
                     Spacer(Modifier.height(10.dp))
                     Text(
                         stringResource(
@@ -250,7 +248,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                             }
                         ),
                         Modifier.padding(horizontal = 4.dp),
-                        color = TvMuted.copy(alpha = 0.78f),
+                        color = theme.muted.copy(alpha = 0.78f),
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         maxLines = 2,
@@ -260,18 +258,18 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
             }
 
             // Crisp architectural partition between rail and stage
-            Spacer(Modifier.fillMaxHeight().width(1.dp).background(SettingsHairline))
+            Spacer(Modifier.fillMaxHeight().width(1.dp).background(theme.hairline))
 
             // Right content stage
             Box(
                 Modifier.weight(1f).fillMaxHeight()
                     .drawWithCache {
-                        val glow = Brush.radialGradient(
-                            colors = listOf(Color(0xFF1B2B39).copy(alpha = 0.30f), Color.Transparent),
+                        val stageGlow = Brush.radialGradient(
+                            colors = listOf(ambientStage.copy(alpha = 0.34f), Color.Transparent),
                             center = Offset(size.width * 0.85f, 0f),
-                            radius = (size.width * 0.95f).coerceAtLeast(1f),
+                            radius = size.width * 0.95f,
                         )
-                        onDrawBehind { drawRect(glow) }
+                        onDrawBehind { drawRect(stageGlow) }
                     }
                     .padding(start = stageStart, end = outerInset, top = topSafe, bottom = bottomSafe),
                 contentAlignment = Alignment.TopStart,
@@ -315,7 +313,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                             )
                             Text(
                                 stringResource(selected.summary),
-                                color = TvMuted.copy(alpha = 0.82f),
+                                color = theme.muted.copy(alpha = 0.82f),
                                 fontSize = 13.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -324,28 +322,37 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                         when (selected) {
                             SettingsCategory.Account -> SettingsBadge(
                                 stringResource(R.string.tv_settings_connected),
-                                accent = TvColors.primary,
+                                accent = theme.primary,
                                 dot = true,
                             )
-                            SettingsCategory.Danmaku -> if (!editor.editing) {
+                            SettingsCategory.Theme -> SettingsBadge(
+                                stringResource(model.appearance.theme.titleRes()),
+                                accent = theme.primary,
+                                dot = true,
+                            )
+                            SettingsCategory.Danmaku -> {
                                 val count = model.danmaku.apis.size
                                 SettingsBadge(
                                     if (count > 0) stringResource(R.string.tv_settings_danmaku_count, count)
                                     else stringResource(R.string.danmaku_not_configured),
-                                    accent = if (count > 0) TvColors.primary else TvMuted,
+                                    accent = if (count > 0) theme.primary else theme.muted,
                                     dot = count > 0,
                                 )
                             }
-                            SettingsCategory.About, SettingsCategory.Playback -> Unit
+                            SettingsCategory.About -> if (appVersion.isNotBlank()) {
+                                SettingsBadge("v$appVersion", accent = theme.muted)
+                            }
+                            SettingsCategory.Playback -> Unit
                         }
                     }
                     Spacer(Modifier.height(14.dp))
-                    Spacer(Modifier.fillMaxWidth().height(1.dp).background(SettingsHairline))
+                    Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
                     Spacer(Modifier.height(16.dp))
 
                     key(selected) {
                         when (selected) {
                             SettingsCategory.Account -> AccountSettings(client, model, entry)
+                            SettingsCategory.Theme -> ThemeSettings(model.appearance, entry)
                             SettingsCategory.Playback -> PlaybackSettingsContent(
                                 model.playbackSettings,
                                 model.playbackDiskCache,
@@ -368,63 +375,69 @@ private fun SettingsRailItem(
     modifier: Modifier,
     onSelect: () -> Unit,
 ) {
-    val icon = when (category) {
-        SettingsCategory.Playback -> rememberVectorPainter(Icons.Default.PlayArrow)
-        SettingsCategory.Danmaku -> painterResource(R.drawable.ic_playback_danmaku)
-        SettingsCategory.Account -> rememberVectorPainter(Icons.Default.Person)
-        SettingsCategory.About -> rememberVectorPainter(Icons.Default.Info)
-    }
     val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val lit = focused && input.remote
 
     val containerColor = when {
-        lit -> SettingsFocusIvory
-        selected -> TvColors.primary.copy(alpha = 0.13f)
+        lit -> theme.focusIvory
+        selected -> theme.primary.copy(alpha = 0.13f)
         else -> Color.Transparent
     }
     val barColor = when {
-        lit -> SettingsRailActiveBar
-        selected -> TvColors.primary
+        lit -> theme.railActiveBar
+        selected -> theme.primary
         else -> Color.Transparent
     }
     val iconTint = when {
-        lit -> SettingsFocusInk
-        selected -> TvColors.primary
-        else -> TvMuted
+        lit -> theme.focusInk
+        selected -> theme.primary
+        else -> theme.muted
     }
     val titleColor = when {
-        lit -> SettingsFocusInk
-        selected -> TvColors.onSurface
-        else -> TvColors.onSurface.copy(alpha = 0.84f)
+        lit -> theme.focusInk
+        selected -> theme.onSurface
+        else -> theme.onSurface.copy(alpha = 0.84f)
     }
     val summaryColor = when {
-        lit -> SettingsFocusInkMuted
-        selected -> TvColors.primary.copy(alpha = 0.84f)
-        else -> TvMuted.copy(alpha = 0.64f)
+        lit -> theme.focusInkMuted
+        selected -> theme.primary.copy(alpha = 0.84f)
+        else -> theme.muted.copy(alpha = 0.64f)
     }
 
     Row(
         modifier
-            .heightIn(min = 58.dp)
+            .heightIn(min = 54.dp)
             .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
             .clip(SettingsRailItemShape)
             .background(containerColor)
             .semantics { this.selected = selected }
             .clickable(interactionSource = interaction, indication = null, role = Role.Tab, onClick = onSelect)
-            .padding(start = 8.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
+            .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.width(3.5.dp).height(24.dp).clip(CircleShape).background(barColor))
-        Icon(icon, contentDescription = null, Modifier.size(21.dp), tint = iconTint)
+        Box(Modifier.width(3.5.dp).height(22.dp).clip(CircleShape).background(barColor))
+        if (category == SettingsCategory.Theme) {
+            ThemeSwatchGlyph(ringColor = iconTint, coreColor = if (lit) theme.railActiveBar else theme.primary)
+        } else {
+            val icon = when (category) {
+                SettingsCategory.Playback -> rememberVectorPainter(Icons.Default.PlayArrow)
+                SettingsCategory.Danmaku -> painterResource(R.drawable.ic_playback_danmaku)
+                SettingsCategory.Account -> rememberVectorPainter(Icons.Default.Person)
+                SettingsCategory.About -> rememberVectorPainter(Icons.Default.Info)
+                SettingsCategory.Theme -> rememberVectorPainter(Icons.Default.Info)
+            }
+            Icon(icon, contentDescription = null, Modifier.size(20.dp), tint = iconTint)
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 stringResource(category.label),
                 color = titleColor,
-                fontSize = 16.sp,
+                fontSize = 15.sp,
                 fontWeight = if (lit || selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -441,29 +454,52 @@ private fun SettingsRailItem(
 }
 
 @Composable
-internal fun SettingsSectionHeader(title: String) {
+private fun ThemeSwatchGlyph(ringColor: Color, coreColor: Color) {
+    Canvas(Modifier.size(20.dp)) {
+        val stroke = 2.dp.toPx()
+        drawCircle(color = ringColor, radius = size.minDimension / 2f - stroke / 2f, style = Stroke(stroke))
+        drawCircle(color = coreColor, radius = size.minDimension * 0.24f)
+    }
+}
+
+@Composable
+internal fun SettingsSectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: String? = null,
+) {
+    val theme = HeyingTheme.colors
     Row(
-        Modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { heading() },
+        modifier.fillMaxWidth().padding(bottom = 8.dp).semantics { heading() },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
             title,
-            color = TvColors.primary.copy(alpha = 0.90f),
+            color = theme.primary.copy(alpha = 0.90f),
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             letterSpacing = 0.6.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.weight(1f).height(1.dp).background(SettingsHairline))
+        Spacer(Modifier.weight(1f).height(1.dp).background(theme.hairline))
+        if (trailing != null) {
+            Text(
+                trailing,
+                color = theme.muted.copy(alpha = 0.75f),
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
 @Composable
 internal fun SettingsBadge(
     text: String,
-    accent: Color = TvColors.primary,
+    accent: Color = HeyingTheme.colors.primary,
     dot: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -489,20 +525,25 @@ internal fun SettingsBadge(
 }
 
 @Composable
-private fun SettingsBannerCard(content: @Composable RowScope.() -> Unit) {
+internal fun SettingsBannerCard(
+    modifier: Modifier = Modifier,
+    accentTint: Color = HeyingTheme.colors.primary,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val theme = HeyingTheme.colors
     Row(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(SettingsPanelSurface)
+            .background(theme.panelSurface)
             .drawWithCache {
-                val glow = Brush.horizontalGradient(
-                    colors = listOf(TvColors.primary.copy(alpha = 0.11f), Color.Transparent),
+                val wash = Brush.horizontalGradient(
+                    colors = listOf(accentTint.copy(alpha = 0.11f), Color.Transparent),
                     startX = 0f,
-                    endX = (size.width * 0.55f).coerceAtLeast(1f),
+                    endX = size.width * 0.55f,
                 )
-                onDrawBehind { drawRect(glow) }
+                onDrawBehind { drawRect(wash) }
             }
-            .border(1.dp, SettingsPanelBorder, RoundedCornerShape(14.dp))
+            .border(1.dp, theme.panelBorder, RoundedCornerShape(14.dp))
             .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -519,27 +560,28 @@ internal fun SettingsActionButton(
     tone: SettingsButtonTone = SettingsButtonTone.Neutral,
 ) {
     val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val lit = focused && input.remote
 
     val background = when (tone) {
-        SettingsButtonTone.Primary -> if (lit) SettingsFocusIvory else TvColors.primary
-        SettingsButtonTone.Neutral -> if (lit) SettingsFocusIvory else SettingsControlSurface
-        SettingsButtonTone.Danger -> if (lit) TvColors.error else SettingsDangerFill
+        SettingsButtonTone.Primary -> if (lit) theme.focusIvory else theme.primary
+        SettingsButtonTone.Neutral -> if (lit) theme.focusIvory else theme.controlSurface
+        SettingsButtonTone.Danger -> if (lit) theme.error else theme.dangerFill
     }
     val foreground = when {
-        !enabled -> TvMuted
-        tone == SettingsButtonTone.Primary -> if (lit) SettingsFocusInk else TvColors.onPrimary
-        tone == SettingsButtonTone.Neutral -> if (lit) SettingsFocusInk else TvColors.onSurface
-        else -> if (lit) Color(0xFF2B0E0B) else TvColors.error
+        !enabled -> theme.muted
+        tone == SettingsButtonTone.Primary -> if (lit) theme.focusInk else theme.onPrimary
+        tone == SettingsButtonTone.Neutral -> if (lit) theme.focusInk else theme.onSurface
+        else -> if (lit) Color(0xFF2B0E0B) else theme.error
     }
     val borderColor = when {
-        lit && tone == SettingsButtonTone.Danger -> SettingsFocusIvory.copy(alpha = 0.65f)
+        lit && tone == SettingsButtonTone.Danger -> theme.focusIvory.copy(alpha = 0.65f)
         lit -> Color.Transparent
-        tone == SettingsButtonTone.Danger -> TvColors.error.copy(alpha = 0.32f)
-        tone == SettingsButtonTone.Neutral -> SettingsPanelBorder
+        tone == SettingsButtonTone.Danger -> theme.error.copy(alpha = 0.32f)
+        tone == SettingsButtonTone.Neutral -> theme.panelBorder
         else -> Color.Transparent
     }
 
@@ -584,15 +626,16 @@ internal fun SettingsInteractiveRow(
     content: @Composable RowScope.(focused: Boolean) -> Unit,
 ) {
     val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
     val lit = focused && input.remote
 
-    val accent = if (destructive) TvColors.error else TvColors.primary
+    val accent = if (destructive) theme.error else theme.primary
     val container = when {
-        lit && destructive -> SettingsDangerFill
-        lit -> SettingsFocusFill
+        lit && destructive -> theme.dangerFill
+        lit -> theme.focusFill
         else -> restingSurface
     }
     val border = when {
@@ -639,20 +682,21 @@ internal fun SettingsListAction(
     detail: String? = null,
     destructive: Boolean = false,
 ) {
+    val theme = HeyingTheme.colors
     SettingsInteractiveRow(
         onClick = onClick,
         modifier = modifier,
         destructive = destructive,
-        restingSurface = if (destructive) SettingsDangerFill.copy(alpha = 0.42f) else SettingsPanelSurface.copy(alpha = 0.65f),
-        restingBorder = if (destructive) TvColors.error.copy(alpha = 0.24f) else SettingsPanelBorder,
+        restingSurface = if (destructive) theme.dangerFill.copy(alpha = 0.42f) else theme.panelSurface.copy(alpha = 0.65f),
+        restingBorder = if (destructive) theme.error.copy(alpha = 0.24f) else theme.panelBorder,
     ) { lit ->
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 label,
                 color = when {
                     destructive && lit -> Color(0xFFFFD8D0)
-                    destructive -> TvColors.error
-                    else -> TvColors.onSurface
+                    destructive -> theme.error
+                    else -> theme.onSurface
                 },
                 fontSize = 16.sp,
                 fontWeight = if (lit) FontWeight.SemiBold else FontWeight.Medium,
@@ -662,7 +706,7 @@ internal fun SettingsListAction(
             if (detail != null) {
                 Text(
                     detail,
-                    color = if (destructive && lit) Color(0xFFFFD8D0).copy(alpha = 0.80f) else TvMuted,
+                    color = if (destructive && lit) Color(0xFFFFD8D0).copy(alpha = 0.80f) else theme.muted,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     maxLines = 3,
@@ -675,16 +719,165 @@ internal fun SettingsListAction(
             contentDescription = null,
             Modifier.size(20.dp),
             tint = when {
-                destructive && lit -> TvColors.error
-                lit -> TvColors.primary
-                else -> TvMuted.copy(alpha = 0.65f)
+                destructive && lit -> theme.error
+                lit -> theme.primary
+                else -> theme.muted.copy(alpha = 0.65f)
             },
         )
     }
 }
 
 @Composable
+private fun ColumnScope.ThemeSettings(appearance: AppearanceSettings, entry: FocusRequester) {
+    val theme = HeyingTheme.colors
+    val presets = AppThemePreset.entries
+    val rows = remember(entry) { List(presets.size) { index -> if (index == 0) entry else FocusRequester() } }
+    val previews = remember { presets.associateWith(::tvThemePalette) }
+
+    Column(
+        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SettingsSectionHeader(
+            title = stringResource(R.string.tv_settings_theme_section),
+            trailing = stringResource(appearance.theme.titleRes()),
+        )
+        presets.forEachIndexed { index, preset ->
+            val preview = previews.getValue(preset)
+            val active = appearance.theme == preset
+            SettingsInteractiveRow(
+                onClick = { appearance.selectTheme(preset) },
+                modifier = Modifier.focusRequester(rows[index])
+                    .semantics { selected = active }
+                    .focusProperties {
+                        up = rows.getOrNull(index - 1) ?: FocusRequester.Cancel
+                        down = rows.getOrNull(index + 1) ?: FocusRequester.Cancel
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                    },
+                restingSurface = if (active) theme.panelSurface else Color.White.copy(alpha = 0.025f),
+                restingBorder = if (active) theme.primary.copy(alpha = 0.34f) else theme.hairline,
+            ) { lit ->
+                ThemePreviewSwatch(preview, active = active)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(preset.titleRes()),
+                            color = if (lit) theme.onSurface else theme.onSurface.copy(alpha = 0.94f),
+                            fontSize = 16.sp,
+                            fontWeight = if (lit || active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (preset == AppThemePreset.Default) {
+                            SettingsBadge(
+                                text = stringResource(R.string.tv_settings_theme_default_tag),
+                                accent = theme.muted,
+                            )
+                        }
+                    }
+                    Text(
+                        stringResource(preset.summaryRes()),
+                        color = if (lit) theme.onSurface.copy(alpha = 0.80f) else theme.muted.copy(alpha = 0.84f),
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (active) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SettingsBadge(
+                            text = stringResource(R.string.tv_settings_theme_current),
+                            accent = theme.primary,
+                            dot = true,
+                        )
+                        Icon(
+                            Icons.Default.Check,
+                            contentDescription = null,
+                            Modifier.size(18.dp),
+                            tint = theme.primary,
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            stringResource(R.string.tv_settings_theme_note),
+            Modifier.padding(start = SettingsContentInset, end = SettingsContentInset, top = 6.dp),
+            color = theme.muted.copy(alpha = 0.78f),
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+        )
+    }
+}
+
+@Composable
+private fun ThemePreviewSwatch(preview: TvThemePalette, active: Boolean) {
+    val swatchShape = RoundedCornerShape(9.dp)
+    Row(
+        Modifier.width(74.dp).height(46.dp)
+            .clip(swatchShape)
+            .background(preview.background)
+            .border(
+                width = if (active) 1.5.dp else 1.dp,
+                color = if (active) preview.primary else preview.panelBorder,
+                shape = swatchShape,
+            )
+    ) {
+        // Mini rail strip
+        Column(
+            Modifier.width(22.dp).fillMaxHeight()
+                .background(preview.railSurface)
+                .padding(horizontal = 4.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(preview.primary))
+            Box(Modifier.fillMaxWidth(0.75f).height(4.dp).clip(CircleShape).background(preview.muted.copy(alpha = 0.35f)))
+            Box(Modifier.fillMaxWidth(0.60f).height(4.dp).clip(CircleShape).background(preview.muted.copy(alpha = 0.25f)))
+        }
+        Spacer(Modifier.fillMaxHeight().width(1.dp).background(preview.hairline))
+        // Mini stage area
+        Box(
+            Modifier.weight(1f).fillMaxHeight()
+                .drawWithCache {
+                    val sheen = Brush.radialGradient(
+                        colors = listOf(preview.ambientStage.copy(alpha = 0.65f), Color.Transparent),
+                        center = Offset(size.width * 0.85f, 0f),
+                        radius = size.width * 1.1f,
+                    )
+                    onDrawBehind { drawRect(sheen) }
+                }
+                .padding(6.dp)
+        ) {
+            Column(
+                Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(preview.panelSurface)
+                        .border(0.5.dp, preview.panelBorder, RoundedCornerShape(4.dp))
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.width(18.dp).height(7.dp).clip(CircleShape).background(preview.primary))
+                    Box(Modifier.weight(1f).height(7.dp).clip(CircleShape).background(preview.controlSurface))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel, entry: FocusRequester) {
+    val theme = HeyingTheme.colors
     var confirm by remember { mutableStateOf(false) }
     var returnToSignOut by remember { mutableStateOf(false) }
     val focus = rememberTvFocus()
@@ -701,28 +894,26 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
         Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            SettingsSectionHeader(stringResource(R.string.tv_settings_account_section_connection))
-            SettingsBannerCard {
-                Box(
-                    Modifier.size(48.dp).clip(CircleShape)
-                        .background(TvColors.primary.copy(alpha = 0.14f))
-                        .border(1.dp, TvColors.primary.copy(alpha = 0.30f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.Person, contentDescription = null, Modifier.size(24.dp), tint = TvColors.primary)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(stringResource(R.string.tv_settings_server), color = TvMuted, fontSize = 13.sp)
-                    Text(
-                        client.serverHost,
-                        color = TvColors.onSurface,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        SettingsSectionHeader(stringResource(R.string.tv_settings_account_section_connection))
+        SettingsBannerCard(accentTint = theme.primary) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape)
+                    .background(theme.primary.copy(alpha = 0.14f))
+                    .border(1.dp, theme.primary.copy(alpha = 0.30f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Person, contentDescription = null, Modifier.size(24.dp), tint = theme.primary)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(stringResource(R.string.tv_settings_server), color = theme.muted, fontSize = 13.sp)
+                Text(
+                    client.serverHost,
+                    color = theme.onSurface,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
@@ -750,7 +941,7 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
                 Text(
                     it,
                     Modifier.padding(start = SettingsContentInset, top = 10.dp),
-                    color = TvColors.error,
+                    color = theme.error,
                     fontSize = 14.sp,
                 )
             }
@@ -759,7 +950,7 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
 
     if (confirm) Panel({ confirm = false }) {
         Text(stringResource(R.string.tv_logout_title), fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        Text(stringResource(R.string.tv_logout_notice), color = TvMuted, fontSize = 15.sp, lineHeight = 21.sp)
+        Text(stringResource(R.string.tv_logout_notice), color = theme.muted, fontSize = 15.sp, lineHeight = 21.sp)
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
@@ -787,6 +978,7 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
 @Composable
 private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester) {
     val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
     var focused by remember { mutableStateOf(false) }
     val lit = focused && input.remote
     val abis = remember { Build.SUPPORTED_ABIS.joinToString() }
@@ -801,35 +993,38 @@ private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester
             }
             .focusable()
             .clip(SettingsRowShape)
-            .background(if (lit) SettingsFocusFill.copy(alpha = 0.42f) else Color.Transparent)
-            .border(2.dp, if (lit) TvColors.primary else Color.Transparent, SettingsRowShape)
+            .background(if (lit) theme.focusFill.copy(alpha = 0.42f) else Color.Transparent)
+            .border(2.dp, if (lit) theme.primary else Color.Transparent, SettingsRowShape)
             .verticalScroll(rememberScrollState())
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        SettingsBannerCard {
+        SettingsBannerCard(accentTint = theme.primary) {
             Box(
                 Modifier.size(48.dp).clip(RoundedCornerShape(12.dp))
-                    .background(TvColors.primary.copy(alpha = 0.14f))
-                    .border(1.dp, TvColors.primary.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
+                    .background(theme.primary.copy(alpha = 0.14f))
+                    .border(1.dp, theme.primary.copy(alpha = 0.30f), RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Default.Info, contentDescription = null, Modifier.size(24.dp), tint = TvColors.primary)
+                Icon(Icons.Default.Info, contentDescription = null, Modifier.size(24.dp), tint = theme.primary)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     stringResource(R.string.app_name),
-                    color = TvColors.onSurface,
+                    color = theme.onSurface,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     stringResource(R.string.tv_settings_about_tagline),
-                    color = TvMuted,
+                    color = theme.muted,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (versionName.isNotBlank()) {
+                SettingsBadge("v$versionName", accent = theme.primary)
             }
         }
 
@@ -847,7 +1042,14 @@ private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester
 }
 
 @Composable
-private fun SettingsDetailRow(label: String, value: String, showDivider: Boolean = true) {
+internal fun SettingsDetailRow(
+    label: String,
+    value: String,
+    valueColor: Color = HeyingTheme.colors.onSurface.copy(alpha = 0.90f),
+    showDivider: Boolean = true,
+    accentDot: Boolean = false,
+) {
+    val theme = HeyingTheme.colors
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 50.dp)
@@ -858,28 +1060,34 @@ private fun SettingsDetailRow(label: String, value: String, showDivider: Boolean
             Text(
                 label,
                 Modifier.weight(1f),
-                color = TvMuted,
+                color = theme.muted,
                 fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                value,
+            Row(
                 Modifier.weight(1.4f),
-                color = TvColors.onSurface.copy(alpha = 0.90f),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.End,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                if (accentDot) Box(Modifier.size(7.dp).clip(CircleShape).background(valueColor))
+                Text(
+                    value,
+                    color = valueColor,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.End,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (showDivider) {
             Spacer(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = SettingsContentInset)
                     .height(1.dp)
-                    .background(SettingsHairline)
+                    .background(theme.hairline)
             )
         }
     }

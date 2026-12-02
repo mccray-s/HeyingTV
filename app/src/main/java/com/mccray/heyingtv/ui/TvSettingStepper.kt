@@ -33,6 +33,7 @@ internal fun TvSettingStepper(
     valueWidth: Dp = 80.dp, valueAlign: TextAlign = TextAlign.Center, onStep: (Int) -> Unit,
 ) {
     val remote = LocalTvInput.current.remote
+    val theme = HeyingTheme.colors
     var focused by remember { mutableStateOf(false) }
     val highlighted = focused && remote
     Row(modifier.fillMaxWidth()
@@ -53,7 +54,7 @@ internal fun TvSettingStepper(
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(SettingsStepGap)) {
         Text(label, Modifier.weight(1f), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         SettingStep("−", stringResource(R.string.settings_decrease, label), previous) { onStep(-1) }
-        Text(value, Modifier.width(valueWidth), color = if (highlighted) TvColors.primary else TvColors.onSurface,
+        Text(value, Modifier.width(valueWidth), color = if (highlighted) theme.primary else theme.onSurface,
             textAlign = valueAlign, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
         SettingStep("+", stringResource(R.string.settings_increase, label), next) { onStep(1) }

@@ -728,10 +728,11 @@ internal fun PlaybackSurface(
                 }
                 .padding(start = TvSafe, end = TvSafe, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                state.failure?.let { PlaybackText(stringResource(it), color = TvColors.error) }
+                val theme = HeyingTheme.colors
+                state.failure?.let { PlaybackText(stringResource(it), color = theme.error) }
                 if (state.ended) PlaybackText(stringResource(R.string.playback_ended))
                 if (state.reportingFailed) PlaybackText(stringResource(R.string.playback_report_failed))
-                model.playbackNotice?.let { PlaybackText(it, color = TvColors.error) }
+                model.playbackNotice?.let { PlaybackText(it, color = theme.error) }
                 if (terminal) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (showRetry) {
@@ -857,16 +858,17 @@ internal fun PlaybackIcon(
     painter: Painter, label: String, onClick: () -> Unit,
     modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean? = null,
 ) {
+    val theme = HeyingTheme.colors
     var focused by remember { mutableStateOf(false) }
     val highlighted = focused && LocalTvInput.current.remote
     TvTarget(onClick, modifier.size(48.dp).onFocusChanged { focused = it.isFocused },
         enabled = enabled, selected = selected, plain = true, scaleOnFocus = false) {
-        Box(Modifier.fillMaxSize().then(if (highlighted) Modifier.background(Color.White, CircleShape) else Modifier),
+        Box(Modifier.fillMaxSize().then(if (highlighted) Modifier.background(theme.focusIvory, CircleShape) else Modifier),
             contentAlignment = Alignment.Center) {
             if (!highlighted) Icon(painter, contentDescription = null, Modifier.size(28.dp).offset(y = 1.dp),
                 tint = Color.Black.copy(alpha = .85f))
             Icon(painter, contentDescription = label, Modifier.size(28.dp),
-                tint = if (highlighted) TvColors.background else LocalContentColor.current)
+                tint = if (highlighted) theme.focusInk else LocalContentColor.current)
         }
     }
 }

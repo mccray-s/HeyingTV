@@ -86,6 +86,7 @@ internal fun ColumnScope.DanmakuApiSettings(
     editor: DanmakuApiEditorState,
     entryFocus: FocusRequester,
 ) {
+    val theme = HeyingTheme.colors
     val focus = rememberTvFocus()
     val add = control("danmaku-apis", "add")
     val list = rememberLazyListState()
@@ -98,25 +99,25 @@ internal fun ColumnScope.DanmakuApiSettings(
         SettingsInteractiveRow(
             onClick = { editor.open(null) },
             modifier = Modifier.focusRequester(entryFocus).anchor(focus, add),
-            restingSurface = TvColors.primary.copy(alpha = 0.09f),
-            restingBorder = TvColors.primary.copy(alpha = 0.28f),
+            restingSurface = theme.primary.copy(alpha = 0.09f),
+            restingBorder = theme.primary.copy(alpha = 0.28f),
         ) { lit ->
             Box(
                 Modifier.size(34.dp).clip(CircleShape)
-                    .background(if (lit) TvColors.primary else TvColors.primary.copy(alpha = 0.16f)),
+                    .background(if (lit) theme.primary else theme.primary.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Default.Add,
                     contentDescription = null,
                     Modifier.size(20.dp),
-                    tint = if (lit) TvColors.onPrimary else TvColors.primary,
+                    tint = if (lit) theme.onPrimary else theme.primary,
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     stringResource(R.string.danmaku_api_add),
-                    color = if (lit) Color(0xFFF6F9FB) else TvColors.primary,
+                    color = if (lit) theme.onSurface else theme.primary,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -124,7 +125,7 @@ internal fun ColumnScope.DanmakuApiSettings(
                 )
                 Text(
                     stringResource(R.string.danmaku_api_help),
-                    color = TvMuted.copy(alpha = 0.82f),
+                    color = theme.muted.copy(alpha = 0.82f),
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -134,7 +135,7 @@ internal fun ColumnScope.DanmakuApiSettings(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 Modifier.size(20.dp),
-                tint = if (lit) TvColors.primary else TvColors.primary.copy(alpha = 0.72f),
+                tint = if (lit) theme.primary else theme.primary.copy(alpha = 0.72f),
             )
         }
 
@@ -144,20 +145,20 @@ internal fun ColumnScope.DanmakuApiSettings(
             Column(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(SettingsPanelSurface)
-                    .border(1.dp, SettingsPanelBorder, RoundedCornerShape(14.dp))
+                    .background(theme.panelSurface)
+                    .border(1.dp, theme.panelBorder, RoundedCornerShape(14.dp))
                     .padding(horizontal = 18.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     stringResource(R.string.danmaku_no_api),
-                    color = TvColors.onSurface.copy(alpha = 0.90f),
+                    color = theme.onSurface.copy(alpha = 0.90f),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
                     stringResource(R.string.danmaku_api_help),
-                    color = TvMuted.copy(alpha = 0.82f),
+                    color = theme.muted.copy(alpha = 0.82f),
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                 )
@@ -204,15 +205,16 @@ private fun DanmakuApiRouteRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val theme = HeyingTheme.colors
     SettingsInteractiveRow(
         onClick = onClick,
         modifier = modifier,
-        restingSurface = if (isDefault) SettingsPanelSurface else Color.White.copy(alpha = 0.025f),
-        restingBorder = if (isDefault) TvColors.primary.copy(alpha = 0.24f) else SettingsHairline,
+        restingSurface = if (isDefault) theme.panelSurface else Color.White.copy(alpha = 0.025f),
+        restingBorder = if (isDefault) theme.primary.copy(alpha = 0.24f) else theme.hairline,
     ) { lit ->
         Box(
             Modifier.size(9.dp).clip(CircleShape)
-                .background(if (isDefault) TvColors.primary else TvMuted.copy(alpha = 0.35f))
+                .background(if (isDefault) theme.primary else theme.muted.copy(alpha = 0.35f))
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
@@ -222,7 +224,7 @@ private fun DanmakuApiRouteRow(
                 Text(
                     entry.name,
                     Modifier.weight(1f, fill = false),
-                    color = if (lit) Color(0xFFF6F9FB) else TvColors.onSurface,
+                    color = theme.onSurface,
                     fontSize = 16.sp,
                     fontWeight = if (lit || isDefault) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
@@ -231,13 +233,13 @@ private fun DanmakuApiRouteRow(
                 if (isDefault) {
                     SettingsBadge(
                         text = stringResource(R.string.tv_settings_danmaku_default_badge),
-                        accent = TvColors.primary,
+                        accent = theme.primary,
                     )
                 }
             }
             Text(
                 entry.url,
-                color = if (lit) TvColors.onSurface.copy(alpha = 0.86f) else TvMuted.copy(alpha = 0.88f),
+                color = if (lit) theme.onSurface.copy(alpha = 0.86f) else theme.muted.copy(alpha = 0.88f),
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 fontFamily = FontFamily.Monospace,
@@ -248,7 +250,7 @@ private fun DanmakuApiRouteRow(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             Modifier.size(20.dp),
-            tint = if (lit) TvColors.primary else TvMuted.copy(alpha = 0.60f),
+            tint = if (lit) theme.primary else theme.muted.copy(alpha = 0.60f),
         )
     }
 }
@@ -259,6 +261,7 @@ private fun ColumnScope.DanmakuApiEditor(
     api: DanmakuApi?,
     onClose: (String?) -> Unit,
 ) {
+    val theme = HeyingTheme.colors
     var name by rememberSaveable(api?.id) { mutableStateOf(api?.name.orEmpty()) }
     var url by rememberSaveable(api?.id) { mutableStateOf(api?.url.orEmpty()) }
     var field by remember { mutableIntStateOf(0) }
@@ -329,7 +332,7 @@ private fun ColumnScope.DanmakuApiEditor(
             if (isCurrentDefault) {
                 SettingsBadge(
                     text = stringResource(R.string.tv_settings_danmaku_default_badge),
-                    accent = TvColors.primary,
+                    accent = theme.primary,
                     dot = true,
                 )
             }
@@ -368,20 +371,20 @@ private fun ColumnScope.DanmakuApiEditor(
             Column(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(SettingsPanelSurface)
-                    .border(1.dp, SettingsHairline, RoundedCornerShape(10.dp))
+                    .background(theme.panelSurface)
+                    .border(1.dp, theme.hairline, RoundedCornerShape(10.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     stringResource(R.string.tv_settings_danmaku_url_preview),
-                    color = TvMuted.copy(alpha = 0.72f),
+                    color = theme.muted.copy(alpha = 0.72f),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
                     url,
-                    color = TvColors.onSurface.copy(alpha = 0.92f),
+                    color = theme.onSurface.copy(alpha = 0.92f),
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     fontFamily = FontFamily.Monospace,
@@ -396,20 +399,20 @@ private fun ColumnScope.DanmakuApiEditor(
         val statusSuccess = !testing && !failed && status != null
         val statusError = !testing && failed && status != null
         val statusBg = when {
-            statusError -> SettingsDangerFill.copy(alpha = 0.65f)
-            statusSuccess -> TvColors.primary.copy(alpha = 0.12f)
+            statusError -> theme.dangerFill.copy(alpha = 0.65f)
+            statusSuccess -> theme.primary.copy(alpha = 0.12f)
             else -> Color.White.copy(alpha = 0.03f)
         }
         val statusBorder = when {
-            statusError -> TvColors.error.copy(alpha = 0.34f)
-            statusSuccess -> TvColors.primary.copy(alpha = 0.32f)
-            else -> SettingsHairline
+            statusError -> theme.error.copy(alpha = 0.34f)
+            statusSuccess -> theme.primary.copy(alpha = 0.32f)
+            else -> theme.hairline
         }
         val statusColor = when {
-            statusError -> TvColors.error
-            statusSuccess -> TvColors.primary
-            testing -> TvColors.onSurface
-            else -> TvMuted
+            statusError -> theme.error
+            statusSuccess -> theme.primary
+            testing -> theme.onSurface
+            else -> theme.muted
         }
         Row(
             Modifier.fillMaxWidth()
@@ -421,7 +424,7 @@ private fun ColumnScope.DanmakuApiEditor(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (statusSuccess) {
-                Icon(Icons.Default.Check, contentDescription = null, Modifier.size(16.dp), tint = TvColors.primary)
+                Icon(Icons.Default.Check, contentDescription = null, Modifier.size(16.dp), tint = theme.primary)
             }
             Text(
                 statusText,

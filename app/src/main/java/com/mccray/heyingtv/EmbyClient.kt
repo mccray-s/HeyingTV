@@ -5,6 +5,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
@@ -96,6 +98,8 @@ internal class EmbyClient private constructor(
     private val apiClient = scopedClient(base, credentials, media = false)
         .newBuilder().callTimeout(25, TimeUnit.SECONDS).build()
     private var modernHomeSupported: Boolean? = null
+    private val folderArtworkCache = LinkedHashMap<String, EmbyArtworkRef?>(16, 0.75f, true)
+    private val folderArtworkQueries = Semaphore(3)
 
     suspend fun libraries(): List<EmbyItem> = get(
         endpoint("Users", userId, "Views").newBuilder().addQueryParameter("IncludeExternalContent", "false")
@@ -234,16 +238,18 @@ internal class EmbyClient private constructor(
         parentId: String? = null,
         resumable: Boolean = false,
         recent: Boolean = false,
+        folderView: Boolean = parentId != null && !recent,
     ): EmbyPage {
+        val flattened = parentId != null && !recent && !folderView
         val types = when {
             resumable -> "Movie,Episode,Video"
             term.isNotBlank() -> "Movie,Series,Episode,Video"
             recent -> "Movie,Series,Video"
-            parentId != null -> "Movie,Series,Video,Episode,Folder,BoxSet"
+            folderView && parentId != null -> "Movie,Series,Video,Episode,Folder,BoxSet"
             else -> "Movie,Series,Video"
         }
         val builder = itemQuery(endpoint("Items"), start, limit)
-            .addQueryParameter("Recursive", (parentId == null || recent).toString())
+            .addQueryParameter("Recursive", (parentId == null || recent || flattened).toString())
             .addQueryParameter("IncludeItemTypes", types)
             .addQueryParameter("SortBy", when {
                 resumable -> "DatePlayed"
@@ -252,9 +258,10 @@ internal class EmbyClient private constructor(
             })
             .addQueryParameter("SortOrder", if (resumable || recent) "Descending" else "Ascending")
         parentId?.let { builder.addQueryParameter("ParentId", it) }
+        if (flattened) builder.addQueryParameter("GroupItemsIntoCollections", "false")
         if (term.isNotBlank()) builder.addQueryParameter("SearchTerm", term)
         if (resumable) builder.addQueryParameter("Filters", "IsResumable")
-        return get(builder.build()).toPage(start, limit)
+        return get(builder.build()).toPage(start, limit, videoOnly = flattened)
     }
 
     suspend fun details(id: String): EmbyItem = get(endpoint("Users", userId, "Items", id)).toEmbyItem()
@@ -270,6 +277,43 @@ internal class EmbyClient private constructor(
     }
 
     internal val artworkClient = apiClient
+
+    suspend fun folderArtwork(folderId: String): EmbyArtworkRef? {
+        synchronized(folderArtworkCache) {
+            if (folderArtworkCache.containsKey(folderId)) return folderArtworkCache[folderId]
+        }
+        return folderArtworkQueries.withPermit {
+            synchronized(folderArtworkCache) {
+                if (folderArtworkCache.containsKey(folderId)) return@withPermit folderArtworkCache[folderId]
+            }
+            val url = endpoint("Items").newBuilder()
+                .addQueryParameter("UserId", userId)
+                .addQueryParameter("ParentId", folderId)
+                .addQueryParameter("Recursive", "true")
+                .addQueryParameter("GroupItemsIntoCollections", "false")
+                .addQueryParameter("IncludeItemTypes", "Movie,Series,Video,Episode")
+                .addQueryParameter("Limit", "4")
+                .addQueryParameter("EnableTotalRecordCount", "false")
+                .addQueryParameter("EnableUserData", "false")
+                .addQueryParameter("EnableImages", "true")
+                .addQueryParameter("EnableImageTypes", "Primary,Thumb,Backdrop")
+                .addQueryParameter("ImageTypeLimit", "1")
+                .build()
+            val cover = get(url).items().firstNotNullOfOrNull {
+                val item = it.toEmbyItem()
+                item.poster ?: item.thumb ?: item.backdrop
+            }
+            synchronized(folderArtworkCache) {
+                folderArtworkCache[folderId] = cover
+                if (folderArtworkCache.size > 128) {
+                    val entries = folderArtworkCache.entries.iterator()
+                    entries.next()
+                    entries.remove()
+                }
+            }
+            cover
+        }
+    }
 
     fun artworkUrl(artwork: EmbyArtworkRef, maxWidth: Int): HttpUrl =
         endpoint("Items", artwork.itemId, "Images", artwork.type).newBuilder().apply {
@@ -905,6 +949,7 @@ private fun JSONObject.toEmbyItem(overrideKind: EmbyKind? = null): EmbyItem {
         seriesContinuing = kind == EmbyKind.SERIES && optString("Status").equals("Continuing", ignoreCase = true),
         seriesEndYear = if (kind == EmbyKind.SERIES) stringOrNull("EndDate")?.substringBefore('-')?.toIntOrNull() else null,
         seriesId = stringOrNull("SeriesId"),
+        collectionType = stringOrNull("CollectionType")?.lowercase(),
         playable = !optBoolean("IsPlaceHolder") && !optBoolean("IsFolder") && !optBoolean("IsMissing") &&
             !optString("LocationType").equals("Virtual", true) && !optString("MediaType").equals("Audio", true) &&
             (optJSONArray("MediaSources")?.let { it.length() == 0 || it.playableSources().any() } ?: true),

@@ -144,6 +144,7 @@ private fun ColumnScope.VersionPanel(
     onChoose: (String) -> Unit,
     close: () -> Unit,
 ) {
+    val theme = HeyingTheme.colors
     val closeFocus = remember { FocusRequester() }
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     val available = remember(rows, terminal) { rows.filter { it.enabled && !terminal }.map { it.id } }
@@ -156,7 +157,7 @@ private fun ColumnScope.VersionPanel(
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (rows.isEmpty()) {
-            Text(stringResource(R.string.playback_unknown), color = TvMuted, fontSize = 16.sp)
+            Text(stringResource(R.string.playback_unknown), color = theme.muted, fontSize = 16.sp)
         }
         rows.forEach { row ->
             key(row.id) {
@@ -178,8 +179,8 @@ private fun ColumnScope.VersionPanel(
             }
         }
     }
-    if (busy) Text(stringResource(R.string.tv_playback_switching), color = TvMuted, fontSize = 14.sp)
-    notice?.let { Text(it, color = TvColors.error, fontSize = 14.sp) }
+    if (busy) Text(stringResource(R.string.tv_playback_switching), color = theme.muted, fontSize = 14.sp)
+    notice?.let { Text(it, color = theme.error, fontSize = 14.sp) }
     LaunchedEffect(available) {
         // Track observations, a pending request, and changed selection never reclaim focus.
         // Only the first opening or a removed/disabled focused row needs a new target.
@@ -201,6 +202,7 @@ private fun ColumnScope.QueuePanel(
     onRetryQueue: () -> Unit,
     close: () -> Unit,
 ) {
+    val theme = HeyingTheme.colors
     val closeFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     val requesters = remember { mutableStateMapOf<String, FocusRequester>() }
@@ -228,12 +230,12 @@ private fun ColumnScope.QueuePanel(
                 selected = current, scaleOnFocus = false) {
                 QueueEpisodeRow(client, item, current)
             }
-            Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .17f)))
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
         }
     }
-    if (queue.loading) Text(stringResource(R.string.tv_playback_queue_loading), color = TvMuted, fontSize = 14.sp)
+    if (queue.loading) Text(stringResource(R.string.tv_playback_queue_loading), color = theme.muted, fontSize = 14.sp)
     if (queue.error != null || (queue.items.isEmpty() && !queue.loading)) {
-        Text(stringResource(R.string.tv_playback_queue_unavailable), color = TvMuted, fontSize = 14.sp)
+        Text(stringResource(R.string.tv_playback_queue_unavailable), color = theme.muted, fontSize = 14.sp)
     }
     if (queue.error != null) {
         PlaybackAction(stringResource(R.string.emby_retry), { if (!queue.loading && !busy) onRetryQueue() },
@@ -258,6 +260,7 @@ private fun ColumnScope.QueuePanel(
 
 @Composable
 private fun QueueEpisodeRow(client: EmbyClient, item: EmbyItem, current: Boolean) {
+    val theme = HeyingTheme.colors
     // Parent artwork may be part of the item DTO, but it isn't this episode's still.
     val art = item.thumb?.takeIf { it.itemId == item.id }
         ?: item.poster?.takeIf { it.itemId == item.id }
@@ -266,21 +269,21 @@ private fun QueueEpisodeRow(client: EmbyClient, item: EmbyItem, current: Boolean
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Artwork(client, art, 320, Modifier.fillMaxWidth(.30f).aspectRatio(16f / 9f)
-            .clip(queueArtworkShape).background(TvColors.background)) {
-            Icon(Icons.Default.PlayArrow, null, Modifier.size(24.dp), tint = TvMuted)
+            .clip(queueArtworkShape).background(theme.background)) {
+            Icon(Icons.Default.PlayArrow, null, Modifier.size(24.dp), tint = theme.muted)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(item.title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (numbering != null || current) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (numbering != null) Text(numbering, color = TvMuted, fontSize = 13.sp, lineHeight = 17.sp)
-                    if (current) Text(stringResource(R.string.tv_playback_queue_current), color = TvColors.primary,
+                    if (numbering != null) Text(numbering, color = theme.muted, fontSize = 13.sp, lineHeight = 17.sp)
+                    if (current) Text(stringResource(R.string.tv_playback_queue_current), color = theme.primary,
                         fontSize = 13.sp, lineHeight = 17.sp)
                 }
             }
             item.overview?.takeIf { it.isNotBlank() }?.let {
-                Text(it, color = TvMuted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
+                Text(it, color = theme.muted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
             }
         }

@@ -34,7 +34,11 @@ internal sealed class EmbyRoute(val key: Int) {
         val sectionJobs = mutableMapOf<String, Job>()
     }
 
-    class Browse(key: Int, val library: EmbyItem? = null, val search: Boolean = false, val latest: Boolean = false) : EmbyRoute(key) {
+    class Browse(key: Int, val library: EmbyItem? = null, val search: Boolean = false, val latest: Boolean = false,
+        folders: Boolean = false,
+    ) : EmbyRoute(key) {
+        var folderView by mutableStateOf(folders)
+        val canChooseView get() = library != null && !latest
         var page by mutableStateOf(BrowsePage())
         val pagination = PageLedger()
         var pageRequest: Job? = null
@@ -65,6 +69,7 @@ internal data class PlaybackPrompt(
 internal enum class SessionPhase { Restoring, SignedOut, SignedIn, RestoreFailed }
 
 internal class EmbyViewModel(application: Application) : AndroidViewModel(application) {
+    val appearance = AppearanceSettings(application)
     val danmaku = DanmakuSettings(application)
     val playbackSettings = PlaybackSettings(application)
     val playbackDiskCache = PlaybackDiskCache.get(application)
@@ -154,7 +159,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
 
     fun openEntry(item: EmbyItem) {
         when (item.kind) {
-            EmbyKind.LIBRARY -> enter(EmbyRoute.Browse(nextKey++, library = item))
+            EmbyKind.LIBRARY -> enter(EmbyRoute.Browse(nextKey++, library = item, folders = route is EmbyRoute.Browse))
             else -> enter(EmbyRoute.Details(nextKey++, item))
         }
     }
@@ -200,6 +205,14 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val query = term.trim()
         if (query == current.page.query && current.page.initial in setOf(LoadPhase.Loading, LoadPhase.Ready)) return
         startBrowse(connected, current, query)
+    }
+
+    fun chooseLibraryView(folders: Boolean) {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Browse ?: return
+        if (!current.canChooseView || current.folderView == folders) return
+        current.folderView = folders
+        startBrowse(connected, current, "")
     }
 
     fun loadMore() = nextPage(retry = false)
@@ -637,10 +650,12 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         browse.page = if (append) browse.page.copy(pageError = null, append = AppendPhase.Loading)
         else browse.page.copy(initial = LoadPhase.Loading, initialError = null)
         val previous = browse.page.items
+        val folders = browse.folderView
         browse.pageRequest = viewModelScope.launch {
             try {
                 val result = nextVisiblePage(previous, request.cursor) { start ->
-                    connected.browse(start, PageSize, term = term, parentId = browse.library?.id, recent = browse.latest)
+                    connected.browse(start, PageSize, term = term, parentId = browse.library?.id, recent = browse.latest,
+                        folderView = folders)
                 }
                 if (client === connected && browse.pagination.commit(request, result)) {
                     browse.page = BrowsePage(items = result.items, query = term, totalCount = result.totalCount,

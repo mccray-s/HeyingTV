@@ -1,8 +1,8 @@
 package com.mccray.heyingtv.ui
 
-import android.provider.Settings
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
@@ -45,9 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -56,11 +62,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,7 +112,19 @@ internal fun HomeScreen(
     data.sections.forEach { section ->
         key(section.id) { rowStates[section.id] = rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().background(TvColors.background)) {
+    val theme = HeyingTheme.colors
+    val ambientStage = theme.ambientStage
+    val ambientPrimary = theme.ambientPrimary
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(theme.background).drawWithCache {
+            val ambient = Brush.radialGradient(
+                colors = listOf(ambientStage.copy(alpha = 0.40f), ambientPrimary.copy(alpha = 0.05f), Color.Transparent),
+                center = Offset(size.width * 0.78f, 0f),
+                radius = size.width * 0.85f,
+            )
+            onDrawBehind { drawRect(ambient) }
+        }
+    ) {
         val columns = max(1, ((maxWidth - TvSafe * 2 + 18.dp) / 154.dp).toInt())
         val lines = remember(data.sections, columns) {
             buildList {
@@ -234,15 +253,25 @@ internal fun HomeScreen(
             itemsIndexed(lines, key = { _, line -> line.key }) { lineIndex, line ->
                 val section = line.section
                 if (section == null) {
-                    Column(Modifier.padding(horizontal = TvSafe)) {
-                        listOfNotNull(data.warning, model.error).distinct().forEach { TvStatus(it) }
-                        when (data.initial) {
-                            LoadPhase.Unsubmitted, LoadPhase.Loading -> TvStatus(stringResource(R.string.tv_home_loading))
-                            LoadPhase.Failed -> TvStatus(data.initialError ?: stringResource(R.string.tv_home_failed)) {
-                                val anchor = control(HomeNav, "retry")
-                                Action(stringResource(R.string.tv_home_retry), { activate(anchor) { model.refresh() } }, target(anchor))
+                    val notices = listOfNotNull(data.warning, model.error).distinct()
+                    if (notices.isNotEmpty() || data.initial == LoadPhase.Failed || (data.initial == LoadPhase.Ready && data.sections.isEmpty())) {
+                        Column(Modifier.padding(horizontal = TvSafe)) {
+                            notices.forEach { TvStatus(it) }
+                            when (data.initial) {
+                                LoadPhase.Failed -> TvStatus(data.initialError ?: stringResource(R.string.tv_home_failed)) {
+                                    val anchor = control(HomeNav, "retry")
+                                    Action(stringResource(R.string.tv_home_retry), { activate(anchor) { model.refresh() } }, target(anchor))
+                                }
+                                LoadPhase.Ready -> if (data.sections.isEmpty()) TvStatus(stringResource(R.string.tv_home_empty))
+                                else -> Unit
                             }
-                            LoadPhase.Ready -> if (data.sections.isEmpty()) TvStatus(stringResource(R.string.tv_home_empty))
+                        }
+                    }
+                    if (data.initial == LoadPhase.Unsubmitted || data.initial == LoadPhase.Loading) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                            TvHeroSkeleton(height = 350.dp)
+                            TvShelfSkeleton(wide = true, count = 4)
+                            TvShelfSkeleton(wide = false, count = 6)
                         }
                     }
                 } else if (section.kind == EmbySectionKind.SPOTLIGHT) {
@@ -313,12 +342,39 @@ internal fun HomeScreen(
                 }
             }
         }
-        Box(Modifier.fillMaxWidth().height(112.dp).background(Brush.verticalGradient(
-            if (scrolled) listOf(TvColors.background, TvColors.background, Color.Transparent)
-            else listOf(Color.Black.copy(alpha = .85f), Color.Black.copy(alpha = .45f), Color.Transparent))))
+        val topScrim = remember(scrolled, theme.background, theme.scrimTop) {
+            Brush.verticalGradient(
+                if (scrolled) listOf(theme.background, theme.background.copy(alpha = 0.90f), Color.Transparent)
+                else listOf(theme.scrimTop.copy(alpha = 0.80f), theme.scrimTop.copy(alpha = 0.36f), Color.Transparent)
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(104.dp).background(topScrim))
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = TvSafe),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.tv_home_brand), Modifier.weight(1f), fontSize = 25.sp)
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_launcher_foreground),
+                        contentDescription = null,
+                        Modifier.fillMaxSize().graphicsLayer { scaleX = 1.48f; scaleY = 1.48f },
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+                Text(
+                    stringResource(R.string.tv_home_brand),
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             NavIcon(Icons.Default.Home, stringResource(R.string.tv_home_home), {
                 activate(homeAction) { scope.launch { list.scrollToItem(0) } }
             }, target(homeAction), selected = true, focusCircle = true)
@@ -343,7 +399,11 @@ private fun HomeSectionStatus(section: EmbyHomeSection, retryModifier: Modifier,
         section.error != null -> TvStatus(section.error, Modifier.padding(horizontal = TvSafe)) {
             Action(stringResource(R.string.tv_home_retry), onRetry, retryModifier)
         }
-        section.loading || !section.loaded -> TvStatus(stringResource(R.string.tv_home_loading))
+        section.loading || !section.loaded -> when {
+            section.kind == EmbySectionKind.SPOTLIGHT && section.items.isEmpty() -> TvHeroSkeleton(height = 420.dp)
+            section.items.isEmpty() -> TvShelfSkeleton(wide = section.isWide())
+            else -> TvLoadingInline(stringResource(R.string.tv_home_loading))
+        }
         section.items.isEmpty() -> TvStatus(stringResource(R.string.tv_home_section_empty))
     }
 }
@@ -406,9 +466,23 @@ private fun HomeFeatured(
             move(1, rememberFocus = false)
         }
     }
-    val context = LocalContext.current
-    val animations = remember(context) {
-        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != 0f
+    val animations = rememberTvAnimationsEnabled()
+    val theme = HeyingTheme.colors
+    val heroHorizontal = remember(theme.background) {
+        Brush.horizontalGradient(
+            0f to theme.background.copy(alpha = 0.94f),
+            0.46f to theme.background.copy(alpha = 0.50f),
+            0.78f to theme.background.copy(alpha = 0.12f),
+            1f to Color.Transparent,
+        )
+    }
+    val heroVertical = remember(theme.background) {
+        Brush.verticalGradient(
+            0f to Color.Transparent,
+            0.55f to theme.background.copy(alpha = 0.25f),
+            0.84f to theme.background.copy(alpha = 0.78f),
+            1f to theme.background,
+        )
     }
     Box(Modifier.fillMaxWidth().height(420.dp).pointerInput(section.id, section.items.size) {
         awaitEachGesture {
@@ -435,17 +509,17 @@ private fun HomeFeatured(
         Crossfade(item, Modifier.fillMaxSize(), animationSpec = tween(if (animations) 300 else 0), label = "featured") { current ->
             Box(Modifier.fillMaxSize()) {
                 Artwork(client, current.backdrop ?: current.thumb ?: current.poster, 1280, Modifier.fillMaxSize())
-                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(TvColors.background.copy(alpha = .93f), TvColors.background.copy(alpha = .38f), Color.Transparent))))
-                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, TvColors.background))))
+                Box(Modifier.fillMaxSize().background(heroHorizontal))
+                Box(Modifier.fillMaxSize().background(heroVertical))
                 Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(.6f).padding(start = TvSafe, bottom = 94.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Artwork(client, current.logo, 480, Modifier.width(320.dp).height(76.dp), ContentScale.Fit, Alignment.CenterStart) {
-                        Text(current.title, fontSize = 34.sp, lineHeight = 38.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Artwork(client, current.logo, 480, Modifier.width(320.dp).height(76.dp), ContentScale.Fit, Alignment.CenterStart, showPlaceholder = false) {
+                        Text(current.title, fontSize = 34.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     val metadata = listOfNotNull(current.year?.toString(), current.rating?.let { "★ ${rating(it)}" }, current.genres.firstOrNull()).joinToString(" · ")
-                    if (metadata.isNotEmpty()) Text(metadata, color = TvMuted, fontSize = 16.sp)
+                    if (metadata.isNotEmpty()) Text(metadata, color = theme.muted, fontSize = 16.sp)
                     current.overview?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(it, color = theme.onSurface.copy(alpha = 0.88f), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 if (section.items.size > 1) Row(Modifier.align(Alignment.BottomEnd).padding(end = TvSafe, bottom = 24.dp)) {
@@ -454,8 +528,10 @@ private fun HomeFeatured(
                         // Pointer-only indicators keep the carousel CTA as its sole D-pad entry.
                         TvTarget({ selectedId = entry.id; interaction++; interact() }, Modifier.size(48.dp)
                             .focusProperties { canFocus = false }.semantics { contentDescription = label }, plain = true) {
-                            Box(Modifier.size(if (entry.id == current.id) 10.dp else 6.dp)
-                                .background(if (entry.id == current.id) TvColors.primary else TvMuted, androidx.compose.foundation.shape.CircleShape))
+                            val active = entry.id == current.id
+                            Box(Modifier.width(if (active) 20.dp else 7.dp).height(7.dp)
+                                .clip(CircleShape)
+                                .background(if (active) theme.primary else theme.muted.copy(alpha = 0.55f)))
                         }
                     }
                 }

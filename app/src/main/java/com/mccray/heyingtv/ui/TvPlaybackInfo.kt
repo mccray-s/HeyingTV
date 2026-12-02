@@ -75,7 +75,8 @@ internal fun ColumnScope.PlaybackInfoPanel(
         EmbyMethod.Transcode -> R.string.playback_info_transcode
     }), Modifier.padding(horizontal = 10.dp), emphasized = true)
 
-    val outline = if (detailsFocused && LocalTvInput.current.remote) Modifier.border(1.dp, TvMuted, infoOutline) else Modifier
+    val theme = HeyingTheme.colors
+    val outline = if (detailsFocused && LocalTvInput.current.remote) Modifier.border(1.dp, theme.muted, infoOutline) else Modifier
     Column(Modifier.weight(1f).fillMaxWidth()
         .then(outline)
         .focusRequester(detailsFocus)
@@ -144,7 +145,7 @@ internal fun ColumnScope.PlaybackInfoPanel(
             InfoRow(R.string.playback_info_hdr_formats, display?.let { displayHdrDescription(context, it) }, missing = R.string.playback_unknown)
         }
         InfoSection(R.string.tv_playback_unverified_heading) {
-            Text(stringResource(R.string.playback_hdr_unverified), color = TvMuted, fontSize = 14.sp, lineHeight = 20.sp)
+            Text(stringResource(R.string.playback_hdr_unverified), color = theme.muted, fontSize = 14.sp, lineHeight = 20.sp)
         }
     }
     LaunchedEffect(Unit) { closeFocus.requestFocus() }
@@ -185,6 +186,7 @@ private fun PlaybackAudioInfo(diagnostics: PlayerDiagnostics) {
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun PlaybackQualityInfo(diagnostics: PlayerDiagnostics, numbers: NumberFormat) {
+    val theme = HeyingTheme.colors
     InfoSection(R.string.tv_playback_observed_quality) {
         InfoRow(R.string.playback_info_first_frame, diagnostics.firstFrameMs?.let {
             stringResource(R.string.playback_info_ms, numbers.format(it))
@@ -192,14 +194,15 @@ private fun PlaybackQualityInfo(diagnostics: PlayerDiagnostics, numbers: NumberF
         InfoRow(R.string.playback_info_rebuffer, stringResource(R.string.playback_info_rebuffer_value,
             diagnostics.rebufferCount, numbers.format(diagnostics.rebufferMs)))
         InfoRow(R.string.playback_info_dropped, stringResource(R.string.playback_info_dropped_value, diagnostics.droppedFrames))
-        Text(stringResource(R.string.playback_info_rebuffer_note), color = TvMuted, fontSize = 13.sp, lineHeight = 18.sp)
+        Text(stringResource(R.string.playback_info_rebuffer_note), color = theme.muted, fontSize = 13.sp, lineHeight = 18.sp)
     }
 }
 
 @Composable
 private fun InfoSection(@StringRes title: Int, content: @Composable () -> Unit) {
+    val theme = HeyingTheme.colors
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .18f)))
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
         Text(stringResource(title), Modifier.padding(top = 5.dp, bottom = 3.dp).semantics { heading() },
             fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold)
         content()
@@ -214,13 +217,14 @@ private fun InfoRow(
     @StringRes missing: Int = R.string.tv_playback_unobserved,
     emphasized: Boolean = false,
 ) {
+    val theme = HeyingTheme.colors
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(stringResource(label), Modifier.weight(.30f), color = TvMuted, fontSize = 14.sp, lineHeight = 20.sp)
+        Text(stringResource(label), Modifier.weight(.30f), color = theme.muted, fontSize = 14.sp, lineHeight = 20.sp)
         Text(value ?: stringResource(missing), Modifier.weight(.70f), fontSize = 14.sp, lineHeight = 20.sp,
             color = when {
-                emphasized -> TvColors.primary
-                value == null -> TvMuted
-                else -> TvColors.onSurface
+                emphasized -> theme.primary
+                value == null -> theme.muted
+                else -> theme.onSurface
             })
     }
 }

@@ -42,14 +42,16 @@ internal data class CompactPlaybackMenu(
     val isSubmenu: Boolean = false,
 )
 
-internal val playbackMenuTint = TvColors.background.copy(alpha = .82f)
 internal val playbackMenuShape = RoundedCornerShape(16.dp)
 private val playbackMenuFocusShape = RoundedCornerShape(8.dp)
 
-internal fun Modifier.playbackMenuFocus(highlighted: Boolean): Modifier =
-    if (highlighted) background(TvColors.primary.copy(alpha = .13f), playbackMenuFocusShape)
-        .border(2.dp, TvColors.primary, playbackMenuFocusShape)
+@Composable
+internal fun Modifier.playbackMenuFocus(highlighted: Boolean): Modifier {
+    val primary = HeyingTheme.colors.primary
+    return if (highlighted) background(primary.copy(alpha = .13f), playbackMenuFocusShape)
+        .border(2.dp, primary, playbackMenuFocusShape)
     else this
+}
 
 /** Composed directly inside the control's anchor Box; owns a separate modal focus window. */
 @Composable
@@ -75,6 +77,7 @@ internal fun PlaybackPopover(
     Popup(popupPositionProvider = placement, onDismissRequest = dismiss,
         properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true)) {
         val input = LocalTvInput.current
+        val theme = HeyingTheme.colors
         val focusManager = LocalFocusManager.current
         val closeFocus = remember { FocusRequester() }
         val requesters = remember { mutableMapOf<String, FocusRequester>() }
@@ -108,7 +111,8 @@ internal fun PlaybackPopover(
                 } else it.confirmation
             }
             .clip(if (compact == null) RoundedCornerShape(12.dp) else playbackMenuShape)
-            .background(if (compact == null) TvColors.surface.copy(alpha = .96f) else playbackMenuTint)
+            .background(if (compact == null) theme.panelSurface.copy(alpha = .96f) else theme.playbackMenuTint)
+            .border(1.dp, theme.panelBorder, if (compact == null) RoundedCornerShape(12.dp) else playbackMenuShape)
             .padding(horizontal = inset, vertical = if (compact == null) inset else 4.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact == null) 6.dp else 2.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -121,7 +125,7 @@ internal fun PlaybackPopover(
             Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(if (compact == null) 4.dp else 0.dp)) {
                 if (options.isEmpty()) emptyMessage?.let {
-                    Text(it, color = TvMuted, fontSize = 15.sp, modifier = Modifier.padding(8.dp))
+                    Text(it, color = theme.muted, fontSize = 15.sp, modifier = Modifier.padding(8.dp))
                 }
                 options.forEach { option ->
                     key(option.id) {
@@ -142,7 +146,7 @@ internal fun PlaybackPopover(
                                     Text(if (option.selected) "✓" else "", Modifier.width(18.dp), fontSize = 16.sp)
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text(option.label, fontSize = 16.sp)
-                                        option.detail?.let { Text(it, color = TvMuted, fontSize = 13.sp) }
+                                        option.detail?.let { Text(it, color = theme.muted, fontSize = 13.sp) }
                                     }
                                 }
                             }
@@ -150,12 +154,12 @@ internal fun PlaybackPopover(
                     }
                 }
             }
-            if (busy) Text(stringResource(R.string.tv_playback_switching), color = TvMuted, fontSize = 14.sp)
+            if (busy) Text(stringResource(R.string.tv_playback_switching), color = theme.muted, fontSize = 14.sp)
             val statusInset = if (compact == null) Modifier else Modifier.padding(horizontal = 10.dp)
-            notice?.let { Text(it, statusInset, color = TvColors.error, fontSize = 14.sp,
+            notice?.let { Text(it, statusInset, color = theme.error, fontSize = 14.sp,
                 maxLines = if (compact == null) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis) }
             footer?.let { Text(it, statusInset.padding(bottom = if (compact == null) 0.dp else 6.dp),
-                color = TvMuted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                color = theme.muted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
         LaunchedEffect(available) {
             // Actual track observations and busy changes never reclaim a valid focus target.

@@ -2,6 +2,7 @@ package com.mccray.heyingtv.ui
 
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -193,9 +194,10 @@ private fun DanmakuSearchPanel(
         }
     }
     DanmakuPanel(::back) {
+        val theme = HeyingTheme.colors
         Column(Modifier.imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.danmaku_search), fontSize = 23.sp)
-            Text(playback.item.displayTitle, fontSize = 15.sp, color = TvMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(playback.item.displayTitle, fontSize = 15.sp, color = theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val current = step
             if (current is SearchStep.Episodes) {
                 Text(current.anime.title, fontSize = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -218,7 +220,7 @@ private fun DanmakuSearchPanel(
                             }, selected = api.id == line.id)
                         }
                     }
-                } else Text(api.name, fontSize = 15.sp, color = TvMuted)
+                } else Text(api.name, fontSize = 15.sp, color = theme.muted)
                 RemoteTextField(term, { term = it.take(160) }, stringResource(R.string.danmaku_search_keyword),
                     Modifier.anchor(focus, field), hint = playback.query, action = ImeAction.Search, editing = editing,
                     onEdit = { editing = true }, onLeave = { editing = false }, onSubmit = ::search)
@@ -236,7 +238,7 @@ private fun DanmakuSearchPanel(
                             TvTarget({ (step as? SearchStep.Titles)?.let { step = SearchStep.Episodes(it, anime) } }, Modifier.fillMaxWidth()) {
                                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
                                     Text(anime.title, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    if (detail.isNotEmpty()) Text(detail, fontSize = 14.sp, color = TvMuted)
+                                    if (detail.isNotEmpty()) Text(detail, fontSize = 14.sp, color = theme.muted)
                                 }
                             }
                         }
@@ -244,7 +246,7 @@ private fun DanmakuSearchPanel(
                 }
             }
             val message = if (busy) stringResource(R.string.danmaku_loading) else status
-            message?.let { Text(it, fontSize = 14.sp, color = TvMuted) }
+            message?.let { Text(it, fontSize = 14.sp, color = theme.muted) }
         }
         LaunchedEffect(step, episodes.isNotEmpty(), busy) {
             if (step is SearchStep.Episodes) {
@@ -286,6 +288,7 @@ private enum class DanmakuDisplayControl(val label: Int, val min: Int, val max: 
 @Composable
 private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) {
     DanmakuPanel(onClose, side = true) {
+        val theme = HeyingTheme.colors
         val rows = DanmakuDisplayControl.entries
         val requesters = remember { List(rows.size) { FocusRequester() } }
         val back = remember { FocusRequester() }
@@ -295,8 +298,8 @@ private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) 
             PlaybackIcon(rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack), stringResource(R.string.tv_back),
                 onClose, Modifier.focusRequester(back).focusProperties { down = requesters.first() })
         }
-        Text(stringResource(R.string.danmaku_display_remote_hint), color = TvMuted, fontSize = 14.sp)
-        Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .22f)))
+        Text(stringResource(R.string.danmaku_display_remote_hint), color = theme.muted, fontSize = 14.sp)
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
         Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             rows.forEachIndexed { index, stepper ->
@@ -319,6 +322,7 @@ private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) 
 @Composable
 internal fun DanmakuPanel(onClose: () -> Unit, side: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
     val close by rememberUpdatedState(onClose)
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val window = (LocalView.current.parent as DialogWindowProvider).window
@@ -328,7 +332,8 @@ internal fun DanmakuPanel(onClose: () -> Unit, side: Boolean = false, content: @
             Column(Modifier.align(if (side) Alignment.CenterEnd else Alignment.Center)
                 .padding(horizontal = 20.dp, vertical = 12.dp)
                 .width(if (side) 420.dp else 500.dp)
-                .clip(playbackMenuShape).background(playbackMenuTint)
+                .clip(playbackMenuShape).background(theme.playbackMenuTint)
+                .border(1.dp, theme.panelBorder, playbackMenuShape)
                 .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                 .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp), content = content)

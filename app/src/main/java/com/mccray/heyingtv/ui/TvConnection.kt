@@ -1,5 +1,6 @@
 package com.mccray.heyingtv.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -8,13 +9,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,9 +38,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -44,13 +54,16 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,20 +77,49 @@ import com.mccray.heyingtv.SessionPhase
 
 @Composable
 internal fun ConnectionScreen(model: EmbyViewModel) {
-    when (model.sessionPhase) {
-        SessionPhase.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            TvStatus(stringResource(R.string.tv_restoring))
+    val theme = HeyingTheme.colors
+    val ambientStage = theme.ambientStage
+    val ambientPrimary = theme.ambientPrimary
+    Box(
+        Modifier.fillMaxSize().background(theme.background).drawWithCache {
+            val glow = Brush.radialGradient(
+                colors = listOf(ambientStage.copy(alpha = 0.45f), ambientPrimary.copy(alpha = 0.06f), Color.Transparent),
+                center = Offset(size.width * 0.5f, size.height * 0.16f),
+                radius = size.width * 0.72f,
+            )
+            onDrawBehind { drawRect(glow) }
         }
-        SessionPhase.RestoreFailed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val focus = rememberTvFocus()
-            val retry = control("restore", "retry")
-            TvStatus(model.error ?: stringResource(R.string.tv_restore_failed)) {
-                Action(stringResource(R.string.emby_retry), model::retryRestore, Modifier.anchor(focus, retry))
+    ) {
+        when (model.sessionPhase) {
+            SessionPhase.Restoring -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                        Image(
+                            painterResource(R.drawable.ic_launcher_foreground),
+                            contentDescription = null,
+                            Modifier.fillMaxSize().graphicsLayer { scaleX = 1.48f; scaleY = 1.48f },
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                    Text(stringResource(R.string.app_name), fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    TvLoadingInline(stringResource(R.string.tv_restoring))
+                }
             }
-            RestoreTvFocus(focus, true) { retry }
+            SessionPhase.RestoreFailed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val focus = rememberTvFocus()
+                val retry = control("restore", "retry")
+                TvStatus(model.error ?: stringResource(R.string.tv_restore_failed)) {
+                    Action(stringResource(R.string.emby_retry), model::retryRestore, Modifier.anchor(focus, retry))
+                }
+                RestoreTvFocus(focus, true) { retry }
+            }
+            SessionPhase.SignedOut -> Login(model)
+            SessionPhase.SignedIn -> Unit
         }
-        SessionPhase.SignedOut -> Login(model)
-        SessionPhase.SignedIn -> Unit
     }
 }
 
@@ -119,8 +161,9 @@ private fun Login(model: EmbyViewModel) {
             RemoteTextField(password, { password = it }, stringResource(R.string.emby_password), Modifier.anchor(focus, passAnchor),
                 type = KeyboardType.Password, action = ImeAction.Done, editing = active == 2,
                 onEdit = { active = 2 }, onLeave = { if (active == 2) active = -1 }, onSubmit = submit)
-            Text(stringResource(R.string.emby_http_notice), color = TvMuted, fontSize = 14.sp)
-            model.error?.let { Text(it, color = TvColors.error, fontSize = 15.sp) }
+            val theme = HeyingTheme.colors
+            Text(stringResource(R.string.emby_http_notice), color = theme.muted, fontSize = 14.sp)
+            model.error?.let { Text(it, color = theme.error, fontSize = 15.sp) }
             Action(stringResource(if (model.busy) R.string.emby_connecting else R.string.emby_login), submit,
                 Modifier.anchor(focus, loginAnchor), primary = true)
         }
@@ -152,8 +195,9 @@ internal fun RemoteTextField(
         else if (ime) sawIme = true
         else if (sawIme) onLeave()
     }
+    val theme = HeyingTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, fontSize = 14.sp, color = TvMuted)
+        Text(label, fontSize = 14.sp, color = theme.muted)
         val highlight = focused && input.remote
         BasicTextField(value, onChange, modifier.fillMaxWidth()
             .onFocusChanged {
@@ -180,16 +224,16 @@ internal fun RemoteTextField(
                     edit.value()
                 }
             }.semantics { contentDescription = label }
-            .background(if (highlight) TvColors.surface.copy(alpha = 0.95f) else TvColors.surface, RoundedCornerShape(7.dp))
-            .border(if (highlight) 2.dp else 1.dp, if (highlight) TvColors.primary else TvMuted.copy(alpha = 0.36f), RoundedCornerShape(7.dp)),
+            .background(if (highlight) theme.controlSurface else theme.panelSurface, RoundedCornerShape(7.dp))
+            .border(if (highlight) 2.dp else 1.dp, if (highlight) theme.primary else theme.muted.copy(alpha = 0.36f), RoundedCornerShape(7.dp)),
             singleLine = true, readOnly = !editing,
-            textStyle = TextStyle(color = TvColors.onSurface, fontSize = 17.sp), cursorBrush = SolidColor(TvColors.primary),
+            textStyle = TextStyle(color = theme.onSurface, fontSize = 17.sp), cursorBrush = SolidColor(theme.primary),
             visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = action, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onNext = { onSubmit() }, onDone = { onSubmit() }, onSearch = { onSubmit() }),
             decorationBox = { field ->
                 Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 13.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty() && hint != null) Text(hint, color = TvMuted)
+                    if (value.isEmpty() && hint != null) Text(hint, color = theme.muted)
                     field()
                 }
             })

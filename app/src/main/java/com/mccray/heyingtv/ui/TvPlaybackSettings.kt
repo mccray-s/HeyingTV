@@ -62,6 +62,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     cache: PlaybackDiskCache,
     entryFocus: FocusRequester,
 ) {
+    val theme = HeyingTheme.colors
     val preferences = settings.value
     val scope = rememberCoroutineScope()
     var usage by remember(cache) { mutableStateOf<Long?>(null) }
@@ -243,8 +244,8 @@ internal fun ColumnScope.PlaybackSettingsContent(
             Row(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(SettingsPanelSurface)
-                    .border(1.dp, SettingsPanelBorder, RoundedCornerShape(12.dp))
+                    .background(theme.panelSurface)
+                    .border(1.dp, theme.panelBorder, RoundedCornerShape(12.dp))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -259,7 +260,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                             Text(
                                 if (used == null) stringResource(R.string.playback_settings_cache_usage_unavailable)
                                 else stringResource(R.string.playback_settings_cache_usage, cacheUsageLabel(used)),
-                                color = if (used == null) TvMuted else TvColors.onSurface,
+                                color = if (used == null) theme.muted else theme.onSurface,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Medium,
                                 style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
@@ -267,7 +268,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                             if (cacheEnabled && used != null) {
                                 Text(
                                     capacity,
-                                    color = TvMuted,
+                                    color = theme.muted,
                                     fontSize = 13.sp,
                                     style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
                                 )
@@ -284,7 +285,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                                     Box(
                                         Modifier.fillMaxWidth(ratio).fillMaxHeight()
                                             .clip(CircleShape)
-                                            .background(if (ratio >= 0.9f) TvColors.error else TvColors.primary)
+                                            .background(if (ratio >= 0.9f) theme.error else theme.primary)
                                     )
                                 }
                             }
@@ -292,14 +293,14 @@ internal fun ColumnScope.PlaybackSettingsContent(
                     }
                     Text(
                         stringResource(R.string.playback_settings_cache_note),
-                        color = TvMuted.copy(alpha = 0.82f),
+                        color = theme.muted.copy(alpha = 0.82f),
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                     )
                     message?.let {
                         Text(
                             stringResource(it),
-                            color = if (it == R.string.playback_settings_clear_failed) TvColors.error else TvColors.primary,
+                            color = if (it == R.string.playback_settings_clear_failed) theme.error else theme.primary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                         )
@@ -327,7 +328,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     }
 
     // Footer bar for reset action
-    Spacer(Modifier.fillMaxWidth().height(1.dp).background(SettingsHairline))
+    Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
     Row(
         Modifier.fillMaxWidth().padding(top = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -349,7 +350,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     if (confirming) Panel({ confirming = false }) {
         val cancel = remember { FocusRequester() }
         Text(stringResource(R.string.playback_settings_clear_confirm), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-        Text(stringResource(R.string.playback_settings_clear_notice), color = TvMuted, fontSize = 15.sp, lineHeight = 21.sp)
+        Text(stringResource(R.string.playback_settings_clear_notice), color = theme.muted, fontSize = 15.sp, lineHeight = 21.sp)
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
@@ -371,7 +372,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
 }
 
 @Composable
-private fun PlaybackSettingsNote(text: String, color: Color = TvMuted.copy(alpha = 0.78f)) {
+private fun PlaybackSettingsNote(text: String, color: Color = HeyingTheme.colors.muted.copy(alpha = 0.78f)) {
     Text(
         text,
         Modifier.padding(start = SettingsContentInset, end = SettingsContentInset, top = 8.dp),
@@ -418,19 +419,20 @@ private fun SettingsStepperRow(
     onStep: (Int) -> Unit,
 ) {
     val remote = LocalTvInput.current.remote
+    val theme = HeyingTheme.colors
     var focused by remember { mutableStateOf(false) }
     val highlighted = focused && remote
 
     val valueFill = when {
-        highlighted -> TvColors.primary
-        accentValue -> TvColors.primary.copy(alpha = 0.13f)
+        highlighted -> theme.primary
+        accentValue -> theme.primary.copy(alpha = 0.13f)
         else -> Color.White.copy(alpha = 0.055f)
     }
     val valueTextColor = when {
-        highlighted -> TvColors.onPrimary
-        accentValue -> TvColors.primary
-        mutedValue -> TvMuted
-        else -> TvColors.onSurface
+        highlighted -> theme.onPrimary
+        accentValue -> theme.primary
+        mutedValue -> theme.muted
+        else -> theme.onSurface
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -450,20 +452,20 @@ private fun SettingsStepperRow(
                 .semantics { contentDescription = label; stateDescription = value }
                 .focusable()
                 .clip(SettingsRowShape)
-                .background(if (highlighted) SettingsFocusFill else Color.Transparent)
-                .border(2.dp, if (highlighted) TvColors.primary else Color.Transparent, SettingsRowShape)
+                .background(if (highlighted) theme.focusFill else Color.Transparent)
+                .border(2.dp, if (highlighted) theme.primary else Color.Transparent, SettingsRowShape)
                 .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 Modifier.width(3.dp).height(22.dp).clip(CircleShape)
-                    .background(if (highlighted) TvColors.primary else Color.Transparent)
+                    .background(if (highlighted) theme.primary else Color.Transparent)
             )
             Text(
                 label,
                 Modifier.weight(1f),
-                color = if (highlighted) Color(0xFFF6F9FB) else TvColors.onSurface.copy(alpha = 0.92f),
+                color = if (highlighted) theme.onSurface else theme.onSurface.copy(alpha = 0.92f),
                 fontSize = 16.sp,
                 fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 2,
@@ -510,7 +512,7 @@ private fun SettingsStepperRow(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = SettingsContentInset)
                     .height(1.dp)
-                    .background(if (highlighted) Color.Transparent else SettingsHairline)
+                    .background(if (highlighted) Color.Transparent else theme.hairline)
             )
         }
     }
@@ -524,12 +526,13 @@ private fun StepperArrowButton(
     highlighted: Boolean,
     onClick: () -> Unit,
 ) {
+    val theme = HeyingTheme.colors
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val tint = when {
-        !enabled -> TvMuted.copy(alpha = 0.24f)
-        highlighted -> TvColors.onSurface
-        else -> TvMuted.copy(alpha = 0.80f)
+        !enabled -> theme.muted.copy(alpha = 0.24f)
+        highlighted -> theme.onSurface
+        else -> theme.muted.copy(alpha = 0.80f)
     }
     Box(
         Modifier.size(StepperButtonSize)

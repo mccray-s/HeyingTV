@@ -187,6 +187,48 @@ class EmbyBrowsingContractTest {
         assertEquals((0 until 84).map { "film-$it" }, full.flatMap { page -> page.items.map { it.id } })
     }
 
+    @Test fun libraryMediaViewFlattensFilmsWithoutChangingFolderNavigation() = withEmby({
+        val url = checkNotNull(requestUrl)
+        when {
+            url.encodedPath != "/prefix/Items" || url.queryParameter("ParentId") != "library" -> json("{}", 404)
+            url.queryParameter("Recursive") == "false" &&
+                url.queryParameter("IncludeItemTypes").orEmpty().split(',').contains("Folder") ->
+                json("""{"Items":[{"Id":"folder","Name":"影片目录","Type":"Folder","ChildCount":1}],"TotalRecordCount":1}""")
+            url.queryParameter("Recursive") == "true" && url.queryParameter("GroupItemsIntoCollections") == "false" &&
+                url.queryParameter("IncludeItemTypes") == "Movie,Series,Video" ->
+                json("""{"Items":[{"Id":"film","Name":"影片","Type":"Movie","ImageTags":{"Primary":"cover"}}],"TotalRecordCount":1}""")
+            else -> json("{}", 400)
+        }
+    }) { client ->
+        val folder = client.browse(0, 18, parentId = "library", folderView = true).items.single()
+        assertEquals(EmbyKind.LIBRARY, folder.kind)
+        assertNull(folder.poster)
+        val media = client.browse(0, 18, parentId = "library", folderView = false).items.single()
+        assertEquals(EmbyKind.MOVIE, media.kind)
+        assertEquals(EmbyArtworkRef("film", "Primary", "cover"), media.poster)
+    }
+
+    @Test fun folderCoverUsesAnAdvertisedChildImageAndReusesLookups() {
+        val lookups = ConcurrentLinkedQueue<String>()
+        withEmby({
+            val url = checkNotNull(requestUrl)
+            val parent = url.queryParameter("ParentId").orEmpty()
+            lookups.add(parent)
+            if (url.encodedPath != "/prefix/Items" || url.queryParameter("Recursive") != "true" ||
+                url.queryParameter("Limit") != "4" || url.queryParameter("EnableImageTypes") != "Primary,Thumb,Backdrop") {
+                json("{}", 400)
+            } else if (parent == "empty") json("""{"Items":[]}""")
+            else json("""{"Items":[{"Id":"no-cover","Type":"Movie"},
+                {"Id":"child","Type":"Movie","ImageTags":{"Primary":"child-tag"}}]}""")
+        }) { client ->
+            repeat(2) {
+                assertEquals(EmbyArtworkRef("child", "Primary", "child-tag"), client.folderArtwork("folder"))
+                assertNull(client.folderArtwork("empty"))
+            }
+            assertEquals(listOf("folder", "empty"), lookups.toList())
+        }
+    }
+
     @Test fun legacyLatestUsesViewsOrderAndLibraryExclusionsAtConfiguredSlot() = withEmby({
         when (requestUrl?.encodedPath) {
             "/prefix/DisplayPreferences/usersettings" -> json("""{"CustomPrefs":{"homesection0":"mymedia","homesection1":"resume","homesection3":"latestmedia"}}""")

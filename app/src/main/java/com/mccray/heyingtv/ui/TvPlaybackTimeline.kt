@@ -158,6 +158,7 @@ internal fun PlaybackTimeline(
     val remainingDescription = remainingTime?.let { stringResource(R.string.playback_settings_remaining_a11y, it) }
     val endTime = remainingTime?.let { stringResource(R.string.playback_settings_remaining_clock, it) } ?: total
     val highlight = focused && input.remote
+    val primaryColor = HeyingTheme.colors.primary
     val heatmapLayer = remember(danmakuHeatmap) { danmakuHeatmap?.let(::drawDanmakuHeatmap) ?: Modifier }
 
     DisposableEffect(preview, available, duration) {
@@ -253,7 +254,7 @@ internal fun PlaybackTimeline(
                 val played = marker(current)
                 val integrated = danmakuHeatmap != null
                 val trackWidth = (if (integrated) heatmapTrackWidth else 3.dp).toPx()
-                val playedColor = if (integrated) Color.White else TvColors.primary
+                val playedColor = if (integrated) Color.White else primaryColor
                 if (!integrated) {
                     drawLine(Color.Black.copy(alpha = .8f), start, end, 6.dp.toPx(), cap = StrokeCap.Round)
                     drawLine(Color.White.copy(alpha = .24f), start, end, trackWidth, cap = StrokeCap.Round)
@@ -276,13 +277,13 @@ internal fun PlaybackTimeline(
                     val thumb = marker(target.coerceIn(0, duration))
                     drawCircle(Color.Black, radius + 1.dp.toPx(), thumb)
                     drawCircle(Color.White, radius, thumb)
-                    drawCircle(TvColors.primary, 2.dp.toPx(), thumb)
+                    drawCircle(primaryColor, 2.dp.toPx(), thumb)
                 }
             }
             if (targetTime != null) {
                 val previewOffset = if (danmakuHeatmap != null) (-20).dp else (-10).dp
                 PlaybackText(targetTime, Modifier.align(Alignment.TopCenter).offset(y = previewOffset),
-                    color = TvColors.primary, fontSize = 15.sp, maxLines = 1)
+                    color = primaryColor, fontSize = 15.sp, maxLines = 1)
             }
         }
         Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
