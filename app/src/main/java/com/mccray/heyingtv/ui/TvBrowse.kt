@@ -59,6 +59,7 @@ import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.EmbyRoute
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.LibraryFilters
+import com.mccray.heyingtv.LibraryView
 import com.mccray.heyingtv.LoadPhase
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.flow.first
@@ -422,13 +423,16 @@ internal fun BrowseScreen(
         ) {
             itemsIndexed(page.items, key = { _, item -> item.id }, contentType = { _, _ -> "media" }) { index, item ->
                 val anchor = mediaAnchor(BrowseGrid, item.id, index)
+                // Emby exposes series folders as Series, not Folder, in the non-recursive view.
+                val folderCard = item.kind == EmbyKind.LIBRARY ||
+                    (query.view == LibraryView.Folders && item.kind == EmbyKind.SERIES)
                 MediaTile(client, item, Modifier.anchor(focus, anchor)
                     .focusProperties { this.canFocus = controlsEnabled }
                     .upTo {
                         if (grid.layoutInfo.visibleItemsInfo.any { it.index == index && it.row == 0 }) {
                             focus.requester(if (route.canChooseView) selectedViewAnchor else safe)?.requestFocus() ?: false
                         } else false
-                    }, folderFrame = item.kind == EmbyKind.LIBRARY) {
+                    }, folderFrame = folderCard) {
                     route.focusAnchor = anchor
                     model.openEntry(item)
                 }
