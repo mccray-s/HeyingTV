@@ -9,6 +9,8 @@
     <string name="playback_ended">播放已结束。</string>
     <string name="playback_stopping">正在结束播放并同步状态…</string>
     <string name="playback_signal_pq">PQ / HDR 信号</string>
+    <string name="playback_info_video_path">视频处理</string>
+    <string name="playback_info_hdr10_base_layer">本地回退至 HDR10 基础层</string>
     <string name="playback_signal_hlg">HLG / HDR 信号</string>
     <string name="playback_signal_sdr">SDR 信号</string>
     <string name="playback_sink_pcm">PCM（应用解码）</string>

@@ -591,7 +591,9 @@ internal fun PlaybackSurface(
                             (choice.subtitleIndex == null || choice.subtitleIndex == actual.subtitleIndex)) {
                             model.playbackReady(run.id)
                         }
-                    } else if (!session.recoverPlaybackRate()) fail(R.string.playback_no_video)
+                    } else if (!session.recoverPlaybackRate() && !session.retryWithHdr10BaseLayer()) {
+                        fail(R.string.playback_no_video)
+                    }
                 }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -653,7 +655,7 @@ internal fun PlaybackSurface(
                     state.released = true
                     session.finish()
                     model.playbackAuthenticationFailed(client)
-                } else if (!session.recoverPlaybackRate()) {
+                } else if (!session.recoverPlaybackRate() && !session.retryWithHdr10BaseLayer(error)) {
                     fail(if (error.errorCode in 4000..4999) R.string.tv_playback_decode_failed else R.string.tv_playback_source_failed,
                         allowFallback = error.errorCode in 2000..5999)
                 }

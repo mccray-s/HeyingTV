@@ -9,12 +9,14 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
@@ -25,6 +27,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.ui.PlayerView
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -141,10 +144,10 @@ private class PlaybackReports(
 @UnstableApi
 internal class PlaybackSession(
     context: Context,
-    client: EmbyClient,
+    private val client: EmbyClient,
     private val stream: EmbyStream,
-    diskCache: PlaybackDiskCache,
-    cacheBytes: Long,
+    private val diskCache: PlaybackDiskCache,
+    private val cacheBytes: Long,
     private val preloaded: WarmEpisodeSource?,
     failed: (PlaybackReportFailure) -> Unit,
 ) {
@@ -160,6 +163,7 @@ internal class PlaybackSession(
     private var prepared = false
     private var reporting = false
     private var waitingForInitialResume = false
+    private var triedHdr10BaseLayer = false
     private var finalPosition: ReportPosition? = null
     private var finalCheckpoint: PlaybackCheckpoint? = null
     private var rateSwitch: RateSwitch? = null
@@ -229,6 +233,43 @@ internal class PlaybackSession(
             method = stream.method,
             choice = trackState.actual,
         )
+    }
+
+    /** Native Dolby Vision stays first choice. A local retry uses the same stream and player. */
+    fun retryWithHdr10BaseLayer(error: PlaybackException? = null): Boolean {
+        if (closed || triedHdr10BaseLayer || stream.method != EmbyMethod.DirectPlay ||
+            stream.hls || stream.liveStreamId != null) return false
+        val format = if (error == null) soleVideoFormat() else {
+            if (error !is ExoPlaybackException || error.type != ExoPlaybackException.TYPE_RENDERER) return false
+            when (error.errorCode) {
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> error.rendererFormat
+                else -> return false
+            }
+        }
+        if (format == null || hdr10FallbackFormat(format) == null) return false
+
+        val positionMs = player.currentPosition.coerceAtLeast(0)
+        val media = playbackMediaItem(stream, trackState.mediaSubtitles())
+        val extractors = Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
+        val source = playbackMediaSourceFactory(client, stream, diskCache, cacheBytes,
+            extractors = extractors).createMediaSource(media)
+        triedHdr10BaseLayer = true
+        player.setMediaSource(source, positionMs)
+        player.prepare()
+        return true
+    }
+
+    private fun soleVideoFormat(): Format? {
+        var format: Format? = null
+        for (group in player.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO || group.length == 0) continue
+            if (format != null || group.length != 1) return null
+            format = group.getTrackFormat(0)
+        }
+        return format
     }
 
     fun resumeInitially() {
@@ -377,11 +418,13 @@ internal fun playbackMediaItem(stream: EmbyStream, subtitles: List<MediaItem.Sub
 @UnstableApi
 internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
     diskCache: PlaybackDiskCache, cacheBytes: Long, gate: PreloadReadGate? = null,
+    extractors: ExtractorsFactory? = null,
 ): MediaSource.Factory {
     val upstream = OkHttpDataSource.Factory(client.mediaClientFor(stream))
     val source = diskCache.wrap(upstream, stream, cacheBytes)
-    return if (gate == null) DefaultMediaSourceFactory(source)
-    else ProgressiveMediaSource.Factory(gate.wrap(source)).setContinueLoadingCheckIntervalBytes(256 * 1024)
+    if (gate != null) return ProgressiveMediaSource.Factory(gate.wrap(source))
+        .setContinueLoadingCheckIntervalBytes(256 * 1024)
+    return if (extractors == null) DefaultMediaSourceFactory(source) else DefaultMediaSourceFactory(source, extractors)
 }
 
 @UnstableApi

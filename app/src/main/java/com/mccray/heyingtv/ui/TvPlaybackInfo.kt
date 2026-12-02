@@ -103,6 +103,8 @@ internal fun ColumnScope.PlaybackInfoPanel(
         val codec = diagnosticToken(input?.codecs)
         val inputCodec = if (codec != null && mime != null && codec != mime) "$mime · $codec" else codec ?: mime
         InfoSection(R.string.tv_playback_observed_video) {
+            if (diagnostics.observedHdr10BaseLayer) InfoRow(R.string.playback_info_video_path,
+                stringResource(R.string.playback_info_hdr10_base_layer))
             InfoRow(R.string.playback_info_codec, inputCodec)
             InfoRow(R.string.playback_info_resolution, resolution(input?.width ?: 0, input?.height ?: 0))
             InfoRow(R.string.playback_info_frame_rate, frameRate(input?.frameRate?.toDouble(), numbers))

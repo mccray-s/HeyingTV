@@ -8,7 +8,9 @@ import android.view.Display
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderCounters
@@ -37,6 +39,12 @@ internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}
         private set
     var droppedFrames by mutableStateOf(0)
         private set
+    @Volatile private var hdr10BaseLayerOutput = false
+    val observedHdr10BaseLayer: Boolean get() {
+        val format = video
+        return hdr10BaseLayerOutput && format?.sampleMimeType == MimeTypes.VIDEO_H265 &&
+            format.colorInfo?.colorSpace == C.COLOR_SPACE_BT2020 && format.colorInfo?.colorTransfer == C.COLOR_TRANSFER_ST2084
+    }
     private var preparedAt = 0L
     private var seeking = false
     private var audioReconfiguring = false
@@ -45,6 +53,8 @@ internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}
     private var completedBufferingMs = 0L
     private var counters: DecoderCounters? = null
     private var completedDrops = 0
+
+    fun noteHdr10BaseLayerOutput() { hdr10BaseLayerOutput = true }
 
     override fun onVideoInputFormatChanged(
         eventTime: AnalyticsListener.EventTime,
