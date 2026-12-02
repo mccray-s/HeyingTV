@@ -14,9 +14,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,7 +82,7 @@ import com.mccray.heyingtv.SubtitleOff
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, Settings, Info, Timeline, Speed, Return, Queue, Capture }
+private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Retry, Timeline, Speed, Return, Queue, Capture }
 private enum class QuickMenu(val target: DockTarget) {
     Subtitle(DockTarget.Subtitle), Danmaku(DockTarget.Danmaku), Audio(DockTarget.Audio), Speed(DockTarget.Speed)
 }
@@ -135,7 +135,6 @@ internal fun PlaybackSurface(
     var playbackRate by remember(run.id) { mutableFloatStateOf(1f) }
     val frameCapture = rememberPlaybackFrameCapture()
     var panel by remember { mutableStateOf<PlaybackPanel?>(null) }
-    var restoreVersionFocus by remember { mutableStateOf(false) }
     val modalOpen = panel != null || quickMenu != null
     // Our popups and panels can own window focus without the activity going to the background.
     val foreground by rememberUpdatedState(resumed && (windowFocused || modalOpen))
@@ -186,7 +185,10 @@ internal fun PlaybackSurface(
     val next = if (queueIndex >= 0) queue.items.getOrNull(queueIndex + 1) else null
     val queueEnabled = !blocked && !state.finishing && !switching && !rateChanging && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
-    val playbackButtons = remember(canAdjustPlayback, previous != null, next != null) {
+    val showMore = !terminal && run.offers.size >= 2
+    val showRetry = state.failure != null && state.failure != R.string.tv_playback_authentication
+    val retryEnabled = showRetry && !switching && !blocked && !state.finishing
+    val playbackButtons = remember(canAdjustPlayback, previous != null, next != null, showMore, retryEnabled) {
         buildList {
             if (canAdjustPlayback) {
                 if (previous != null) add(DockTarget.Previous)
@@ -195,13 +197,19 @@ internal fun PlaybackSurface(
                 add(DockTarget.Subtitle)
                 add(DockTarget.Danmaku)
                 add(DockTarget.Audio)
+                if (showMore) add(DockTarget.More)
+            } else if (retryEnabled) {
+                add(DockTarget.Retry)
             }
-            add(DockTarget.Settings)
             add(DockTarget.Info)
         }
     }
     val returnToDock = lastButton.takeIf { it in playbackButtons }
-        ?: if (canAdjustPlayback) DockTarget.Play else DockTarget.Settings
+        ?: when {
+            canAdjustPlayback -> DockTarget.Play
+            retryEnabled -> DockTarget.Retry
+            else -> DockTarget.Info
+        }
     val upperAction = if (speedEnabled) DockTarget.Speed else DockTarget.Return
     val topOfRail = DockTarget.Queue.takeIf { queueEnabled }
     val bottomOfRail = if (captureEnabled) DockTarget.Capture else topOfRail
@@ -225,7 +233,6 @@ internal fun PlaybackSurface(
 
     fun openPanel(target: PlaybackPanel) {
         preview.cancel()
-        restoreVersionFocus = false
         panel = target
         touchActivity()
     }
@@ -307,16 +314,11 @@ internal fun PlaybackSurface(
         if ((current == PlaybackPanel.Queue || current == PlaybackPanel.Versions) && model.playbackSwitching) {
             model.cancelPlaybackSwitch(run.id)
         }
-        if (current == PlaybackPanel.Versions) {
-            restoreVersionFocus = true
-            panel = PlaybackPanel.Settings
-        } else {
-            panel = null
-            focusRequest = when (current) {
-                PlaybackPanel.Queue -> DockTarget.Queue
-                PlaybackPanel.Diagnostics -> DockTarget.Info
-                else -> DockTarget.Settings
-            }
+        panel = null
+        focusRequest = when (current) {
+            PlaybackPanel.Queue -> DockTarget.Queue
+            PlaybackPanel.Diagnostics -> DockTarget.Info
+            PlaybackPanel.Versions -> if (showMore) DockTarget.More else DockTarget.Info
         }
         touchActivity()
     }
@@ -695,16 +697,13 @@ internal fun PlaybackSurface(
                 model.playbackNotice?.let { PlaybackText(it, color = TvColors.error) }
                 if (terminal) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (state.failure != null && state.failure != R.string.tv_playback_authentication) {
+                        if (showRetry) {
                             PlaybackIcon(rememberVectorPainter(Icons.Default.Refresh), stringResource(R.string.tv_playback_retry), {
                                 val checkpoint = run.recovery ?: state.failureCheckpoint ?: session.checkpoint()
                                 model.retryPlaybackSource(run.id, checkpoint)
-                            }, enabled = !switching && !blocked && !state.finishing)
+                            }, dockModifier(DockTarget.Retry), enabled = retryEnabled)
                         }
                         Spacer(Modifier.weight(1f))
-                        PlaybackIcon(rememberVectorPainter(Icons.Default.Settings),
-                            stringResource(R.string.playback_settings_title), { openPanel(PlaybackPanel.Settings) },
-                            dockModifier(DockTarget.Settings), enabled = !blocked && !state.finishing)
                         PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                             stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
                             dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
@@ -784,9 +783,9 @@ internal fun PlaybackSurface(
                                     onDismiss = { closeQuickMenu(QuickMenu.Audio) })
                             }
                         }
-                        PlaybackIcon(rememberVectorPainter(Icons.Default.Settings), stringResource(R.string.playback_settings_title),
-                            { openPanel(PlaybackPanel.Settings) }, dockModifier(DockTarget.Settings),
-                            enabled = !blocked && !state.finishing)
+                        if (showMore) PlaybackIcon(rememberVectorPainter(Icons.Default.MoreVert),
+                            stringResource(R.string.tv_playback_more), { openPanel(PlaybackPanel.Versions) },
+                            dockModifier(DockTarget.More), enabled = canAdjustPlayback)
                         PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                             stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
                             dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
@@ -807,10 +806,8 @@ internal fun PlaybackSurface(
         PlaybackSidePanel(current, options.versions, switching || state.finishing || waitingForTracks,
             model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
             terminal, session, run, host.display,
-            restoreVersionFocus = restoreVersionFocus, onOpenVersions = { openPanel(PlaybackPanel.Versions) },
             onVersion = { choose(PlaybackOptionGroup.VERSION, it) }, onBack = ::closePanel,
-            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue,
-            playbackSettings = model.playbackSettings, diskCache = model.playbackDiskCache)
+            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue)
     }
 }
 

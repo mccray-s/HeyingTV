@@ -40,16 +40,14 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyItem
-import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackQueue
 import com.mccray.heyingtv.PlaybackRun
 import com.mccray.heyingtv.PlaybackSession
-import com.mccray.heyingtv.PlaybackSettings
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.flow.first
 
-internal enum class PlaybackPanel { Versions, Diagnostics, Queue, Settings }
+internal enum class PlaybackPanel { Versions, Diagnostics, Queue }
 
 private val queuePanelShape = RoundedCornerShape(20.dp)
 private val queueArtworkShape = RoundedCornerShape(7.dp)
@@ -66,16 +64,12 @@ internal fun PlaybackSidePanel(
     session: PlaybackSession,
     run: PlaybackRun,
     display: Display?,
-    restoreVersionFocus: Boolean,
-    onOpenVersions: () -> Unit,
     onVersion: (String) -> Unit,
     onBack: () -> Unit,
     client: EmbyClient,
     queue: PlaybackQueue,
     onQueueItem: (String) -> Unit,
     onRetryQueue: () -> Unit,
-    playbackSettings: PlaybackSettings,
-    diskCache: PlaybackDiskCache,
 ) {
     key(panel) {
         val input = LocalTvInput.current
@@ -118,18 +112,14 @@ internal fun PlaybackSidePanel(
                 val queuePanel = panel == PlaybackPanel.Queue
                 val panelWidth = when (panel) {
                     PlaybackPanel.Diagnostics -> (maxWidth * .45f).coerceIn(392.dp, 520.dp)
-                    PlaybackPanel.Settings -> (maxWidth * .47f).coerceIn(396.dp, 490.dp)
                     PlaybackPanel.Queue -> (maxWidth * .53f).coerceIn(380.dp, 560.dp)
-                    else -> (maxWidth * .36f).coerceAtLeast(300.dp)
+                    PlaybackPanel.Versions -> (maxWidth * .36f).coerceAtLeast(300.dp)
                 }
                 Column(Modifier.align(Alignment.CenterEnd)
                     .then(if (queuePanel) Modifier.padding(end = 20.dp) else Modifier)
                     .width(panelWidth.coerceAtMost(maxWidth))
                     .then(if (queuePanel) Modifier.height(maxHeight * .86f).clip(queuePanelShape) else Modifier.fillMaxHeight())
-                    .background(TvColors.surface.copy(alpha = when (panel) {
-                        PlaybackPanel.Queue, PlaybackPanel.Diagnostics, PlaybackPanel.Settings -> .96f
-                        else -> .77f
-                    }))
+                    .background(TvColors.surface.copy(alpha = if (panel == PlaybackPanel.Versions) .77f else .96f))
                     .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     .padding(horizontal = 22.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -138,9 +128,6 @@ internal fun PlaybackSidePanel(
                         PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
                             onQueueItem, onRetryQueue, dismiss)
                         PlaybackPanel.Diagnostics -> PlaybackInfoPanel(session.diagnostics, run.stream, display, dismiss)
-                        PlaybackPanel.Settings -> PlaybackSettingsContent(playbackSettings, diskCache, canClear = false,
-                            onClose = dismiss, onOpenVersions = onOpenVersions.takeIf { !terminal && versions.size >= 2 },
-                            restoreVersionFocus = restoreVersionFocus)
                     }
                 }
             }

@@ -27,11 +27,7 @@ import kotlinx.coroutines.launch
 internal fun ColumnScope.PlaybackSettingsContent(
     settings: PlaybackSettings,
     cache: PlaybackDiskCache,
-    canClear: Boolean,
-    onClose: (() -> Unit)? = null,
-    entryFocus: FocusRequester? = null,
-    onOpenVersions: (() -> Unit)? = null,
-    restoreVersionFocus: Boolean = false,
+    entryFocus: FocusRequester,
 ) {
     val preferences = settings.value
     val scope = rememberCoroutineScope()
@@ -41,28 +37,19 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var returnToClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
-    val closeFocus = remember { FocusRequester() }
-    val versionFocus = remember { FocusRequester() }
     val rows = remember(entryFocus) {
-        List(4) { index -> if (index == 0 && entryFocus != null) entryFocus else FocusRequester() }
+        List(4) { index -> if (index == 0) entryFocus else FocusRequester() }
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
-        up = rows.getOrNull(index - 1) ?: when {
-            onOpenVersions != null -> versionFocus
-            onClose != null -> closeFocus
-            else -> FocusRequester.Default
-        }
+        up = rows.getOrNull(index - 1) ?: FocusRequester.Default
         down = rows.getOrNull(index + 1) ?: resetFocus
     }
     LaunchedEffect(cache) {
         usage = cache.usageBytes()
         measured = true
-    }
-    LaunchedEffect(onClose != null) {
-        if (onClose != null) (if (restoreVersionFocus && onOpenVersions != null) versionFocus else rows.first()).requestFocus()
     }
     LaunchedEffect(confirming) {
         if (!confirming && returnToClear) {
@@ -87,39 +74,25 @@ internal fun ColumnScope.PlaybackSettingsContent(
         }
     }
 
-    if (onClose != null) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.playback_settings_title), Modifier.weight(1f), fontSize = 23.sp)
-            ClosePlaybackPanel(onClose, Modifier.focusRequester(closeFocus).focusProperties {
-                down = if (onOpenVersions != null) versionFocus else rows.first()
-            })
-        }
-    }
-    onOpenVersions?.let { open ->
-        Action(stringResource(R.string.tv_playback_versions), open,
-            Modifier.fillMaxWidth().focusRequester(versionFocus).focusProperties { up = closeFocus; down = rows.first() })
-    }
-    if (onClose != null) Text(stringResource(R.string.playback_settings_hint), color = TvMuted, fontSize = 14.sp)
-    val valueAlign = if (onClose == null) TextAlign.End else TextAlign.Center
-    val textInset = if (onClose == null) Modifier.padding(horizontal = SettingsRowInset) else Modifier
-    Column(Modifier.fillMaxWidth().weight(1f, fill = onClose == null).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(if (onClose == null) 2.dp else 4.dp)) {
+    val textInset = Modifier.padding(horizontal = SettingsRowInset)
+    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
         PlaybackSettingsHeader(R.string.playback_settings_remote)
         val seekIndex = playbackSeekSteps.indexOf(preferences.seekStepSeconds)
         PlaybackChoice(R.string.playback_settings_seek, stringResource(R.string.playback_settings_seconds, preferences.seekStepSeconds),
-            seekIndex, playbackSeekSteps.lastIndex, rowFocus(0), valueAlign) { index ->
+            seekIndex, playbackSeekSteps.lastIndex, rowFocus(0)) { index ->
             settings.update(settings.value.copy(seekStepSeconds = playbackSeekSteps[index]))
         }
         val hideIndex = playbackHideDelays.indexOf(preferences.hideAfterSeconds)
         val hideLabel = if (preferences.hideAfterSeconds == 0) stringResource(R.string.playback_settings_never_hide)
             else stringResource(R.string.playback_settings_seconds, preferences.hideAfterSeconds)
-        PlaybackChoice(R.string.playback_settings_hide_controls, hideLabel, hideIndex, playbackHideDelays.lastIndex, rowFocus(1), valueAlign) { index ->
+        PlaybackChoice(R.string.playback_settings_hide_controls, hideLabel, hideIndex, playbackHideDelays.lastIndex, rowFocus(1)) { index ->
             settings.update(settings.value.copy(hideAfterSeconds = playbackHideDelays[index]))
         }
         PlaybackSettingsHeader(R.string.playback_settings_timeline)
         val remaining = preferences.showRemainingTime
         val clockLabel = stringResource(if (remaining) R.string.playback_settings_remaining else R.string.playback_settings_total)
-        PlaybackChoice(R.string.playback_settings_clock, clockLabel, if (remaining) 1 else 0, 1, rowFocus(2), valueAlign) { index ->
+        PlaybackChoice(R.string.playback_settings_clock, clockLabel, if (remaining) 1 else 0, 1, rowFocus(2)) { index ->
             settings.update(settings.value.copy(showRemainingTime = index == 1))
         }
         PlaybackSettingsHeader(R.string.playback_settings_cache)
@@ -129,7 +102,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
             PlaybackCacheSize.Half -> stringResource(R.string.playback_settings_capacity_mb, size.mib)
             else -> stringResource(R.string.playback_settings_capacity_gb, size.mib / 1024)
         }
-        PlaybackChoice(R.string.playback_settings_capacity, capacity, size.ordinal, PlaybackCacheSize.entries.lastIndex, rowFocus(3), valueAlign) { index ->
+        PlaybackChoice(R.string.playback_settings_capacity, capacity, size.ordinal, PlaybackCacheSize.entries.lastIndex, rowFocus(3)) { index ->
             settings.update(settings.value.copy(cacheSize = PlaybackCacheSize.entries[index]))
         }
         val used = usage
@@ -137,18 +110,15 @@ internal fun ColumnScope.PlaybackSettingsContent(
             else stringResource(R.string.playback_settings_cache_usage, cacheUsageLabel(used)),
             textInset, color = TvMuted, fontSize = 14.sp)
         Text(stringResource(R.string.playback_settings_cache_note), textInset, color = TvMuted, fontSize = 14.sp)
-        if (!canClear) Text(stringResource(R.string.playback_settings_clear_later), color = TvMuted, fontSize = 14.sp)
         message?.let { Text(stringResource(it), textInset, fontSize = 14.sp,
             color = if (it == R.string.playback_settings_clear_failed) TvColors.error else TvMuted) }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         Action(stringResource(R.string.playback_settings_defaults), settings::reset,
             Modifier.focusRequester(resetFocus).focusProperties { up = rows.last() })
-        if (canClear) {
-            Action(stringResource(if (clearing) R.string.playback_settings_clearing else R.string.playback_settings_clear), {
-                if (!clearing) { returnToClear = true; confirming = true }
-            }, Modifier.focusRequester(clearFocus).focusProperties { up = rows.last() })
-        }
+        Action(stringResource(if (clearing) R.string.playback_settings_clearing else R.string.playback_settings_clear), {
+            if (!clearing) { returnToClear = true; confirming = true }
+        }, Modifier.focusRequester(clearFocus).focusProperties { up = rows.last() })
     }
     if (confirming) Panel({ confirming = false }) {
         val cancel = remember { FocusRequester() }
@@ -169,10 +139,10 @@ private fun PlaybackSettingsHeader(label: Int) {
 
 @Composable
 private fun PlaybackChoice(
-    label: Int, value: String, index: Int, last: Int, modifier: Modifier, valueAlign: TextAlign, select: (Int) -> Unit,
+    label: Int, value: String, index: Int, last: Int, modifier: Modifier, select: (Int) -> Unit,
 ) {
     TvSettingStepper(stringResource(label), value, index > 0, index < last, modifier,
-        valueWidth = 96.dp, valueAlign = valueAlign) { select(index + it) }
+        valueWidth = 96.dp, valueAlign = TextAlign.End) { select(index + it) }
 }
 
 @Composable

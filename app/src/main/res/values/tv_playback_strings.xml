@@ -19,6 +19,7 @@
     <string name="tv_playback_track_summary">%1$s · %2$s</string>
     <string name="tv_playback_no_subtitles">没有可用字幕</string>
     <string name="tv_playback_no_audio">没有可用音轨</string>
+    <string name="tv_playback_more">更多</string>
     <string name="tv_playback_diagnostics_details">详细数据</string>
     <string name="tv_playback_speed">播放速度</string>
     <string name="tv_playback_speed_unavailable">当前音轨或片源不支持此倍速，已保留原速度。</string>

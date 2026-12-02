@@ -25,7 +25,6 @@
     <string name="playback_settings_used_mb">%1$.1f MB</string>
     <string name="playback_settings_used_gb">%1$.1f GB</string>
     <string name="playback_settings_cache_note">仅缓存符合条件的直放视频。容量变更从下次起播生效。</string>
-    <string name="playback_settings_clear_later">退出播放后可在设置中清理缓存。</string>
     <string name="playback_settings_clear">清理缓存</string>
     <string name="playback_settings_clear_confirm">清理已缓存的视频数据？</string>
     <string name="playback_settings_clear_notice">不会删除 Emby 原片或观看进度。</string>

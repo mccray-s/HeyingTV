@@ -177,7 +177,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                     key(selected) {
                         when (selected) {
                             SettingsCategory.Playback -> PlaybackSettingsContent(model.playbackSettings, model.playbackDiskCache,
-                                canClear = true, entryFocus = entry)
+                                entryFocus = entry)
                             SettingsCategory.Danmaku -> DanmakuApiSettings(model.danmaku, editor, entry)
                             SettingsCategory.Account -> AccountSettings(client, model, entry)
                             SettingsCategory.About -> AboutSettings(entry)
