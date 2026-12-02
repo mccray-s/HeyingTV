@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -49,22 +51,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -93,6 +100,7 @@ import kotlin.math.min
 private const val HomeNav = "home:navigation"
 private val homeAction = control(HomeNav, "home")
 private val homeRetry = control(HomeNav, "retry")
+private val HomeBarHeight = 64.dp
 private data class HomeLine(val key: String, val section: EmbyHomeSection?, val start: Int = -1)
 
 @Composable
@@ -101,15 +109,17 @@ internal fun HomeScreen(
     canFocus: Boolean, canRotate: Boolean,
 ) {
     val input = LocalTvInput.current
+    val focusManager = LocalFocusManager.current
     fun rememberHomeFocus(anchor: FocusAnchor) {
         route.focusAnchor = anchor
         if (anchor.sectionId != HomeNav || anchor == homeRetry) route.lastContentFocus = anchor
     }
     val focus = rememberTvFocus(::rememberHomeFocus)
-    val contentFocus = remember { FocusRequester() }
+    val contentFocus = remember { HomeContentFocus() }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val scrimThreshold = with(LocalDensity.current) { 96.dp.roundToPx() }
+    val barBottom = with(LocalDensity.current) { HomeBarHeight.toPx() }
     val data = route.data
     val latestData by rememberUpdatedState(data)
     val startingActivity = remember(route.key) { input.activity }
@@ -158,13 +168,14 @@ internal fun HomeScreen(
             list.firstVisibleItemIndex > 1 || list.firstVisibleItemScrollOffset > scrimThreshold
         } }
         @Composable
-        fun target(anchor: FocusAnchor) = Modifier.anchor(focus, anchor).focusProperties { this.canFocus = canFocus }
+        fun target(anchor: FocusAnchor): Modifier {
+            val placement = if (anchor.sectionId != HomeNav || anchor == homeRetry) contentFocus.track(anchor) else Modifier
+            return Modifier.anchor(focus, anchor).then(placement).focusProperties { this.canFocus = canFocus }
+        }
         fun activate(anchor: FocusAnchor, action: () -> Unit) {
             rememberHomeFocus(anchor)
             action()
         }
-        fun top(modifier: Modifier = Modifier) = modifier.upTo { focus.requester(homeAction)?.requestFocus() ?: false }
-
         val recoveredRetry = route.focusAnchor?.takeIf { it.controlId == "retry" }?.let { anchor ->
             if (anchor.sectionId == HomeNav) data.initial == LoadPhase.Ready
             else data.sections.firstOrNull { it.id == anchor.sectionId }?.let {
@@ -256,9 +267,15 @@ internal fun HomeScreen(
         val heroUnderHeader = lines.firstOrNull { it.section != null }?.let {
             it.section?.let { section -> section.kind == EmbySectionKind.SPOTLIGHT && section.items.isNotEmpty() } == true
         } == true && data.initial == LoadPhase.Ready && data.warning == null && model.error == null
-        LazyColumn(state = list, contentPadding = PaddingValues(top = if (heroUnderHeader) 0.dp else 64.dp, bottom = 40.dp),
-            modifier = Modifier.fillMaxSize().focusRequester(contentFocus).focusGroup()) {
-            itemsIndexed(lines, key = { _, line -> line.key }) { lineIndex, line ->
+        LazyColumn(state = list, contentPadding = PaddingValues(top = if (heroUnderHeader) 0.dp else HomeBarHeight, bottom = 40.dp),
+            modifier = Modifier.fillMaxSize().focusGroup().onKeyEvent { event ->
+                if (event.key != Key.DirectionUp || !canFocus) return@onKeyEvent false
+                if (event.type == KeyEventType.KeyDown && !focusManager.moveFocus(FocusDirection.Up)) {
+                    focus.requester(homeAction)?.requestFocus()
+                }
+                true
+            }) {
+            items(lines, key = HomeLine::key) { line ->
                 val section = line.section
                 if (section == null) {
                     val notices = listOfNotNull(data.warning, model.error).distinct()
@@ -290,7 +307,7 @@ internal fun HomeScreen(
                         } ?: false
                     } }
                     HomeFeatured(client, section, canRotate && canFocus && halfVisible && !scrolling,
-                        target(control(section.id, "featured")).let { if (lineIndex <= 1) top(it) else it },
+                        target(control(section.id, "featured")),
                         onInteract = { rememberHomeFocus(control(section.id, "featured")) },
                         onChoose = { item -> activate(control(section.id, "featured")) { model.openEntry(item) } },
                         onRetry = { activate(control(section.id, "retry")) { model.retryHomeSection(section.id) } },
@@ -305,7 +322,7 @@ internal fun HomeScreen(
                                 ?: stringResource(R.string.tv_home_view_all)
                             Action(label, { activate(anchor) {
                                 model.openLatestLibrary(library)
-                            } }, if (lineIndex <= 1) top(target(anchor)) else target(anchor))
+                            } }, target(anchor))
                         }
                     }
                 } else if (line.start >= 0) {
@@ -318,7 +335,7 @@ internal fun HomeScreen(
                                 val anchor = mediaAnchor(section.id, item.id, index)
                                 val tile = target(anchor).weight(1f)
                                     .horizontalBoundary(column == 0, column == columns - 1 || index == section.items.lastIndex)
-                                MediaTile(client, item, if (lineIndex <= 2) top(tile) else tile,
+                                MediaTile(client, item, tile,
                                     wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE,
                                     librarySummary = section.kind == EmbySectionKind.LIBRARIES) {
                                     activate(anchor) { if (section.kind == EmbySectionKind.CONTINUE) model.select(item) else model.openEntry(item) }
@@ -339,8 +356,7 @@ internal fun HomeScreen(
                     }
                 } else {
                     val state = rowStates.getValue(section.id)
-                    HomeShelf(client, section, state, canFocus, focus, first = lineIndex <= 2,
-                        onTop = { focus.requester(homeAction)?.requestFocus() ?: false },
+                    HomeShelf(client, section, state, canFocus, target = { target(it) },
                         onMore = { model.loadHomeSection(section.id) },
                         onChoose = { item, index -> activate(mediaAnchor(section.id, item.id, index)) {
                             if (section.kind == EmbySectionKind.CONTINUE) model.select(item) else model.openEntry(item)
@@ -358,12 +374,10 @@ internal fun HomeScreen(
             )
         }
         Box(Modifier.fillMaxWidth().height(104.dp).background(topScrim))
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = TvSafe).onPreviewKeyEvent { event ->
+        Row(Modifier.fillMaxWidth().height(HomeBarHeight).padding(horizontal = TvSafe).onPreviewKeyEvent { event ->
             if (event.key != Key.DirectionDown) return@onPreviewKeyEvent false
             if (event.type == KeyEventType.KeyDown) {
-                // Geometric search from a right-aligned icon can miss the lazily composed shelves.
-                val previous = route.lastContentFocus?.let(focus::requester)
-                if (previous?.requestFocus() != true) contentFocus.requestFocus()
+                contentFocus.enter(focus, route.lastContentFocus, barBottom)
             }
             true
         },
@@ -411,6 +425,50 @@ internal fun HomeScreen(
     }
 }
 
+/** Cached lazy children can still be attached; only their clipped on-screen bounds count. */
+private class HomeContentFocus {
+    private class Placement(val anchor: FocusAnchor) {
+        var coordinates: LayoutCoordinates? = null
+
+        fun visibleArea(below: Float): Rect? {
+            val bounds = coordinates?.takeIf { it.isAttached }?.boundsInRoot() ?: return null
+            return bounds.takeIf { it.width > 0 && it.bottom > max(it.top, below) }
+        }
+    }
+
+    private val placements = mutableMapOf<FocusIdentity, Placement>()
+
+    @Composable
+    fun track(anchor: FocusAnchor): Modifier {
+        val placement = remember(this, anchor.identity) { Placement(anchor) }
+        DisposableEffect(placement) {
+            placements[anchor.identity] = placement
+            onDispose {
+                if (placements[anchor.identity] === placement) placements.remove(anchor.identity)
+            }
+        }
+        return Modifier.onGloballyPositioned { placement.coordinates = it }
+    }
+
+    fun enter(focus: TvFocus, previous: FocusAnchor?, below: Float) {
+        if (previous != null && placements[previous.identity]?.visibleArea(below) != null &&
+            focus.requester(previous)?.requestFocus() == true) return
+        var first: FocusAnchor? = null
+        var top = Float.POSITIVE_INFINITY
+        var left = Float.POSITIVE_INFINITY
+        for (placement in placements.values) {
+            val visible = placement.visibleArea(below) ?: continue
+            val y = max(visible.top, below)
+            if (y < top || (y == top && visible.left < left)) {
+                first = placement.anchor
+                top = y
+                left = visible.left
+            }
+        }
+        first?.let { focus.requester(it)?.requestFocus() }
+    }
+}
+
 private fun EmbyHomeSection.isWide() = kind == EmbySectionKind.CONTINUE || kind == EmbySectionKind.WIDE || kind == EmbySectionKind.LIBRARIES
 
 @Composable
@@ -430,8 +488,8 @@ private fun HomeSectionStatus(section: EmbyHomeSection, retryModifier: Modifier,
 
 @Composable
 private fun HomeShelf(
-    client: EmbyClient, section: EmbyHomeSection, state: LazyListState, canFocus: Boolean, focus: TvFocus,
-    first: Boolean, onTop: () -> Boolean, onMore: () -> Unit, onChoose: (EmbyItem, Int) -> Unit,
+    client: EmbyClient, section: EmbyHomeSection, state: LazyListState, canFocus: Boolean,
+    target: @Composable (FocusAnchor) -> Modifier, onMore: () -> Unit, onChoose: (EmbyItem, Int) -> Unit,
 ) {
     val currentSection by rememberUpdatedState(section)
     val more by rememberUpdatedState(onMore)
@@ -446,10 +504,9 @@ private fun HomeShelf(
         horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.fillMaxWidth().focusGroup()) {
         itemsIndexed(section.items, key = { _, item -> item.id }) { index, item ->
             val anchor = mediaAnchor(section.id, item.id, index)
-            val modifier = Modifier.width(if (section.isWide()) 240.dp else 136.dp)
-                .anchor(focus, anchor).focusProperties { this.canFocus = canFocus }
+            val modifier = target(anchor).width(if (section.isWide()) 240.dp else 136.dp)
                 .horizontalBoundary(index == 0, index == section.items.lastIndex)
-            MediaTile(client, item, if (first) modifier.upTo(onTop) else modifier,
+            MediaTile(client, item, modifier,
                 wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE,
                 librarySummary = section.kind == EmbySectionKind.LIBRARIES) { onChoose(item, index) }
         }
