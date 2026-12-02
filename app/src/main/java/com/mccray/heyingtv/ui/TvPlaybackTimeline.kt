@@ -1,6 +1,8 @@
 package com.mccray.heyingtv.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -11,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +25,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.onFocusChanged
@@ -158,7 +163,9 @@ internal fun PlaybackTimeline(
     val remainingDescription = remainingTime?.let { stringResource(R.string.playback_settings_remaining_a11y, it) }
     val endTime = remainingTime?.let { stringResource(R.string.playback_settings_remaining_clock, it) } ?: total
     val highlight = focused && input.remote
-    val primaryColor = HeyingTheme.colors.primary
+    val theme = HeyingTheme.colors
+    val primaryColor = theme.primary
+    val focusIvory = theme.focusIvory
     val heatmapLayer = remember(danmakuHeatmap) { danmakuHeatmap?.let(::drawDanmakuHeatmap) ?: Modifier }
 
     DisposableEffect(preview, available, duration) {
@@ -253,11 +260,15 @@ internal fun PlaybackTimeline(
                 }
                 val played = marker(current)
                 val integrated = danmakuHeatmap != null
-                val trackWidth = (if (integrated) heatmapTrackWidth else 3.dp).toPx()
+                val trackWidth = when {
+                    integrated -> heatmapTrackWidth.toPx()
+                    highlight || target != null -> 5.dp.toPx()
+                    else -> 3.dp.toPx()
+                }
                 val playedColor = if (integrated) Color.White else primaryColor
                 if (!integrated) {
-                    drawLine(Color.Black.copy(alpha = .8f), start, end, 6.dp.toPx(), cap = StrokeCap.Round)
-                    drawLine(Color.White.copy(alpha = .24f), start, end, trackWidth, cap = StrokeCap.Round)
+                    drawLine(Color.Black.copy(alpha = .75f), start, end, trackWidth + 3.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = if (highlight) .32f else .24f), start, end, trackWidth, cap = StrokeCap.Round)
                 }
                 if (bounded && hasCurrent) {
                     val buffered = bufferedPosition.coerceIn(0, duration)
@@ -267,23 +278,36 @@ internal fun PlaybackTimeline(
                     }
                     if (current > 0) drawLine(playedColor, start, played, trackWidth, cap = StrokeCap.Round)
                     if (highlight || target != null) {
-                        drawCircle(Color.Black, radius, played)
-                        drawCircle(playedColor, 3.dp.toPx(), played)
+                        if (highlight && target == null) {
+                            drawCircle(primaryColor.copy(alpha = .30f), 10.dp.toPx(), played)
+                        }
+                        drawCircle(Color.Black.copy(alpha = .75f), 7.dp.toPx(), played)
+                        drawCircle(focusIvory, 6.dp.toPx(), played)
+                        drawCircle(primaryColor, 3.dp.toPx(), played)
                     } else if (integrated && current > 0) {
                         drawCircle(playedColor, 4.dp.toPx(), played)
                     }
                 }
                 if (bounded && target != null) {
                     val thumb = marker(target.coerceIn(0, duration))
-                    drawCircle(Color.Black, radius + 1.dp.toPx(), thumb)
-                    drawCircle(Color.White, radius, thumb)
-                    drawCircle(primaryColor, 2.dp.toPx(), thumb)
+                    drawCircle(primaryColor.copy(alpha = .32f), 10.dp.toPx(), thumb)
+                    drawCircle(Color.Black.copy(alpha = .80f), 7.dp.toPx(), thumb)
+                    drawCircle(focusIvory, 6.dp.toPx(), thumb)
+                    drawCircle(primaryColor, 3.dp.toPx(), thumb)
                 }
             }
             if (targetTime != null) {
-                val previewOffset = if (danmakuHeatmap != null) (-20).dp else (-10).dp
-                PlaybackText(targetTime, Modifier.align(Alignment.TopCenter).offset(y = previewOffset),
-                    color = primaryColor, fontSize = 15.sp, maxLines = 1)
+                val previewOffset = if (danmakuHeatmap != null) (-26).dp else (-18).dp
+                Box(
+                    Modifier.align(Alignment.TopCenter)
+                        .offset(y = previewOffset)
+                        .clip(CircleShape)
+                        .background(theme.panelSurface.copy(alpha = 0.92f))
+                        .border(1.dp, primaryColor.copy(alpha = 0.55f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    PlaybackText(targetTime, color = primaryColor, fontSize = 14.sp, maxLines = 1)
+                }
             }
         }
         Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
