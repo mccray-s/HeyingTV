@@ -55,6 +55,7 @@ internal data class PlaybackPreferences(
     val showRemainingTime: Boolean = false,
     val cacheSize: PlaybackCacheSize = PlaybackCacheSize.Off,
     val nextEpisodePreload: NextEpisodePreloadPreferences = NextEpisodePreloadPreferences(),
+    val autoSkipLocalIntro: Boolean = false,
 )
 
 internal class PlaybackSettings(context: Context) {
@@ -72,6 +73,7 @@ internal class PlaybackSettings(context: Context) {
             durationSeconds = prefs.getInt("next_preload_duration_seconds", defaults.nextEpisodePreload.durationSeconds),
             cacheMiB = prefs.getInt("next_preload_cache_mib", defaults.nextEpisodePreload.cacheMiB),
         ).normalized(),
+        autoSkipLocalIntro = prefs.getBoolean("auto_skip_local_intro", defaults.autoSkipLocalIntro),
     ))
         private set
 
@@ -82,6 +84,7 @@ internal class PlaybackSettings(context: Context) {
         value = sanitized
         prefs.edit().putInt("seek_seconds", sanitized.seekStepSeconds).putInt("hide_seconds", sanitized.hideAfterSeconds)
             .putBoolean("remaining_time", sanitized.showRemainingTime).putInt("cache_mib", sanitized.cacheSize.mib)
+            .putBoolean("auto_skip_local_intro", sanitized.autoSkipLocalIntro)
             .putInt("next_preload_threshold_percent", preload.thresholdPercent)
             .putInt("next_preload_duration_seconds", preload.durationSeconds)
             .putInt("next_preload_cache_mib", preload.cacheMiB).apply()

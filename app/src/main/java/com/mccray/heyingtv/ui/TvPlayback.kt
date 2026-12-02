@@ -73,24 +73,43 @@ import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.NextEpisodePreloader
 import com.mccray.heyingtv.NextEpisodeTarget
 import com.mccray.heyingtv.PlaybackCheckpoint
+import com.mccray.heyingtv.PlaybackIntroPass
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackOptionGroup
 import com.mccray.heyingtv.PlaybackOptions
 import com.mccray.heyingtv.PlaybackReportFailure
 import com.mccray.heyingtv.PlaybackRun
+import com.mccray.heyingtv.PlaybackSegmentCue
+import com.mccray.heyingtv.PlaybackSegmentKey
+import com.mccray.heyingtv.PlaybackSegmentKind
+import com.mccray.heyingtv.PlaybackSegmentStore
 import com.mccray.heyingtv.PlaybackSession
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.SubtitleOff
 import com.mccray.heyingtv.canReadNextEpisode
+import com.mccray.heyingtv.cueAt
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Retry, Timeline, Speed, Return, Queue, Capture }
+private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Retry, Timeline, Segment, Speed, Return, Queue, Capture }
 private enum class QuickMenu(val target: DockTarget) {
     Subtitle(DockTarget.Subtitle), Danmaku(DockTarget.Danmaku), Audio(DockTarget.Audio), Speed(DockTarget.Speed)
 }
 private val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
+private data class SegmentJump(val kind: PlaybackSegmentKind, val positionMs: Long)
+
+private val PlaybackSegmentCue.label: Int get() = when (this) {
+    PlaybackSegmentCue.SkipIntro -> R.string.segments_skip_intro
+    PlaybackSegmentCue.SkipCredits -> R.string.segments_skip_credits
+    PlaybackSegmentCue.NextEpisode -> R.string.tv_playback_next
+}
+
+private fun PlaybackPanel.segmentKind(): PlaybackSegmentKind? = when (this) {
+    PlaybackPanel.IntroMark -> PlaybackSegmentKind.Intro
+    PlaybackPanel.CreditsMark -> PlaybackSegmentKind.Credits
+    else -> null
+}
 
 private class SurfaceState {
     var ready by mutableStateOf(false)
@@ -115,6 +134,7 @@ private class SurfaceState {
     var videoAspect by mutableFloatStateOf(0f)
     var failureCheckpoint: PlaybackCheckpoint? = null
     var pending: PlaybackCheckpoint? = null
+    var segmentUndo by mutableStateOf<SegmentJump?>(null)
     var active = true
 }
 
@@ -138,6 +158,8 @@ internal fun PlaybackSurface(
     var playbackRate by remember(run.id) { mutableFloatStateOf(1f) }
     val frameCapture = rememberPlaybackFrameCapture()
     var panel by remember { mutableStateOf<PlaybackPanel?>(null) }
+    var moreReturnToVersions by remember { mutableStateOf(false) }
+    var segmentReturnTo by remember { mutableStateOf<PlaybackSegmentKind?>(null) }
     val modalOpen = panel != null || quickMenu != null
     // Our popups and panels can own window focus without the activity going to the background.
     val foreground by rememberUpdatedState(resumed && (windowFocused || modalOpen))
@@ -147,6 +169,7 @@ internal fun PlaybackSurface(
     val focus = remember { DockTarget.entries.associateWith { FocusRequester() } }
     var focusRequest by remember { mutableStateOf<DockTarget?>(DockTarget.Picture) }
     var lastButton by remember { mutableStateOf(DockTarget.Play) }
+    var focusedSegmentDock by remember { mutableStateOf(false) }
     val preferences = model.playbackSettings.value
     val preloadScope = rememberCoroutineScope()
     val preloader = remember(client) { NextEpisodePreloader(context, client, model.playbackDiskCache, preloadScope) }
@@ -218,7 +241,27 @@ internal fun PlaybackSurface(
     }
     val queueEnabled = !blocked && !state.finishing && !switching && !rateChanging && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
-    val showMore = !terminal && run.offers.size >= 2
+    val segmentKey = remember(client, itemId, run.stream.sourceId, run.stream.liveStreamId, state.duration, state.seekable) {
+        if (state.seekable && state.duration > 0 && run.stream.liveStreamId == null) {
+            PlaybackSegmentKey(client.danmakuNamespace, itemId, run.stream.sourceId, state.duration)
+        } else null
+    }
+    val segmentStore = remember(context) { PlaybackSegmentStore(context.applicationContext) }
+    val segmentEdits = remember(segmentStore, segmentKey) { segmentKey?.let { LocalPlaybackSegmentEdits(segmentStore, it) } }
+    val segmentScope = rememberCoroutineScope()
+    LaunchedEffect(segmentEdits) { segmentEdits?.load() }
+    val marks = segmentEdits?.marks
+    val introPass = remember(client, itemId) { PlaybackIntroPass() }
+    var segmentCue by remember(segmentKey) { mutableStateOf<PlaybackSegmentCue?>(null) }
+    val undoJump = state.segmentUndo
+    val hasNextEpisode = next?.playable == true
+    val segmentAction = if (!canSeek || segmentKey == null || preview.positionMs != null) null
+        else if (undoJump != null) {
+            if (undoJump.kind == PlaybackSegmentKind.Intro) R.string.segments_intro_undo else R.string.segments_credits_undo
+        } else segmentCue?.label
+    val showVersions = !terminal && run.offers.size >= 2
+    val showSegments = !terminal && segmentKey != null
+    val showMore = showVersions || showSegments
     val showRetry = state.failure != null && state.failure != R.string.tv_playback_authentication
     val retryEnabled = showRetry && !switching && !blocked && !state.finishing
     val playbackButtons = remember(canAdjustPlayback, previous != null, next != null, showMore, retryEnabled) {
@@ -266,6 +309,7 @@ internal fun PlaybackSurface(
 
     fun openPanel(target: PlaybackPanel) {
         preview.cancel()
+        if (target == PlaybackPanel.More) moreReturnToVersions = false
         panel = target
         touchActivity()
     }
@@ -313,7 +357,10 @@ internal fun PlaybackSurface(
     fun dockModifier(target: DockTarget): Modifier = Modifier
         .focusRequester(focus.getValue(target))
         .onFocusChanged {
-            if (it.isFocused && input.remote && !input.preserveAnchor && target in playbackButtons) lastButton = target
+            if (it.isFocused) {
+                focusedSegmentDock = target == DockTarget.Segment
+                if (input.remote && !input.preserveAnchor && target in playbackButtons) lastButton = target
+            }
         }
         .focusProperties {
             canFocus = !modalOpen
@@ -328,6 +375,12 @@ internal fun PlaybackSurface(
                 down = FocusRequester.Cancel
             }
             when (target) {
+                DockTarget.Segment -> {
+                    up = focus.getValue(upperAction)
+                    down = focus.getValue(DockTarget.Timeline)
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                }
                 DockTarget.Speed, DockTarget.Return -> {
                     val below = if (target == DockTarget.Speed) topOfRail else null
                     down = focus.getValue(below ?: if (canSeek) DockTarget.Timeline else returnToDock)
@@ -349,11 +402,24 @@ internal fun PlaybackSurface(
         if ((current == PlaybackPanel.Queue || current == PlaybackPanel.Versions) && model.playbackSwitching) {
             model.cancelPlaybackSwitch(run.id)
         }
-        panel = null
-        focusRequest = when (current) {
-            PlaybackPanel.Queue -> DockTarget.Queue
-            PlaybackPanel.Diagnostics -> DockTarget.Info
-            PlaybackPanel.Versions -> if (showMore) DockTarget.More else DockTarget.Info
+        when (current) {
+            PlaybackPanel.Versions, PlaybackPanel.Segments -> {
+                moreReturnToVersions = current == PlaybackPanel.Versions
+                panel = PlaybackPanel.More
+            }
+            PlaybackPanel.IntroMark, PlaybackPanel.CreditsMark -> {
+                segmentEdits?.clearNotice()
+                segmentReturnTo = current.segmentKind()
+                panel = PlaybackPanel.Segments
+            }
+            PlaybackPanel.Queue, PlaybackPanel.Diagnostics, PlaybackPanel.More -> {
+                panel = null
+                focusRequest = when (current) {
+                    PlaybackPanel.Queue -> DockTarget.Queue
+                    PlaybackPanel.Diagnostics -> DockTarget.Info
+                    else -> if (showMore) DockTarget.More else DockTarget.Info
+                }
+            }
         }
         touchActivity()
     }
@@ -402,13 +468,87 @@ internal fun PlaybackSurface(
         }
         touchActivity()
     }
-    fun seek(position: Long) {
+    fun seekPlayback(position: Long) {
         if (!canSeek) return
         preloader.pause()
         state.position = position.coerceIn(0, state.duration)
         state.bufferedPosition = state.position
         player.seekTo(state.position)
         touchActivity()
+    }
+
+    fun seek(position: Long) {
+        if (!canSeek) return
+        if (marks == null) introPass.suppress()
+        else introPass.onUserSeek(player.currentPosition, position, marks.intro)
+        state.segmentUndo = null
+        seekPlayback(position)
+    }
+
+    fun skipSegment(kind: PlaybackSegmentKind) {
+        if (!canSeek) return
+        val range = marks?.get(kind) ?: return
+        val end = range.endMs ?: return
+        val current = player.currentPosition
+        if (current < range.startMs || current >= end) return
+        if (kind == PlaybackSegmentKind.Intro) introPass.suppress()
+        state.segmentUndo = SegmentJump(kind, current)
+        seekPlayback(end)
+    }
+
+    fun activateSegmentAction() {
+        if (!canSeek) return
+        state.segmentUndo?.let { jump ->
+            segmentCue = marks?.cueAt(jump.positionMs, hasNextEpisode)
+            state.segmentUndo = null
+            if (jump.kind == PlaybackSegmentKind.Intro) introPass.suppress()
+            seekPlayback(jump.positionMs)
+            return
+        }
+        when (marks?.cueAt(player.currentPosition, hasNextEpisode)) {
+            PlaybackSegmentCue.SkipIntro -> skipSegment(PlaybackSegmentKind.Intro)
+            PlaybackSegmentCue.SkipCredits -> skipSegment(PlaybackSegmentKind.Credits)
+            PlaybackSegmentCue.NextEpisode -> next?.let { selectQueueItem(it.id) }
+            null -> Unit
+        }
+    }
+
+    fun finishEnded() {
+        if (state.ended || state.released) return
+        state.ended = true
+        focusRequest = DockTarget.Return
+        controls = true
+        panel = null
+        quickMenu = null
+        state.finishing = true
+        state.released = true
+        session.finish { state.finishing = false }
+    }
+
+    val pausedSegmentPosition = if (state.playing) 0L else state.position
+    val seekingPreview = preview.positionMs != null
+    LaunchedEffect(session, marks, canSeek, foreground, state.playing, pausedSegmentPosition, hasNextEpisode,
+        seekingPreview, preferences.autoSkipLocalIntro) {
+        if (marks == null || (marks.intro?.endMs == null && marks.credits == null) || !canSeek || !foreground) {
+            segmentCue = null
+            return@LaunchedEffect
+        }
+        do {
+            val cue = marks.cueAt(player.currentPosition, hasNextEpisode)
+            if (!seekingPreview && introPass.shouldSkip(cue, preferences.autoSkipLocalIntro, player.isPlaying)) {
+                skipSegment(PlaybackSegmentKind.Intro)
+                segmentCue = null
+            } else segmentCue = cue
+            if (!state.playing || state.released) break
+            delay(250)
+        } while (true)
+    }
+    LaunchedEffect(session, undoJump) {
+        if (undoJump != null) {
+            delay(8_000)
+            state.segmentUndo = null
+        }
+        if (!state.released && player.playbackState == Player.STATE_ENDED) finishEnded()
     }
 
     DisposableEffect(session) {
@@ -456,14 +596,8 @@ internal fun PlaybackSurface(
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (!valid() || playbackState != Player.STATE_ENDED) return
-                state.ended = true
-                focusRequest = DockTarget.Return
-                controls = true
-                panel = null
-                quickMenu = null
-                state.finishing = true
-                state.released = true
-                session.finish { state.finishing = false }
+                // Keep the player available briefly if an explicit skip landed at the file end.
+                if (state.segmentUndo == null) finishEnded()
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (valid() && videoSize.height > 0) {
@@ -573,9 +707,13 @@ internal fun PlaybackSurface(
         }
     }
     LaunchedEffect(session, controls, modalOpen, terminal, blocked, switching, rateChanging, state.finishing, windowFocused, canSeek,
-        focusRequest, input.remoteResumed, playbackButtons, speedEnabled, queueEnabled, captureEnabled) {
+        focusRequest, input.remoteResumed, playbackButtons, speedEnabled, queueEnabled, captureEnabled, segmentAction != null) {
         if (blocked || modalOpen || switching || rateChanging || state.finishing || !windowFocused) return@LaunchedEffect
-        val requested = focusRequest ?: if (input.preserveAnchor) lastButton else return@LaunchedEffect
+        val requested = focusRequest ?: when {
+            input.preserveAnchor -> lastButton
+            controls && focusedSegmentDock && segmentAction == null -> if (canSeek) DockTarget.Timeline else returnToDock
+            else -> return@LaunchedEffect
+        }
         val target = when {
             !controls -> DockTarget.Picture
             requested == DockTarget.Return -> DockTarget.Return
@@ -583,6 +721,7 @@ internal fun PlaybackSurface(
             requested == DockTarget.Capture && captureEnabled -> DockTarget.Capture
             requested == DockTarget.Speed && speedEnabled -> DockTarget.Speed
             requested == DockTarget.Timeline && canSeek -> DockTarget.Timeline
+            requested == DockTarget.Segment && segmentAction != null -> DockTarget.Segment
             requested in playbackButtons -> requested
             terminal -> DockTarget.Return
             else -> returnToDock
@@ -672,6 +811,9 @@ internal fun PlaybackSurface(
         if (!controls && panel == null) {
             Box(Modifier.fillMaxSize().focusRequester(focus.getValue(DockTarget.Picture)).focusable()
                 .pointerInput(session, blocked) { detectTapGestures { if (!blocked) showControls(DockTarget.Play) } })
+            if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
+                Modifier.align(Alignment.BottomEnd).padding(end = TvSafe, bottom = 30.dp)
+                    .focusProperties { canFocus = false })
         }
         if (controls && panel == null) {
             val item = run.stream.item
@@ -747,10 +889,13 @@ internal fun PlaybackSurface(
                             dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
                     }
                 } else {
+                    if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
+                        Modifier.align(Alignment.End).then(dockModifier(DockTarget.Segment)))
                     PlaybackTimeline(state.position, state.duration, canSeek, preview,
-                        Modifier.fillMaxWidth().focusRequester(focus.getValue(DockTarget.Timeline)).focusProperties {
+                        Modifier.fillMaxWidth().focusRequester(focus.getValue(DockTarget.Timeline))
+                            .onFocusChanged { if (it.isFocused) focusedSegmentDock = false }.focusProperties {
                             down = focus.getValue(returnToDock)
-                            up = focus.getValue(upperAction)
+                            up = focus.getValue(if (segmentAction != null) DockTarget.Segment else upperAction)
                             left = FocusRequester.Cancel
                             right = FocusRequester.Cancel
                         }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
@@ -822,7 +967,7 @@ internal fun PlaybackSurface(
                             }
                         }
                         if (showMore) PlaybackIcon(rememberVectorPainter(Icons.Default.MoreVert),
-                            stringResource(R.string.tv_playback_more), { openPanel(PlaybackPanel.Versions) },
+                            stringResource(R.string.tv_playback_more), { openPanel(PlaybackPanel.More) },
                             dockModifier(DockTarget.More), enabled = canAdjustPlayback)
                         PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                             stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
@@ -845,7 +990,41 @@ internal fun PlaybackSurface(
             model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
             terminal, session, run, host.display,
             onVersion = { choose(PlaybackOptionGroup.VERSION, it) }, onBack = ::closePanel,
-            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue)
+            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue) { dismiss ->
+            if (current == PlaybackPanel.More) {
+                PlaybackMorePanel(showSegments, showVersions, moreReturnToVersions,
+                    onSegments = {
+                        segmentReturnTo = null
+                        segmentEdits?.clearNotice()
+                        openPanel(PlaybackPanel.Segments)
+                    },
+                    onVersions = { openPanel(PlaybackPanel.Versions) }, onClose = dismiss)
+            } else {
+                PlaybackSegmentsPanel(
+                    marks = marks, durationMs = state.duration,
+                    currentPosition = { if (state.released) state.position else player.currentPosition.coerceIn(0, state.duration) },
+                    detail = current.segmentKind(), returnTo = segmentReturnTo,
+                    saving = segmentEdits?.saving == true,
+                    notice = segmentEdits?.notice?.let { stringResource(it) },
+                    onDetail = { kind ->
+                        segmentEdits?.clearNotice()
+                        openPanel(if (kind == PlaybackSegmentKind.Intro) PlaybackPanel.IntroMark else PlaybackPanel.CreditsMark)
+                    },
+                    onStart = { kind ->
+                        if (!state.released) segmentEdits?.edit(segmentScope, { if (kind == PlaybackSegmentKind.Intro) introPass.suppress() }) {
+                            it.withStart(kind, player.currentPosition, state.duration)
+                        }
+                    },
+                    onEnd = { kind ->
+                        if (!state.released) segmentEdits?.edit(segmentScope, { if (kind == PlaybackSegmentKind.Intro) introPass.suppress() }) {
+                            it.withEnd(kind, player.currentPosition, state.duration)
+                        }
+                    },
+                    onDelete = { kind -> segmentEdits?.edit(segmentScope) { it.without(kind) } },
+                    onClose = dismiss,
+                )
+            }
+        }
     }
 }
 

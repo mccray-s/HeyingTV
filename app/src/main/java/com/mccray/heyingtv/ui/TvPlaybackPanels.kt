@@ -3,6 +3,7 @@ package com.mccray.heyingtv.ui
 import android.view.Display
 import android.view.WindowManager
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,7 +48,7 @@ import com.mccray.heyingtv.PlaybackSession
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.flow.first
 
-internal enum class PlaybackPanel { Versions, Diagnostics, Queue }
+internal enum class PlaybackPanel { More, Segments, IntroMark, CreditsMark, Versions, Diagnostics, Queue }
 
 private val queuePanelShape = RoundedCornerShape(20.dp)
 private val queueArtworkShape = RoundedCornerShape(7.dp)
@@ -70,6 +71,7 @@ internal fun PlaybackSidePanel(
     queue: PlaybackQueue,
     onQueueItem: (String) -> Unit,
     onRetryQueue: () -> Unit,
+    segmentContent: @Composable ColumnScope.(() -> Unit) -> Unit,
 ) {
     key(panel) {
         val input = LocalTvInput.current
@@ -109,21 +111,39 @@ internal fun PlaybackSidePanel(
                 Box(Modifier.matchParentSize().pointerInput(Unit) {
                     detectTapGestures(onTap = { dismiss() })
                 })
-                val queuePanel = panel == PlaybackPanel.Queue
+                val compact = when (panel) {
+                    PlaybackPanel.More, PlaybackPanel.Segments, PlaybackPanel.IntroMark, PlaybackPanel.CreditsMark -> true
+                    else -> false
+                }
+                val roundedPanel = panel == PlaybackPanel.Queue || compact
                 val panelWidth = when (panel) {
                     PlaybackPanel.Diagnostics -> (maxWidth * .45f).coerceIn(392.dp, 520.dp)
                     PlaybackPanel.Queue -> (maxWidth * .53f).coerceIn(380.dp, 560.dp)
                     PlaybackPanel.Versions -> (maxWidth * .36f).coerceAtLeast(300.dp)
+                    PlaybackPanel.More, PlaybackPanel.Segments, PlaybackPanel.IntroMark, PlaybackPanel.CreditsMark ->
+                        (maxWidth * .43f).coerceIn(360.dp, 490.dp)
                 }
                 Column(Modifier.align(Alignment.CenterEnd)
-                    .then(if (queuePanel) Modifier.padding(end = 20.dp) else Modifier)
+                    .then(if (roundedPanel) Modifier.padding(end = 20.dp) else Modifier)
                     .width(panelWidth.coerceAtMost(maxWidth))
-                    .then(if (queuePanel) Modifier.height(maxHeight * .86f).clip(queuePanelShape) else Modifier.fillMaxHeight())
-                    .background(TvColors.surface.copy(alpha = if (panel == PlaybackPanel.Versions) .77f else .96f))
+                    .then(when {
+                        panel == PlaybackPanel.More -> Modifier.clip(queuePanelShape)
+                        roundedPanel -> Modifier.height(maxHeight * .86f).clip(queuePanelShape)
+                        else -> Modifier.fillMaxHeight()
+                    })
+                    .then(if (compact) {
+                        val theme = HeyingTheme.colors
+                        Modifier.background(theme.panelSurface.copy(alpha = .90f))
+                            .border(1.dp, theme.panelBorder, queuePanelShape)
+                    } else {
+                        Modifier.background(TvColors.surface.copy(alpha = if (panel == PlaybackPanel.Versions) .77f else .96f))
+                    })
                     .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     .padding(horizontal = 22.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (panel) {
+                        PlaybackPanel.More, PlaybackPanel.Segments, PlaybackPanel.IntroMark, PlaybackPanel.CreditsMark ->
+                            segmentContent(dismiss)
                         PlaybackPanel.Versions -> VersionPanel(versions, busy, notice, terminal, onVersion, dismiss)
                         PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
                             onQueueItem, onRetryQueue, dismiss)

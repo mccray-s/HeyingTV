@@ -26,6 +26,10 @@
     <string name="playback_settings_used_gb">%1$.1f GB</string>
     <string name="playback_settings_cache_note">仅缓存符合条件的直放视频。容量变更从下次起播生效。</string>
     <string name="playback_settings_next_preload">下一集预加载</string>
+    <string name="playback_settings_local_segments">片头片尾</string>
+    <string name="playback_settings_auto_skip_local_intro">自动跳过本地片头</string>
+    <string name="playback_settings_local_intro_on">开启</string>
+    <string name="playback_settings_local_intro_off">关闭</string>
     <string name="playback_settings_next_preload_threshold">本集进度达到</string>
     <string name="playback_settings_next_preload_percent">%1$d%%</string>
     <string name="playback_settings_next_preload_duration">预加载时长</string>

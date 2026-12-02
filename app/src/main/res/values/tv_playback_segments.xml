@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="segments_title">片头片尾</string>
+    <string name="segments_intro">片头</string>
+    <string name="segments_credits">片尾</string>
+    <string name="segments_invalid_boundary">时间无效：结束要晚于开始，片头片尾不能重叠。</string>
+    <string name="segments_save_failed">保存失败，请重试。</string>
+    <string name="segments_skip_intro">跳过片头</string>
+    <string name="segments_skip_credits">跳过片尾</string>
+    <string name="segments_intro_undo">已跳过片头 · 撤销</string>
+    <string name="segments_credits_undo">已跳过片尾 · 撤销</string>
+    <string name="segments_back">返回</string>
+    <string name="segments_loading">正在读取片头片尾…</string>
+    <string name="segments_saving">正在保存…</string>
+    <string name="segments_local_only">仅保存在本机，不修改 Emby 服务器。</string>
+    <string name="segments_start_kind">标记%1$s开始</string>
+    <string name="segments_end_kind">标记%1$s结束</string>
+    <string name="segments_edit_kind">编辑%1$s</string>
+    <string name="segments_not_set">未标记</string>
+    <string name="segments_start_only">%1$s 开始 · 尚未标记结束</string>
+    <string name="segments_range">%1$s — %2$s</string>
+    <string name="segments_set_start">将当前位置设为开始</string>
+    <string name="segments_correct_start">将当前位置改为开始</string>
+    <string name="segments_set_end">将当前位置设为结束</string>
+    <string name="segments_correct_end">将当前位置改为结束</string>
+    <string name="segments_needs_start">请先标记开始，再在播放到结束位置时标记结束。</string>
+    <string name="segments_delete">删除此标记</string>
+    <string name="segments_confirm_delete">再次确认删除</string>
+    <string name="segments_delete_confirmation">再次按确认删除此标记；移开焦点可取消。</string>
+</resources>

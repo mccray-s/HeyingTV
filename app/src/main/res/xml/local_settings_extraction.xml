@@ -2,8 +2,10 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="danmaku.xml" />
+        <exclude domain="sharedpref" path="playback_segments.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="danmaku.xml" />
+        <exclude domain="sharedpref" path="playback_segments.xml" />
     </device-transfer>
 </data-extraction-rules>

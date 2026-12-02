@@ -72,14 +72,18 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
     val rows = remember(entryFocus) {
-        List(7) { index -> if (index == 0) entryFocus else FocusRequester() }
+        List(8) { index -> if (index == 0) entryFocus else FocusRequester() }
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
-        up = rows.getOrNull(index - 1) ?: FocusRequester.Cancel
-        down = rows.getOrNull(index + 1) ?: clearFocus
+        up = if (index == rows.lastIndex) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
+        down = when (index) {
+            rows.lastIndex - 1 -> clearFocus
+            rows.lastIndex -> resetFocus
+            else -> rows[index + 1]
+        }
     }
 
     LaunchedEffect(cache) {
@@ -315,14 +319,26 @@ internal fun ColumnScope.PlaybackSettingsContent(
                         }
                     },
                     modifier = Modifier.focusRequester(clearFocus).focusProperties {
-                        up = rows.last()
-                        down = resetFocus
+                        up = rows[rows.lastIndex - 1]
+                        down = rows.last()
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel
                     },
                     tone = SettingsButtonTone.Neutral,
                 )
             }
+        }
+
+        Column(Modifier.fillMaxWidth()) {
+            SettingsSectionHeader(stringResource(R.string.playback_settings_local_segments))
+            val auto = preferences.autoSkipLocalIntro
+            PlaybackChoice(
+                label = R.string.playback_settings_auto_skip_local_intro,
+                value = stringResource(if (auto) R.string.playback_settings_local_intro_on else R.string.playback_settings_local_intro_off),
+                index = if (auto) 1 else 0,
+                last = 1,
+                modifier = rowFocus(7),
+            ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
         }
         Spacer(Modifier.height(4.dp))
     }
@@ -338,7 +354,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
             label = stringResource(R.string.playback_settings_defaults),
             onClick = settings::reset,
             modifier = Modifier.focusRequester(resetFocus).focusProperties {
-                up = clearFocus
+                up = rows.last()
                 down = FocusRequester.Cancel
                 left = FocusRequester.Cancel
                 right = FocusRequester.Cancel
