@@ -21,10 +21,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -46,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.mccray.heyingtv.R
 
 private val playheadRadius = 5.dp
+private val heatmapTrackWidth = 6.dp
 
 /** A gesture owns its preview until release; playback clock updates never rebase it. */
 internal class PlaybackSeekPreview {
@@ -130,6 +135,7 @@ internal fun PlaybackTimeline(
     bufferedPosition: Long,
     seekStepSeconds: Int,
     showRemainingTime: Boolean,
+    danmakuHeatmap: FloatArray?,
     currentPosition: () -> Long,
     onSeek: (Long) -> Unit,
 ) {
@@ -152,6 +158,7 @@ internal fun PlaybackTimeline(
     val remainingDescription = remainingTime?.let { stringResource(R.string.playback_settings_remaining_a11y, it) }
     val endTime = remainingTime?.let { stringResource(R.string.playback_settings_remaining_clock, it) } ?: total
     val highlight = focused && input.remote
+    val heatmapLayer = remember(danmakuHeatmap) { danmakuHeatmap?.let(::drawDanmakuHeatmap) ?: Modifier }
 
     DisposableEffect(preview, available, duration) {
         if (!available) preview.cancel()
@@ -235,7 +242,7 @@ internal fun PlaybackTimeline(
                 }
             }
         }) {
-            Canvas(Modifier.matchParentSize()) {
+            Canvas(Modifier.matchParentSize().then(heatmapLayer)) {
                 val radius = playheadRadius.toPx()
                 val start = Offset(radius, center.y)
                 val end = Offset((size.width - radius).coerceAtLeast(radius), center.y)
@@ -244,17 +251,25 @@ internal fun PlaybackTimeline(
                     return Offset(start.x + (end.x - start.x) * fraction, center.y)
                 }
                 val played = marker(current)
-                drawLine(Color.Black.copy(alpha = .8f), start, end, 6.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(Color.White.copy(alpha = .24f), start, end, 3.dp.toPx(), cap = StrokeCap.Round)
+                val integrated = danmakuHeatmap != null
+                val trackWidth = (if (integrated) heatmapTrackWidth else 3.dp).toPx()
+                val playedColor = if (integrated) Color.White else TvColors.primary
+                if (!integrated) {
+                    drawLine(Color.Black.copy(alpha = .8f), start, end, 6.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(Color.White.copy(alpha = .24f), start, end, trackWidth, cap = StrokeCap.Round)
+                }
                 if (bounded && hasCurrent) {
                     val buffered = bufferedPosition.coerceIn(0, duration)
                     if (buffered > current) {
-                        drawLine(Color.White.copy(alpha = .65f), played, marker(buffered), 3.dp.toPx(), cap = StrokeCap.Round)
+                        val bufferColor = Color.White.copy(alpha = if (integrated) .36f else .65f)
+                        drawLine(bufferColor, played, marker(buffered), trackWidth, cap = StrokeCap.Round)
                     }
-                    if (current > 0) drawLine(TvColors.primary, start, played, 3.dp.toPx(), cap = StrokeCap.Round)
+                    if (current > 0) drawLine(playedColor, start, played, trackWidth, cap = StrokeCap.Round)
                     if (highlight || target != null) {
                         drawCircle(Color.Black, radius, played)
-                        drawCircle(TvColors.primary, 3.dp.toPx(), played)
+                        drawCircle(playedColor, 3.dp.toPx(), played)
+                    } else if (integrated && current > 0) {
+                        drawCircle(playedColor, 4.dp.toPx(), played)
                     }
                 }
                 if (bounded && target != null) {
@@ -265,12 +280,48 @@ internal fun PlaybackTimeline(
                 }
             }
             if (targetTime != null) {
-                PlaybackText(targetTime, Modifier.align(Alignment.TopCenter).offset(y = (-10).dp),
+                val previewOffset = if (danmakuHeatmap != null) (-20).dp else (-10).dp
+                PlaybackText(targetTime, Modifier.align(Alignment.TopCenter).offset(y = previewOffset),
                     color = TvColors.primary, fontSize = 15.sp, maxLines = 1)
             }
         }
         Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
             PlaybackText(endTime, fontSize = 16.sp)
         }
+    }
+}
+
+private fun drawDanmakuHeatmap(curve: FloatArray): Modifier = Modifier.drawWithCache {
+    val start = playheadRadius.toPx()
+    val end = (size.width - start).coerceAtLeast(start)
+    val halfTrack = heatmapTrackWidth.toPx() / 2f
+    val top = size.height / 2f - halfTrack
+    val bottom = top + 2 * halfTrack
+    val amplitude = 19.dp.toPx()
+    val step = (end - start) / curve.size
+    val line = Path().apply { moveTo(start, top) }
+    var previousX = start
+    var previousY = top
+    fun curveTo(x: Float, y: Float) {
+        val dx = (x - previousX) / 3f
+        line.cubicTo(previousX + dx, previousY, x - dx, y, x, y)
+        previousX = x
+        previousY = y
+    }
+    for (i in curve.indices) {
+        curveTo(start + (i + .5f) * step, top - curve[i] * amplitude)
+    }
+    curveTo(end, top)
+    // The curve is the top edge of the rail; quiet intervals keep the same track height.
+    val fill = Path().apply {
+        addPath(line)
+        lineTo(end, bottom)
+        lineTo(start, bottom)
+        close()
+    }
+    val stroke = Stroke(1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    onDrawBehind {
+        drawPath(fill, Color.White.copy(alpha = .22f))
+        drawPath(line, Color.White.copy(alpha = .72f), style = stroke)
     }
 }

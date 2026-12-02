@@ -173,6 +173,7 @@ internal fun PlaybackSurface(
     var mutedDanmaku by remember(itemId) { mutableStateOf(false) }
     val danmakuStyle = model.danmaku.style
     val displayDanmaku = danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released
+    val danmakuHeatmap by rememberDanmakuHeatmap(danmaku, state.duration, danmakuStyle.offsetSeconds.toLong() * 1_000L)
     var pendingImport by remember { mutableStateOf<String?>(null) }
     val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && pendingImport == danmakuKey && !terminal && !state.released) danmaku.import(context, uri)
@@ -717,6 +718,7 @@ internal fun PlaybackSurface(
                             right = FocusRequester.Cancel
                         }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
                         showRemainingTime = preferences.showRemainingTime,
+                        danmakuHeatmap = if (displayDanmaku) danmakuHeatmap else null,
                         currentPosition = { player.currentPosition }, onSeek = ::seek)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
