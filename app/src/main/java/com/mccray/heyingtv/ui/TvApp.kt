@@ -1,16 +1,26 @@
 package com.mccray.heyingtv.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -21,12 +31,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -37,6 +64,7 @@ import com.mccray.heyingtv.EmbyRoute
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.PlaybackPrompt
 import com.mccray.heyingtv.R
+import kotlinx.coroutines.flow.first
 
 // TV's default pivot scrolls even fully visible controls; keep headers and artwork in view.
 @OptIn(ExperimentalFoundationApi::class)
@@ -105,17 +133,114 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
     }
 }
 
+private val ExitDialogShape = RoundedCornerShape(18.dp)
+private val ExitLogoShape = RoundedCornerShape(14.dp)
+
 @Composable
 private fun ExitPrompt(onCancel: () -> Unit, onConfirm: () -> Unit) {
-    Panel(onCancel) {
+    val input = LocalTvInput.current
+    val theme = HeyingTheme.colors
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = true),
+    ) {
         val focus = rememberTvFocus()
+        val window = LocalWindowInfo.current
+        val cancel = control("exit", "cancel")
         val confirm = control("exit", "confirm")
-        Text(stringResource(R.string.emby_exit_title), fontSize = 23.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action(stringResource(R.string.emby_cancel), onCancel)
-            Action(stringResource(R.string.emby_exit_confirm), onConfirm, Modifier.anchor(focus, confirm), primary = true)
+        Column(
+            Modifier
+                .observeInput(input)
+                .width(356.dp)
+                .clip(ExitDialogShape)
+                .background(theme.panelSurface)
+                .drawWithCache {
+                    val glow = Brush.radialGradient(
+                        colors = listOf(
+                            theme.ambientPrimary.copy(alpha = 0.14f),
+                            theme.ambientStage.copy(alpha = 0.09f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.5f, 0f),
+                        radius = size.width * 0.78f,
+                    )
+                    onDrawBehind { drawRect(glow) }
+                }
+                .border(1.dp, theme.panelBorder, ExitDialogShape)
+                .padding(horizontal = 24.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                Modifier
+                    .size(52.dp)
+                    .clip(ExitLogoShape)
+                    .background(theme.controlSurface.copy(alpha = 0.86f))
+                    .border(1.dp, theme.panelBorder, ExitLogoShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = null,
+                    Modifier.fillMaxSize().graphicsLayer { scaleX = 1.48f; scaleY = 1.48f },
+                    contentScale = ContentScale.Fit,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                stringResource(R.string.emby_exit_title),
+                color = theme.onSurface,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(18.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
+            Spacer(Modifier.height(18.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                ExitPromptAction(
+                    label = stringResource(R.string.emby_cancel),
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .weight(1f)
+                        .anchor(focus, cancel)
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = focus.requester(confirm) ?: FocusRequester.Default
+                            up = FocusRequester.Cancel
+                            down = FocusRequester.Cancel
+                        },
+                )
+                ExitPromptAction(
+                    label = stringResource(R.string.emby_exit_confirm),
+                    onClick = onConfirm,
+                    primary = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .anchor(focus, confirm)
+                        .focusProperties {
+                            left = focus.requester(cancel) ?: FocusRequester.Default
+                            right = FocusRequester.Cancel
+                            up = FocusRequester.Cancel
+                            down = FocusRequester.Cancel
+                        },
+                )
+            }
         }
-        LaunchedEffect(Unit) { focus.request(confirm) }
+        LaunchedEffect(window) {
+            snapshotFlow { window.isWindowFocused }.first { it }
+            focus.request(confirm)
+        }
+    }
+}
+
+@Composable
+private fun ExitPromptAction(label: String, onClick: () -> Unit, modifier: Modifier, primary: Boolean = false) {
+    TvTarget(onClick, modifier, primary = primary, scaleOnFocus = false,
+        containerColor = HeyingTheme.colors.controlSurface) {
+        Text(label, fontSize = 15.sp, fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
