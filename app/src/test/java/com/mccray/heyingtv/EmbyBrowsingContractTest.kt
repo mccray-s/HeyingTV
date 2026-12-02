@@ -717,6 +717,45 @@ class EmbyBrowsingContractTest {
         }
     }
 
+    @Test fun libraryBadgeUsesTheMediaTabTotalInsteadOfTheRootFolderCount() {
+        val probes = ConcurrentLinkedQueue<okhttp3.HttpUrl>()
+        withEmby({
+            val url = checkNotNull(requestUrl)
+            when (url.encodedPath) {
+                "/prefix/Users/user/Views" -> json("""{"Items":[
+                    {"Id":"films","Name":"动画电影","Type":"CollectionFolder","CollectionType":"movies","ChildCount":1},
+                    {"Id":"shows","Name":"电视剧","Type":"CollectionFolder","CollectionType":"tvshows","ChildCount":1},
+                    {"Id":"unknown","Name":"暂无总数","Type":"UserView","ChildCount":1}
+                ]}""")
+                "/prefix/Items" -> {
+                    probes.add(url)
+                    when (url.queryParameter("ParentId")) {
+                        "films" -> json("""{"Items":[{"Id":"film","Type":"Movie"}],"TotalRecordCount":106}""")
+                        "shows" -> json("""{"Items":[{"Id":"series","Type":"Series"}],"TotalRecordCount":57}""")
+                        "unknown" -> json("""{"Items":[{"Id":"video","Type":"Movie"}]}""")
+                        else -> json("""{"Items":[],"TotalRecordCount":0}""")
+                    }
+                }
+                else -> json("{}", 404)
+            }
+        }) { client ->
+            val (films, shows, unknown) = client.libraries()
+            assertEquals(listOf(1, 1, 1), listOf(films.childCount, shows.childCount, unknown.childCount))
+            repeat(2) {
+                assertEquals(106, client.libraryMediaCount(films.id, films.collectionType))
+                assertEquals(57, client.libraryMediaCount(shows.id, shows.collectionType))
+                assertNull(client.libraryMediaCount(unknown.id, unknown.collectionType))
+                assertEquals(0, client.libraryMediaCount("empty", "movies"))
+            }
+            assertEquals(listOf("Movie,Video", "Series", "Movie,Series,Video", "Movie,Video"),
+                probes.map { it.queryParameter("IncludeItemTypes") })
+            assertTrue(probes.all {
+                it.queryParameter("Limit") == "1" && it.queryParameter("Recursive") == "true" &&
+                    it.queryParameter("EnableImages") == "false" && it.queryParameter("EnableTotalRecordCount") == "true"
+            })
+        }
+    }
+
     private fun withEmby(handle: RecordedRequest.() -> MockResponse, check: suspend (EmbyClient) -> Unit) {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {

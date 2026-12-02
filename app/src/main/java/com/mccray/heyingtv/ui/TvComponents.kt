@@ -410,6 +410,7 @@ private val FolderCoverShape = RoundedCornerShape(5.dp)
 @Composable
 internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = Modifier,
     wide: Boolean = false, resume: Boolean = false, episode: Boolean = false, folderFrame: Boolean = false,
+    librarySummary: Boolean = false,
     onClick: () -> Unit,
 ) {
     val theme = HeyingTheme.colors
@@ -457,9 +458,15 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
                     if (result == null) ArtworkPlaceholder(theme.skeletonBase, theme.skeletonHighlight, coverModifier)
                     else Artwork(client, result.getOrNull(), width, coverModifier)
                 }
-                val count = item.childCount ?: item.unplayedEpisodeCount
+                val count = if (librarySummary) {
+                    val total by produceState<Int?>(null, client, item.id, item.collectionType) {
+                        value = try { client.libraryMediaCount(item.id, item.collectionType) }
+                        catch (_: IOException) { null }
+                    }
+                    total
+                } else item.childCount ?: item.unplayedEpisodeCount
                 if (count != null) {
-                    val label = stringResource(if (item.childCount != null) R.string.tv_card_item_count
+                    val label = stringResource(if (librarySummary || item.childCount != null) R.string.tv_card_item_count
                         else R.string.tv_card_unplayed_episodes, count)
                     Text(count.toString(), Modifier.align(Alignment.TopEnd)
                         .padding(top = if (folderFrame) 16.dp else 5.dp, end = if (folderFrame) 8.dp else 5.dp)

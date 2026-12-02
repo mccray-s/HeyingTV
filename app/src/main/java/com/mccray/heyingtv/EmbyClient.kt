@@ -104,6 +104,9 @@ internal class EmbyClient private constructor(
     private var modernHomeSupported: Boolean? = null
     private val folderArtworkCache = LinkedHashMap<String, EmbyArtworkRef?>(16, 0.75f, true)
     private val folderArtworkQueries = Semaphore(3)
+    private data class LibraryTotal(val type: String?, val count: Int?, val checkedAt: Long)
+    private val libraryTotals = LinkedHashMap<String, LibraryTotal>(16, 0.75f, true)
+    private val libraryTotalQueries = Semaphore(3)
 
     suspend fun libraries(): List<EmbyItem> = get(
         endpoint("Users", userId, "Views").newBuilder().addQueryParameter("IncludeExternalContent", "false")
@@ -274,14 +277,41 @@ internal class EmbyClient private constructor(
         return get(builder.build()).toPage(start, limit, videoOnly = flattened)
     }
 
-    suspend fun libraryHasItems(parentId: String, query: LibraryQuery): Boolean {
+    suspend fun libraryHasItems(parentId: String, query: LibraryQuery): Boolean =
+        libraryProbe(parentId, query, totalCount = false).items().any()
+
+    /** Home uses the same media scope as the unfiltered Media tab, not ChildCount of its root folder. */
+    suspend fun libraryMediaCount(libraryId: String, collectionType: String?): Int? {
+        fun cached(): LibraryTotal? = synchronized(libraryTotals) {
+            libraryTotals[libraryId]?.takeIf {
+                it.type == collectionType && System.nanoTime() - it.checkedAt < TimeUnit.MINUTES.toNanos(2)
+            }
+        }
+        cached()?.let { return it.count }
+        return libraryTotalQueries.withPermit {
+            cached()?.let { return@withPermit it.count }
+            val query = LibraryQuery(collectionType = collectionType)
+            val total = libraryProbe(libraryId, query, totalCount = true).toPage(0, 1, videoOnly = true).totalCount
+            synchronized(libraryTotals) {
+                libraryTotals[libraryId] = LibraryTotal(collectionType, total, System.nanoTime())
+                if (libraryTotals.size > 128) {
+                    val oldest = libraryTotals.entries.iterator()
+                    oldest.next()
+                    oldest.remove()
+                }
+            }
+            total
+        }
+    }
+
+    private suspend fun libraryProbe(parentId: String, query: LibraryQuery, totalCount: Boolean): JSONObject {
         val builder = endpoint("Items").newBuilder()
             .addQueryParameter("UserId", userId)
             .addQueryParameter("Limit", "1")
-            .addQueryParameter("EnableTotalRecordCount", "false")
+            .addQueryParameter("EnableTotalRecordCount", totalCount.toString())
             .addQueryParameter("EnableUserData", "false")
             .addQueryParameter("EnableImages", "false")
-        return get(libraryItemQuery(builder, parentId, query).build()).items().any()
+        return get(libraryItemQuery(builder, parentId, query).build())
     }
 
     suspend fun libraryFacets(parentId: String, collectionType: String?): LibraryFacets = coroutineScope {

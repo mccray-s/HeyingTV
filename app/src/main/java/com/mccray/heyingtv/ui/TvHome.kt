@@ -311,7 +311,8 @@ internal fun HomeScreen(
                                 val tile = target(anchor).weight(1f)
                                     .horizontalBoundary(column == 0, column == columns - 1 || index == section.items.lastIndex)
                                 MediaTile(client, item, if (lineIndex <= 2) top(tile) else tile,
-                                    wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE) {
+                                    wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE,
+                                    librarySummary = section.kind == EmbySectionKind.LIBRARIES) {
                                     activate(anchor) { if (section.kind == EmbySectionKind.CONTINUE) model.select(item) else model.openEntry(item) }
                                 }
                             }
@@ -430,7 +431,8 @@ private fun HomeShelf(
                 .anchor(focus, anchor).focusProperties { this.canFocus = canFocus }
                 .horizontalBoundary(index == 0, index == section.items.lastIndex)
             MediaTile(client, item, if (first) modifier.upTo(onTop) else modifier,
-                wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE) { onChoose(item, index) }
+                wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE,
+                librarySummary = section.kind == EmbySectionKind.LIBRARIES) { onChoose(item, index) }
         }
     }
 }
