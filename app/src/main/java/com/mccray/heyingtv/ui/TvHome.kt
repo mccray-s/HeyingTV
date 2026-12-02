@@ -98,8 +98,9 @@ internal fun HomeScreen(
     val data = route.data
     val latestData by rememberUpdatedState(data)
     val startingActivity = remember(route.key) { input.activity }
-    val hadAnchor = remember(route.key) { route.focusAnchor != null }
-    var initialHeroFocused by rememberSaveable { mutableStateOf(hadAnchor) }
+    val entryAnchor = remember(route.key) { route.focusAnchor }
+    var restoreAnchor by remember(route.key) { mutableStateOf(entryAnchor) }
+    var initialHeroFocused by rememberSaveable { mutableStateOf(entryAnchor != null) }
     val rowStates = mutableMapOf<String, LazyListState>()
     data.sections.forEach { section ->
         key(section.id) { rowStates[section.id] = rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
@@ -149,7 +150,9 @@ internal fun HomeScreen(
             }
         } == true
         RestoreTvFocus(focus, canFocus, Triple(route.key, recoveredRetry, missing)) {
-            val anchor = route.focusAnchor ?: homeAction
+            // A newly attached home screen can receive default focus before restoration runs.
+            val anchor = restoreAnchor ?: route.focusAnchor ?: homeAction
+            restoreAnchor = null
             if (anchor.sectionId == HomeNav) {
                 if (anchor.controlId == "retry" && latestData.initial == LoadPhase.Failed) {
                     list.reveal(0)
@@ -211,7 +214,7 @@ internal fun HomeScreen(
         val pendingHero = data.sections.any { it.kind == EmbySectionKind.SPOTLIGHT && !it.loaded && it.error == null }
         val initialSection = firstHero ?: data.sections.firstOrNull { it.items.isNotEmpty() }
         LaunchedEffect(initialSection?.id, pendingHero, canFocus) {
-            if (!initialHeroFocused && canFocus && initialSection != null && (firstHero != null || !pendingHero) &&
+            if (entryAnchor == null && !initialHeroFocused && canFocus && initialSection != null && (firstHero != null || !pendingHero) &&
                 input.remote && input.activity == startingActivity) {
                 val index = currentLines.indexOfFirst {
                     it.section?.id == initialSection.id && !it.key.endsWith(":heading")

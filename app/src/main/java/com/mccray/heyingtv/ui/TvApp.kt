@@ -78,7 +78,7 @@ internal fun TvApp(model: EmbyViewModel) {
                                         canFocus && resumed && windowFocused && !ime)
                                     is EmbyRoute.Browse -> BrowseScreen(client, route, model, canFocus, back)
                                     is EmbyRoute.Details -> DetailsScreen(client, route, model, canFocus, back)
-                                    is EmbyRoute.Settings -> SettingsScreen(model, route, back)
+                                    is EmbyRoute.Settings -> SettingsScreen(client, model, back)
                                 }
                             }
                         }

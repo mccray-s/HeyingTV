@@ -56,6 +56,7 @@ internal class PlaybackSeekPreview {
     private var touchGesture: Long? = null
     private var generation = 0L
     private var limit = 0L
+    private var keyStepMs = 0L
 
     fun cancel(): Boolean {
         val pending = positionMs != null
@@ -69,7 +70,7 @@ internal class PlaybackSeekPreview {
         if (keyForward != null) cancel()
     }
 
-    fun keyDown(forward: Boolean, repeatCount: Int, gesture: Long, position: Long, duration: Long) {
+    fun keyDown(forward: Boolean, repeatCount: Int, gesture: Long, position: Long, duration: Long, stepSeconds: Int) {
         if (duration <= 0 || touchGesture != null) return
         if (keyForward == null) {
             // A repeat after focus loss or cancellation cannot start a new gesture.
@@ -77,11 +78,12 @@ internal class PlaybackSeekPreview {
             keyForward = forward
             keyGesture = gesture
             limit = duration
+            keyStepMs = stepSeconds.coerceIn(5, 60).toLong() * 1_000L
             positionMs = position.coerceIn(0, limit)
         } else if (keyForward != forward || keyGesture != gesture || repeatCount == 0) return
         val current = positionMs ?: return
-        positionMs = if (forward) current + minOf(10_000L, limit - current)
-            else current - minOf(10_000L, current)
+        positionMs = if (forward) current + minOf(keyStepMs, limit - current)
+            else current - minOf(keyStepMs, current)
     }
 
     fun keyUp(forward: Boolean, gesture: Long, canceled: Boolean = false): Long? {
@@ -125,6 +127,9 @@ internal fun PlaybackTimeline(
     enabled: Boolean,
     preview: PlaybackSeekPreview,
     modifier: Modifier = Modifier,
+    bufferedPosition: Long,
+    seekStepSeconds: Int,
+    showRemainingTime: Boolean,
     currentPosition: () -> Long,
     onSeek: (Long) -> Unit,
 ) {
@@ -133,13 +138,19 @@ internal fun PlaybackTimeline(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val available = enabled && duration > 0 && windowFocused
     val applySeek by rememberUpdatedState(onSeek)
-    val label = stringResource(R.string.tv_playback_timeline)
-    val target = preview.positionMs
-    val limit = duration.coerceAtLeast(0)
-    val current = position.coerceIn(0, limit)
-    val time = clock(current)
+    val stepSeconds = seekStepSeconds.coerceIn(5, 60)
+    val label = stringResource(R.string.tv_playback_timeline, stepSeconds)
+    val target = if (duration > 0) preview.positionMs?.coerceIn(0, duration) else null
+    val bounded = duration > 0
+    val current = if (bounded) position.coerceIn(0, duration) else position.coerceAtLeast(0)
+    val hasCurrent = position >= 0
+    val unknown = stringResource(R.string.playback_unknown)
+    val time = if (hasCurrent) clock(current) else unknown
     val targetTime = target?.let { stringResource(R.string.tv_playback_seek_target, clock(it)) }
-    val total = if (duration > 0) clock(duration) else stringResource(R.string.playback_unknown)
+    val total = if (bounded) clock(duration) else unknown
+    val remainingTime = if (showRemainingTime && bounded && hasCurrent) clock(duration - current) else null
+    val remainingDescription = remainingTime?.let { stringResource(R.string.playback_settings_remaining_a11y, it) }
+    val endTime = remainingTime?.let { stringResource(R.string.playback_settings_remaining_clock, it) } ?: total
     val highlight = focused && input.remote
 
     DisposableEffect(preview, available, duration) {
@@ -154,9 +165,15 @@ internal fun PlaybackTimeline(
         }
         .semantics(mergeDescendants = true) {
             contentDescription = label
-            stateDescription = if (targetTime == null) "$time / $total" else "$time / $total · $targetTime"
+            stateDescription = buildString {
+                append("$time / $total")
+                if (remainingDescription != null) append(" · $remainingDescription")
+                if (targetTime != null) append(" · $targetTime")
+            }
             if (available) {
-                progressBarRangeInfo = ProgressBarRangeInfo((target ?: current).toFloat(), 0f..duration.toFloat())
+                if (target != null || hasCurrent) {
+                    progressBarRangeInfo = ProgressBarRangeInfo((target ?: current).toFloat(), 0f..duration.toFloat())
+                }
                 setProgress { value ->
                     if (!value.isFinite()) false else {
                         preview.cancel()
@@ -180,7 +197,7 @@ internal fun PlaybackTimeline(
                 if (native.isCanceled) preview.cancelRemote()
                 else if (event.type == KeyEventType.KeyDown) {
                     val baseline = if (native.repeatCount == 0) currentPosition() else position
-                    preview.keyDown(forward, native.repeatCount, native.downTime, baseline, duration)
+                    preview.keyDown(forward, native.repeatCount, native.downTime, baseline, duration, stepSeconds)
                 } else if (event.type == KeyEventType.KeyUp) {
                     preview.keyUp(forward, native.downTime)?.let(applySeek)
                 }
@@ -228,12 +245,23 @@ internal fun PlaybackTimeline(
                 }
                 val played = marker(current)
                 drawLine(Color.Black.copy(alpha = .8f), start, end, 6.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(Color.White.copy(alpha = .62f), start, end, 3.dp.toPx(), cap = StrokeCap.Round)
-                if (current > 0) drawLine(TvColors.primary, start, played, 3.dp.toPx(), cap = StrokeCap.Round)
-                if (highlight || target != null) {
-                    val thumb = if (target == null) played else marker(target)
-                    drawCircle(Color.Black, radius, thumb)
-                    drawCircle(Color.White, 3.dp.toPx(), thumb)
+                drawLine(Color.White.copy(alpha = .24f), start, end, 3.dp.toPx(), cap = StrokeCap.Round)
+                if (bounded && hasCurrent) {
+                    val buffered = bufferedPosition.coerceIn(0, duration)
+                    if (buffered > current) {
+                        drawLine(Color.White.copy(alpha = .65f), played, marker(buffered), 3.dp.toPx(), cap = StrokeCap.Round)
+                    }
+                    if (current > 0) drawLine(TvColors.primary, start, played, 3.dp.toPx(), cap = StrokeCap.Round)
+                    if (highlight || target != null) {
+                        drawCircle(Color.Black, radius, played)
+                        drawCircle(TvColors.primary, 3.dp.toPx(), played)
+                    }
+                }
+                if (bounded && target != null) {
+                    val thumb = marker(target.coerceIn(0, duration))
+                    drawCircle(Color.Black, radius + 1.dp.toPx(), thumb)
+                    drawCircle(Color.White, radius, thumb)
+                    drawCircle(TvColors.primary, 2.dp.toPx(), thumb)
                 }
             }
             if (targetTime != null) {
@@ -242,7 +270,7 @@ internal fun PlaybackTimeline(
             }
         }
         Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
-            PlaybackText(total, fontSize = 16.sp)
+            PlaybackText(endTime, fontSize = 16.sp)
         }
     }
 }

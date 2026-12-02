@@ -1,6 +1,7 @@
 package com.mccray.heyingtv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +41,15 @@ internal data class CompactPlaybackMenu(
     val showChecks: Boolean = false,
     val isSubmenu: Boolean = false,
 )
+
+internal val playbackMenuTint = TvColors.background.copy(alpha = .82f)
+internal val playbackMenuShape = RoundedCornerShape(16.dp)
+private val playbackMenuFocusShape = RoundedCornerShape(8.dp)
+
+internal fun Modifier.playbackMenuFocus(highlighted: Boolean): Modifier =
+    if (highlighted) background(TvColors.primary.copy(alpha = .13f), playbackMenuFocusShape)
+        .border(2.dp, TvColors.primary, playbackMenuFocusShape)
+    else this
 
 /** Composed directly inside the control's anchor Box; owns a separate modal focus window. */
 @Composable
@@ -97,7 +107,8 @@ internal fun PlaybackPopover(
                     true
                 } else it.confirmation
             }
-            .clip(RoundedCornerShape(12.dp)).background(TvColors.surface.copy(alpha = .96f))
+            .clip(if (compact == null) RoundedCornerShape(12.dp) else playbackMenuShape)
+            .background(if (compact == null) TvColors.surface.copy(alpha = .96f) else playbackMenuTint)
             .padding(horizontal = inset, vertical = if (compact == null) inset else 4.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact == null) 6.dp else 2.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -119,8 +130,9 @@ internal fun PlaybackPopover(
                         val target = Modifier.fillMaxWidth().focusRequester(requester)
                             .onFocusChanged { if (it.isFocused) focusedRow = option.id }
                         if (compact != null) {
-                            TvTarget(select, target, enabled = option.enabled, selected = option.selected.takeIf { compact.showChecks },
-                                scaleOnFocus = false) {
+                            TvTarget(select, target.playbackMenuFocus(input.remote && focusedRow == option.id),
+                                enabled = option.enabled, selected = option.selected.takeIf { compact.showChecks },
+                                plain = true, scaleOnFocus = false) {
                                 CompactPlaybackRow(option, compact)
                             }
                         } else {
@@ -142,8 +154,8 @@ internal fun PlaybackPopover(
             val statusInset = if (compact == null) Modifier else Modifier.padding(horizontal = 10.dp)
             notice?.let { Text(it, statusInset, color = TvColors.error, fontSize = 14.sp,
                 maxLines = if (compact == null) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis) }
-            footer?.let { Text(it, statusInset, color = TvMuted, fontSize = 14.sp,
-                maxLines = if (compact == null) 2 else 1, overflow = TextOverflow.Ellipsis) }
+            footer?.let { Text(it, statusInset.padding(bottom = if (compact == null) 0.dp else 6.dp),
+                color = TvMuted, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
         LaunchedEffect(available) {
             // Actual track observations and busy changes never reclaim a valid focus target.

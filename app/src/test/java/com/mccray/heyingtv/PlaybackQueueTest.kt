@@ -22,7 +22,8 @@ class PlaybackQueueTest {
             server.enqueue(json("""{"TotalRecordCount":7,"Items":[
                 {"Id":"before","Type":"Episode","SeriesId":"series","ParentIndexNumber":1,"IndexNumber":12},
                 {"Id":"folder","Type":"Folder"},
-                {"Id":"current","Type":"Episode","SeriesId":"series","ParentIndexNumber":2,"IndexNumber":1}
+                {"Id":"current","Type":"Episode","SeriesId":"series","ParentIndexNumber":2,"IndexNumber":1,
+                 "ImageTags":{"Primary":"episode-still"},"SeriesPrimaryImageTag":"series-poster","Overview":"Episode synopsis."}
             ]}"""))
             server.enqueue(json("""{"TotalRecordCount":7,"Items":[
                 {"Id":"current","Type":"Episode","SeriesId":"series"},
@@ -37,6 +38,14 @@ class PlaybackQueueTest {
                 { series, start, limit -> client.episodes(series, null, start, limit) }) { result = it }
             assertEquals(listOf("before", "current", "after"), result.map { it.id })
             assertEquals("series", result.first().seriesId)
+            val current = result[1]
+            assertEquals(2, current.seasonNumber)
+            assertEquals(1, current.episodeNumber)
+            assertEquals("Episode synopsis.", current.overview)
+            val imageUrl = client.artworkUrl(checkNotNull(current.poster), 320)
+            assertEquals("/Items/current/Images/Primary", imageUrl.encodedPath)
+            assertEquals("episode-still", imageUrl.queryParameter("tag"))
+            assertEquals("320", imageUrl.queryParameter("maxWidth"))
             assertEquals("/Users/user/Items/current", server.takeRequest().requestUrl!!.encodedPath)
             for (offset in listOf("0", "3")) {
                 val url = server.takeRequest().requestUrl!!

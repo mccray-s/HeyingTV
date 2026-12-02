@@ -3,7 +3,7 @@
     <string name="tv_detail_next">将播：%1$s</string>
     <string name="tv_detail_source">片源：%1$s</string>
     <string name="tv_detail_play">播放</string>
-    <string name="tv_detail_resume">继续播放</string>
+    <string name="tv_detail_resume_elapsed">继续播放 · 已看 %1$s</string>
     <string name="tv_detail_resume_remaining">继续播放 · 剩余 %1$s</string>
     <string name="tv_detail_versions">媒体版本</string>
     <string name="tv_detail_saving">正在更新收藏…</string>

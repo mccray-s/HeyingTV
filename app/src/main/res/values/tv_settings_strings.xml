@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_categories">设置分类</string>
+    <string name="tv_settings_rail_hint">上下切换分类 · 右键进入</string>
+    <string name="tv_settings_pane_hint">返回键回上一级</string>
+    <string name="tv_settings_playback">播放</string>
+    <string name="tv_settings_playback_summary">跳转、进度条与缓存</string>
+    <string name="tv_settings_danmaku_summary">API 线路与连通性</string>
+    <string name="tv_settings_account">Emby 账号</string>
+    <string name="tv_settings_account_summary">当前连接与登录</string>
+    <string name="tv_settings_about">关于与设备</string>
+    <string name="tv_settings_about_summary">应用版本与设备信息</string>
+    <string name="tv_settings_connection">连接状态</string>
+    <string name="tv_settings_connected">已连接 Emby</string>
+    <string name="tv_settings_server">服务器</string>
+    <string name="tv_settings_app_version">应用版本</string>
+    <string name="tv_settings_android_value">%1$s（API %2$d）</string>
+</resources>

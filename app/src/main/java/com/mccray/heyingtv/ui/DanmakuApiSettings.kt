@@ -2,16 +2,20 @@ package com.mccray.heyingtv.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -28,39 +32,79 @@ import com.mccray.heyingtv.normalizeDanmakuUrl
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+internal class DanmakuApiEditorState {
+    internal var editing by mutableStateOf(false)
+        private set
+    internal var api by mutableStateOf<DanmakuApi?>(null)
+        private set
+    internal var restoreFocus by mutableStateOf(false)
+    internal var returnId: String? = null
+        private set
+
+    internal fun open(api: DanmakuApi?) {
+        this.api = api
+        returnId = api?.id
+        restoreFocus = false
+        editing = true
+    }
+
+    fun closeEditor(): Boolean {
+        if (!editing) return false
+        editing = false
+        restoreFocus = true
+        return true
+    }
+
+    internal fun finish(returnId: String?) {
+        closeEditor()
+        this.returnId = returnId
+    }
+}
+
 @Composable
-internal fun DanmakuApiSettings(settings: DanmakuSettings, onClose: () -> Unit) {
-    var editing by remember { mutableStateOf(false) }
-    var api by remember { mutableStateOf<DanmakuApi?>(null) }
-    val close = { if (editing) editing = false else onClose() }
-    Panel(close) {
-        if (editing) {
-            DanmakuApiEditor(settings, api, close)
-        } else {
-            val focus = rememberTvFocus()
-            val add = control("danmaku-apis", "add")
-            val count = settings.apis.size
-            Text(stringResource(R.string.danmaku_apis), fontSize = 23.sp)
-            if (count == 0) Text(stringResource(R.string.danmaku_no_api), color = TvMuted)
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 250.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(settings.apis, key = { it.id }) { entry ->
-                    val isDefault = settings.defaultId == entry.id
-                    Action(if (isDefault) stringResource(R.string.danmaku_default_label, entry.name) else entry.name,
-                        { api = entry; editing = true }, Modifier.fillMaxWidth())
+internal fun ColumnScope.DanmakuApiSettings(
+    settings: DanmakuSettings,
+    editor: DanmakuApiEditorState,
+    entryFocus: FocusRequester,
+) {
+    val focus = rememberTvFocus()
+    val add = control("danmaku-apis", "add")
+    val list = rememberLazyListState()
+    DisposableEffect(editor) {
+        onDispose { editor.restoreFocus = false }
+    }
+    if (editor.editing) {
+        DanmakuApiEditor(settings, editor.api, editor::finish)
+    } else {
+        SettingsListAction(stringResource(R.string.danmaku_api_add), { editor.open(null) },
+            Modifier.focusRequester(entryFocus).anchor(focus, add))
+        if (settings.apis.isEmpty()) Text(stringResource(R.string.danmaku_no_api),
+            Modifier.padding(horizontal = SettingsRowInset), color = TvMuted)
+        LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list,
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(settings.apis, key = { it.id }) { entry ->
+                val isDefault = settings.defaultId == entry.id
+                SettingsListAction(if (isDefault) stringResource(R.string.danmaku_default_label, entry.name) else entry.name,
+                    { editor.open(entry) }, Modifier.anchor(focus, control("danmaku-apis", entry.id)), detail = entry.url)
+            }
+        }
+        LaunchedEffect(editor.restoreFocus) {
+            if (editor.restoreFocus) {
+                val index = settings.apis.indexOfFirst { it.id == editor.returnId }
+                if (index >= 0) {
+                    list.reveal(index)
+                    focus.request(control("danmaku-apis", settings.apis[index].id))
+                } else {
+                    focus.request(add)
                 }
+                editor.restoreFocus = false
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Action(stringResource(R.string.danmaku_api_add), { api = null; editing = true }, Modifier.anchor(focus, add))
-                Action(stringResource(R.string.tv_playback_close), onClose)
-            }
-            LaunchedEffect(Unit) { focus.request(add) }
         }
     }
 }
 
 @Composable
-private fun DanmakuApiEditor(settings: DanmakuSettings, api: DanmakuApi?, onClose: () -> Unit) {
+private fun ColumnScope.DanmakuApiEditor(settings: DanmakuSettings, api: DanmakuApi?, onClose: (String?) -> Unit) {
     var name by remember { mutableStateOf(api?.name.orEmpty()) }
     var url by remember { mutableStateOf(api?.url.orEmpty()) }
     var field by remember { mutableStateOf(0) }
@@ -89,10 +133,12 @@ private fun DanmakuApiEditor(settings: DanmakuSettings, api: DanmakuApi?, onClos
             failed = true; status = duplicate; return
         }
         settings.saveApi(api?.id, name.trim().ifBlank { stringResourceFallback(settings) }, address)
-        if (makeDefault) settings.apis.firstOrNull { it.url == address }?.let { settings.selectDefault(it.id) }
-        onClose()
+        val saved = settings.apis.first { it.url == address }
+        if (makeDefault) settings.selectDefault(saved.id)
+        onClose(if (api == null) null else saved.id)
     }
-    Column(Modifier.imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = SettingsRowInset),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(if (api == null) R.string.danmaku_api_add else R.string.danmaku_api_edit), fontSize = 23.sp)
         RemoteTextField(name, { name = it.take(40); confirmRemove = false }, stringResource(R.string.danmaku_api_name),
             Modifier.anchor(focus, nameAnchor), hint = "API-${settings.apis.size + 1}", action = ImeAction.Next,
@@ -100,12 +146,13 @@ private fun DanmakuApiEditor(settings: DanmakuSettings, api: DanmakuApi?, onClos
             onSubmit = { field = 2; scope.launch { focus.request(urlAnchor) } })
         RemoteTextField(url, { url = it.take(2048); clearTest(); confirmRemove = false }, stringResource(R.string.danmaku_api_url),
             Modifier.anchor(focus, urlAnchor), hint = stringResource(R.string.danmaku_api_url_hint),
-            type = KeyboardType.Password, action = ImeAction.Done,
+            type = KeyboardType.Uri, action = ImeAction.Done,
             editing = field == 2, onEdit = { field = 2 }, onLeave = { if (field == 2) field = 0 },
             onSubmit = { leaveField(); scope.launch { focus.request(testAnchor) } })
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             Action(stringResource(R.string.danmaku_api_test), {
                 leaveField()
+                clearTest()
                 val address = address()
                 if (address != null) {
                     testing = true; failed = false; status = null
@@ -120,12 +167,13 @@ private fun DanmakuApiEditor(settings: DanmakuSettings, api: DanmakuApi?, onClos
                 }
             }, Modifier.anchor(focus, testAnchor), enabled = !testing)
             Action(stringResource(R.string.danmaku_save), { save() })
-            Action(stringResource(R.string.emby_cancel), onClose)
+            Action(stringResource(R.string.emby_cancel), { onClose(api?.id) })
         }
-        if (api != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (api != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically) {
             if (settings.defaultId != api.id) Action(stringResource(R.string.danmaku_make_default), { save(true) })
             Action(stringResource(if (confirmRemove) R.string.danmaku_remove_confirm else R.string.danmaku_remove), {
-                if (confirmRemove) { settings.deleteApi(api.id); onClose() } else confirmRemove = true
+                if (confirmRemove) { settings.deleteApi(api.id); onClose(null) } else confirmRemove = true
             })
         }
         Text(if (testing) stringResource(R.string.danmaku_testing) else status ?: stringResource(R.string.danmaku_api_help),

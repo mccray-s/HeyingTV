@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">鹤映</string>
-    <string name="device_model">型号：%1$s</string>
-    <string name="device_android">Android %1$s（API %2$d）</string>
-    <string name="device_abis">支持的 ABI：%1$s</string>
+    <string name="device_model">设备型号</string>
+    <string name="device_android">Android 版本</string>
+    <string name="device_abis">支持的 ABI</string>
     <string name="tv_back">返回</string>
     <string name="tv_watched">已看完</string>
     <string name="tv_progress">已看 %1$s / %2$s</string>
@@ -60,7 +60,7 @@
     <string name="danmaku_top">顶部弹幕</string>
     <string name="danmaku_bottom">底部弹幕</string>
     <string name="danmaku_display">弹幕设置</string>
-    <string name="danmaku_display_remote_hint">遥控器：按上下键选择，左右键调节</string>
+    <string name="danmaku_display_remote_hint">↑↓ 选择项目　←→ 调整数值</string>
     <string name="danmaku_offset">时间偏移</string>
     <string name="danmaku_font">字体大小</string>
     <string name="danmaku_outline">描边大小</string>
@@ -69,6 +69,4 @@
     <string name="danmaku_area">显示区域</string>
     <string name="danmaku_density">弹幕密度</string>
     <string name="danmaku_defaults">恢复默认</string>
-    <string name="danmaku_decrease">减小%1$s</string>
-    <string name="danmaku_increase">增大%1$s</string>
 </resources>

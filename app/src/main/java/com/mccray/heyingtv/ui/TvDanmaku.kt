@@ -1,34 +1,36 @@
 package com.mccray.heyingtv.ui
 
+import android.view.WindowManager
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.LocalTextStyle
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.DanmakuAnime
 import com.mccray.heyingtv.DanmakuApi
@@ -69,14 +71,14 @@ internal fun DanmakuMenu(
         DanmakuPage.Menu -> {
             val active = style.enabled && !muted
             val options = listOf(
+                PlaybackOption(DanmakuPage.Display.trigger, stringResource(R.string.danmaku_display)),
+                PlaybackOption(DanmakuPage.Modes.trigger, stringResource(R.string.danmaku_modes)),
+                PlaybackOption("toggle", stringResource(if (muted) R.string.danmaku_unmute else R.string.danmaku_mute), enabled = style.enabled),
                 PlaybackOption(DanmakuPage.Search.trigger, stringResource(R.string.danmaku_search), enabled = currentApi != null),
                 PlaybackOption("import", stringResource(R.string.danmaku_import)),
                 PlaybackOption(DanmakuPage.Lines.trigger, stringResource(R.string.danmaku_line),
                     currentApi?.name ?: stringResource(R.string.danmaku_not_configured)),
                 PlaybackOption("auto", stringResource(R.string.danmaku_auto), enabled = currentApi != null && active),
-                PlaybackOption("toggle", stringResource(if (muted) R.string.danmaku_unmute else R.string.danmaku_mute), enabled = style.enabled),
-                PlaybackOption(DanmakuPage.Modes.trigger, stringResource(R.string.danmaku_modes)),
-                PlaybackOption(DanmakuPage.Display.trigger, stringResource(R.string.danmaku_display)),
                 PlaybackOption("permanent", stringResource(if (style.enabled) R.string.danmaku_disable else R.string.danmaku_enable)),
             )
             val status = playback.notice?.let { stringResource(it) }
@@ -86,7 +88,7 @@ internal fun DanmakuMenu(
                     currentApi == null -> stringResource(R.string.danmaku_configure_hint)
                     else -> null
                 }
-            PlaybackPopover(stringResource(R.string.danmaku), options, preferAbove = true,
+            PlaybackPopover(stringResource(R.string.danmaku), options, preferAbove = true, preferredWidth = 340.dp,
                 onSelect = { option ->
                     val submenu = danmakuSubmenus[option]
                     if (submenu != null) page = submenu
@@ -97,7 +99,7 @@ internal fun DanmakuMenu(
                         "permanent" -> { settings.setDisplay(style.copy(enabled = !style.enabled)); onMute(false) }
                     }
                 }, onDismiss = onClose, footer = status, notice = playback.error, compact = danmakuMenuLayout,
-                initialFocusId = returnTo ?: DanmakuPage.Lines.trigger.takeIf { currentApi == null })
+                initialFocusId = returnTo)
         }
         DanmakuPage.Lines -> PlaybackPopover(stringResource(R.string.danmaku_line), settings.apis.map { api ->
             PlaybackOption(api.id, api.name, selected = api.id == currentApi?.id)
@@ -190,7 +192,7 @@ private fun DanmakuSearchPanel(
             }
         }
     }
-    Panel(::back) {
+    DanmakuPanel(::back) {
         Column(Modifier.imePadding(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.danmaku_search), fontSize = 23.sp)
             Text(playback.item.displayTitle, fontSize = 15.sp, color = TvMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -283,72 +285,61 @@ private enum class DanmakuDisplayControl(val label: Int, val min: Int, val max: 
 
 @Composable
 private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) {
-    Panel(onClose) {
-        val focus = rememberTvFocus()
-        val first = control("danmaku-display", DanmakuDisplayControl.Offset.name)
-        val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 168.dp).coerceAtLeast(48.dp)
-        Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(stringResource(R.string.danmaku_display), fontSize = 23.sp)
-            Text(stringResource(R.string.danmaku_display_remote_hint), color = TvMuted, fontSize = 14.sp)
+    DanmakuPanel(onClose, side = true) {
+        val rows = DanmakuDisplayControl.entries
+        val requesters = remember { List(rows.size) { FocusRequester() } }
+        val back = remember { FocusRequester() }
+        val reset = remember { FocusRequester() }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.danmaku_display), Modifier.weight(1f), fontSize = 24.sp)
+            PlaybackIcon(rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack), stringResource(R.string.tv_back),
+                onClose, Modifier.focusRequester(back).focusProperties { down = requesters.first() })
         }
-        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight).verticalScroll(rememberScrollState()).focusGroup()) {
-            DanmakuDisplayControl.entries.forEach { stepper ->
-                val anchor = control("danmaku-display", stepper.name)
-                DanmakuSettingRow(stepper, settings, Modifier.anchor(focus, anchor))
+        Text(stringResource(R.string.danmaku_display_remote_hint), color = TvMuted, fontSize = 14.sp)
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .22f)))
+        Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            rows.forEachIndexed { index, stepper ->
+                DanmakuSettingRow(stepper, settings, Modifier.focusRequester(requesters[index]).focusProperties {
+                    up = requesters.getOrNull(index - 1) ?: back
+                    down = requesters.getOrNull(index + 1) ?: reset
+                })
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Action(stringResource(R.string.danmaku_defaults), {
                 val current = settings.style
                 settings.setDisplay(DanmakuStyle(enabled = current.enabled, scroll = current.scroll, top = current.top, bottom = current.bottom))
-            })
-            Action(stringResource(R.string.tv_back), onClose)
+            }, Modifier.focusRequester(reset).focusProperties { up = requesters.last() })
         }
-        LaunchedEffect(Unit) { focus.request(first) }
+        LaunchedEffect(Unit) { requesters.first().requestFocus() }
+    }
+}
+
+@Composable
+internal fun DanmakuPanel(onClose: () -> Unit, side: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    val input = LocalTvInput.current
+    val close by rememberUpdatedState(onClose)
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val window = (LocalView.current.parent as DialogWindowProvider).window
+        SideEffect { window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND) }
+        Box(Modifier.fillMaxSize().observeInput(input)) {
+            Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures(onTap = { close() }) })
+            Column(Modifier.align(if (side) Alignment.CenterEnd else Alignment.Center)
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .width(if (side) 420.dp else 500.dp)
+                .clip(playbackMenuShape).background(playbackMenuTint)
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        }
     }
 }
 
 @Composable
 private fun DanmakuSettingRow(stepper: DanmakuDisplayControl, settings: DanmakuSettings, modifier: Modifier) {
-    val label = stringResource(stepper.label)
     val value = stepper.get(settings.style)
-    val formatted = stepper.format(value)
-    val remote = LocalTvInput.current.remote
-    var focused by remember { mutableStateOf(false) }
-    val highlighted = focused && remote
-    val shape = RoundedCornerShape(8.dp)
-    val adjust: (Int) -> Unit = { settings.setDisplay(stepper.adjust(settings.style, it)) }
-    Row(modifier.fillMaxWidth()
-        .onFocusChanged { focused = it.isFocused }
-        .onPreviewKeyEvent {
-            val direction = when (it.key) {
-                Key.DirectionLeft -> -1
-                Key.DirectionRight -> 1
-                else -> return@onPreviewKeyEvent false
-            }
-            if (it.type == KeyEventType.KeyDown) adjust(direction)
-            true
-        }
-        .semantics { contentDescription = label; stateDescription = formatted }
-        .focusable()
-        .clip(shape)
-        .then(if (highlighted) Modifier.background(TvColors.primary.copy(alpha = .12f))
-            .border(2.dp, TvColors.primary, shape) else Modifier)
-        .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, Modifier.weight(1f), fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        DanmakuStep("−", stringResource(R.string.danmaku_decrease, label), value > stepper.min) { adjust(-1) }
-        Text(formatted, Modifier.width(80.dp), color = if (highlighted) TvColors.primary else TvColors.onSurface,
-            textAlign = TextAlign.Center, fontSize = 16.sp, maxLines = 1,
-            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"))
-        DanmakuStep("+", stringResource(R.string.danmaku_increase, label), value < stepper.max) { adjust(1) }
-    }
-}
-
-@Composable
-private fun DanmakuStep(symbol: String, label: String, enabled: Boolean, onClick: () -> Unit) {
-    TvTarget(onClick, Modifier.size(48.dp).focusProperties { canFocus = false }.semantics { contentDescription = label },
-        enabled = enabled, plain = true) {
-        Text(symbol, fontSize = 21.sp)
+    TvSettingStepper(stringResource(stepper.label), stepper.format(value), value > stepper.min, value < stepper.max, modifier) {
+        settings.setDisplay(stepper.adjust(settings.style, it))
     }
 }

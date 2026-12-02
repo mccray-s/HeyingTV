@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +53,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -61,6 +66,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.AppendPhase
 import com.mccray.heyingtv.DetailPage
@@ -202,8 +209,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                             lineHeight = 22.sp, overflow = TextOverflow.Ellipsis) }
                         if (target != null) {
                             if (target.id != item.id) {
-                                val episode = listOfNotNull(episodeLabel(target), target.title,
-                                    target.positionMs.takeIf { it > 0 && !target.played }?.let { clock(it) }).joinToString(" · ")
+                                val episode = listOfNotNull(episodeLabel(target), target.title).joinToString(" · ")
                                 Text(stringResource(R.string.tv_detail_next, episode), color = TvMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             val source = data.videoVersions?.takeIf { it.itemId == target.id }
@@ -215,14 +221,9 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (target != null) Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val remaining = target.durationMs - target.positionMs
-                                val playLabel = when {
-                                    target.positionMs <= 0L || target.played -> stringResource(R.string.tv_detail_play)
-                                    remaining > 0L -> stringResource(R.string.tv_detail_resume_remaining, clock(remaining))
-                                    else -> stringResource(R.string.tv_detail_resume)
+                                DetailPlayButton(target, upper(modifier(playAnchor))) {
+                                    activate(playAnchor) { model.select(target) }
                                 }
-                                Action(playLabel,
-                                    { activate(playAnchor) { model.select(target) } }, upper(modifier(playAnchor)), primary = true)
                                 if (versions != null) Box {
                                     NavIcon(Icons.Default.ArrowDropDown, stringResource(R.string.tv_detail_versions),
                                         { activate(versionAnchor) { menuItem = versions.itemId } }, upper(modifier(versionAnchor)))
@@ -382,5 +383,36 @@ private class VersionPlacement(private val gap: Int) : PopupPositionProvider {
             windowSize.height - below >= anchorBounds.top) below else above
         return IntOffset(x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
             y.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)))
+    }
+}
+
+@Composable
+private fun DetailPlayButton(item: EmbyItem, modifier: Modifier, onClick: () -> Unit) {
+    val resumeAt = item.positionMs.takeIf { it > 0 && !item.played }
+    val duration = item.durationMs
+    val watched = resumeAt?.takeIf { duration > 0 }?.coerceAtMost(duration)
+    val progress = watched?.let { (it.toDouble() / duration).toFloat() }
+    val label = when {
+        resumeAt == null -> stringResource(R.string.tv_detail_play)
+        watched != null -> stringResource(R.string.tv_detail_resume_remaining, clock(duration - watched))
+        else -> stringResource(R.string.tv_detail_resume_elapsed, clock(resumeAt))
+    }
+    val description = watched?.let { stringResource(R.string.tv_progress, clock(it), clock(duration)) }
+    TvTarget(onClick, modifier.then(if (description == null) Modifier else Modifier.semantics {
+        stateDescription = description
+    }), primary = true) {
+        Box(contentAlignment = Alignment.CenterStart) {
+            if (progress != null) {
+                Box(Modifier.matchParentSize(), contentAlignment = Alignment.CenterStart) {
+                    Spacer(Modifier.fillMaxWidth(progress).fillMaxHeight()
+                        .background(LocalContentColor.current.copy(alpha = .20f)))
+                }
+            }
+            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.PlayArrow, null, Modifier.size(22.dp))
+                Text(label, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }

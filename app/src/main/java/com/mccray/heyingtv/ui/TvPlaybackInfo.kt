@@ -1,0 +1,230 @@
+package com.mccray.heyingtv.ui
+
+import android.view.Display
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
+import androidx.tv.material3.Text
+import com.mccray.heyingtv.EmbyMethod
+import com.mccray.heyingtv.EmbyStream
+import com.mccray.heyingtv.PlayerDiagnostics
+import com.mccray.heyingtv.R
+import com.mccray.heyingtv.diagnosticToken
+import com.mccray.heyingtv.displayHdrDescription
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.NumberFormat
+
+private val infoOutline = RoundedCornerShape(8.dp)
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+internal fun ColumnScope.PlaybackInfoPanel(
+    diagnostics: PlayerDiagnostics,
+    stream: EmbyStream,
+    display: Display?,
+    close: () -> Unit,
+) {
+    val closeFocus = remember { FocusRequester() }
+    val detailsFocus = remember { FocusRequester() }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val detailsLabel = stringResource(R.string.tv_playback_diagnostics_details)
+    val numbers = remember(LocalConfiguration.current) {
+        NumberFormat.getNumberInstance().apply { maximumFractionDigits = 3; isGroupingUsed = false }
+    }
+    var detailsFocused by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.tv_playback_diagnostics), Modifier.weight(1f),
+            fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        ClosePlaybackPanel(close, Modifier.focusRequester(closeFocus).onPreviewKeyEvent {
+            if (it.key != Key.DirectionDown) false else {
+                if (it.type == KeyEventType.KeyDown) detailsFocus.requestFocus()
+                true
+            }
+        })
+    }
+    InfoRow(R.string.playback_info_delivery, stringResource(when (stream.method) {
+        EmbyMethod.DirectPlay -> R.string.playback_info_direct_play
+        EmbyMethod.DirectStream -> R.string.playback_info_direct_stream
+        EmbyMethod.Transcode -> R.string.playback_info_transcode
+    }), Modifier.padding(horizontal = 10.dp), emphasized = true)
+
+    val outline = if (detailsFocused && LocalTvInput.current.remote) Modifier.border(1.dp, TvMuted, infoOutline) else Modifier
+    Column(Modifier.weight(1f).fillMaxWidth()
+        .then(outline)
+        .focusRequester(detailsFocus)
+        .onFocusChanged { detailsFocused = it.isFocused }
+        .onPreviewKeyEvent {
+            if (it.key != Key.DirectionUp && it.key != Key.DirectionDown) false else {
+                if (it.type == KeyEventType.KeyDown) {
+                    if (it.key == Key.DirectionUp && scroll.value == 0) closeFocus.requestFocus()
+                    else {
+                        val step = (scroll.viewportSize * 2 / 3).coerceAtLeast(1)
+                        val offset = if (it.key == Key.DirectionDown) step else -step
+                        scope.launch { scroll.scrollTo((scroll.value + offset).coerceIn(0, scroll.maxValue)) }
+                    }
+                }
+                true
+            }
+        }
+        .semantics { contentDescription = detailsLabel }
+        .focusable().verticalScroll(scroll).padding(horizontal = 10.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        val input = diagnostics.video
+        val mime = diagnosticToken(input?.sampleMimeType)
+        val codec = diagnosticToken(input?.codecs)
+        val inputCodec = if (codec != null && mime != null && codec != mime) "$mime · $codec" else codec ?: mime
+        InfoSection(R.string.tv_playback_observed_video) {
+            InfoRow(R.string.playback_info_codec, inputCodec)
+            InfoRow(R.string.playback_info_resolution, resolution(input?.width ?: 0, input?.height ?: 0))
+            InfoRow(R.string.playback_info_frame_rate, frameRate(input?.frameRate?.toDouble(), numbers))
+            val signal = when (input?.colorInfo?.colorTransfer) {
+                C.COLOR_TRANSFER_ST2084 -> R.string.playback_signal_pq
+                C.COLOR_TRANSFER_HLG -> R.string.playback_signal_hlg
+                C.COLOR_TRANSFER_SDR -> R.string.playback_signal_sdr
+                else -> null
+            }
+            InfoRow(R.string.playback_info_range, signal?.let { stringResource(it) })
+            InfoRow(R.string.playback_info_decoder, diagnostics.decoder)
+            InfoRow(R.string.playback_info_acceleration, when (diagnostics.hardware) {
+                true -> stringResource(R.string.playback_hardware)
+                false -> stringResource(R.string.playback_software)
+                null -> null
+            }, missing = R.string.playback_unknown)
+        }
+        val source = stream.sourceVideo
+        InfoSection(R.string.tv_playback_source_heading) {
+            InfoRow(R.string.playback_info_codec, source?.codec, missing = R.string.playback_unknown)
+            InfoRow(R.string.playback_info_resolution, resolution(source?.width ?: 0, source?.height ?: 0), missing = R.string.playback_unknown)
+            InfoRow(R.string.playback_info_frame_rate, frameRate(source?.frameRate, numbers), missing = R.string.playback_unknown)
+            InfoRow(R.string.playback_info_range, source?.range, missing = R.string.playback_unknown)
+            source?.bitDepth?.let { InfoRow(R.string.playback_info_bit_depth, stringResource(R.string.playback_info_bits, it)) }
+            source?.color?.let { InfoRow(R.string.playback_info_color, it) }
+        }
+        PlaybackAudioInfo(diagnostics)
+        PlaybackQualityInfo(diagnostics, numbers)
+        val context = LocalContext.current
+        InfoSection(R.string.tv_playback_device_heading) {
+            val mode = display?.mode
+            InfoRow(R.string.playback_info_resolution, resolution(mode?.physicalWidth ?: 0, mode?.physicalHeight ?: 0), missing = R.string.playback_unknown)
+            InfoRow(R.string.playback_info_refresh_rate, mode?.refreshRate?.takeIf { it > 0 }?.let {
+                stringResource(R.string.playback_info_hz, numbers.format(it.toDouble()))
+            }, missing = R.string.playback_unknown)
+            InfoRow(R.string.playback_info_hdr_formats, display?.let { displayHdrDescription(context, it) }, missing = R.string.playback_unknown)
+        }
+        InfoSection(R.string.tv_playback_unverified_heading) {
+            Text(stringResource(R.string.playback_hdr_unverified), color = TvMuted, fontSize = 14.sp, lineHeight = 20.sp)
+        }
+    }
+    LaunchedEffect(Unit) { closeFocus.requestFocus() }
+    LaunchedEffect(diagnostics) {
+        while (true) {
+            diagnostics.refresh()
+            delay(1_000)
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun PlaybackAudioInfo(diagnostics: PlayerDiagnostics) {
+    val audio = diagnostics.audio
+    val output = diagnostics.audioTrack
+    InfoSection(R.string.tv_playback_observed_audio) {
+        InfoRow(R.string.playback_info_input, diagnosticToken(audio?.sampleMimeType))
+        InfoRow(R.string.playback_info_channels, audio?.channelCount?.takeIf { it > 0 }?.toString())
+        InfoRow(R.string.playback_info_sample_rate, audio?.sampleRate?.takeIf { it > 0 }?.let {
+            stringResource(R.string.playback_info_hz, it.toString())
+        })
+        InfoRow(R.string.playback_info_audio_output, output?.let {
+            stringResource(when {
+                Util.isEncodingLinearPcm(it.encoding) -> R.string.playback_sink_pcm
+                it.offload -> R.string.playback_sink_offload
+                else -> R.string.playback_sink_encoded
+            })
+        })
+        if (output != null) {
+            InfoRow(R.string.playback_info_output_rate, stringResource(R.string.playback_info_hz, output.sampleRate.toString()))
+            InfoRow(R.string.playback_info_encoding, output.encoding.toString())
+            InfoRow(R.string.playback_info_channel_mask, "0x${output.channelConfig.toString(16)}")
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun PlaybackQualityInfo(diagnostics: PlayerDiagnostics, numbers: NumberFormat) {
+    InfoSection(R.string.tv_playback_observed_quality) {
+        InfoRow(R.string.playback_info_first_frame, diagnostics.firstFrameMs?.let {
+            stringResource(R.string.playback_info_ms, numbers.format(it))
+        })
+        InfoRow(R.string.playback_info_rebuffer, stringResource(R.string.playback_info_rebuffer_value,
+            diagnostics.rebufferCount, numbers.format(diagnostics.rebufferMs)))
+        InfoRow(R.string.playback_info_dropped, stringResource(R.string.playback_info_dropped_value, diagnostics.droppedFrames))
+        Text(stringResource(R.string.playback_info_rebuffer_note), color = TvMuted, fontSize = 13.sp, lineHeight = 18.sp)
+    }
+}
+
+@Composable
+private fun InfoSection(@StringRes title: Int, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .18f)))
+        Text(stringResource(title), Modifier.padding(top = 5.dp, bottom = 3.dp).semantics { heading() },
+            fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold)
+        content()
+    }
+}
+
+@Composable
+private fun InfoRow(
+    @StringRes label: Int,
+    value: String?,
+    modifier: Modifier = Modifier,
+    @StringRes missing: Int = R.string.tv_playback_unobserved,
+    emphasized: Boolean = false,
+) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(label), Modifier.weight(.30f), color = TvMuted, fontSize = 14.sp, lineHeight = 20.sp)
+        Text(value ?: stringResource(missing), Modifier.weight(.70f), fontSize = 14.sp, lineHeight = 20.sp,
+            color = when {
+                emphasized -> TvColors.primary
+                value == null -> TvMuted
+                else -> TvColors.onSurface
+            })
+    }
+}
+
+@Composable
+private fun resolution(width: Int, height: Int): String? =
+    if (width > 0 && height > 0) stringResource(R.string.playback_info_size, width, height) else null
+
+@Composable
+private fun frameRate(rate: Double?, numbers: NumberFormat): String? = rate?.takeIf { it.isFinite() && it > 0 }?.let {
+    stringResource(R.string.playback_info_fps, numbers.format(it))
+}

@@ -66,6 +66,8 @@ internal enum class SessionPhase { Restoring, SignedOut, SignedIn, RestoreFailed
 
 internal class EmbyViewModel(application: Application) : AndroidViewModel(application) {
     val danmaku = DanmakuSettings(application)
+    val playbackSettings = PlaybackSettings(application)
+    val playbackDiskCache = PlaybackDiskCache.get(application)
     var client by mutableStateOf<EmbyClient?>(null)
         private set
     var sessionPhase by mutableStateOf(SessionPhase.Restoring)
@@ -303,7 +305,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         if (playback != null || prompt != null) return
         val preferred = (route as? EmbyRoute.Details)?.page?.videoVersions?.takeIf { it.itemId == item.id }?.selectedId
         request {
-            val offers = connected.offers(item, playbackProfile())
+            val offers = connected.offers(item, playbackProfile(), diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off)
             val selected = if (preferred == null) offers.first() else offers.firstOrNull { it.sourceId == preferred }
                 ?: throw EmbyException(VersionUnavailable)
             if (selected.stream == null) prompt = PlaybackPrompt(item, selected.sourceId, selected.reason, EmbyTrackChoice(), offers)
@@ -425,7 +427,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             val item = pending.item.copy(positionMs = pending.initialPosition.positionMs)
             try {
                 val profile = playbackProfile()
-                val offers = connected.offers(item, profile, sourceId, method, choice)
+                val offers = connected.offers(item, profile, sourceId, method, choice,
+                    diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off)
                 if (sourceId == null) pending.offers = offers
                 var offer = if (sourceId == null) offers.first() else offers.single()
                 val consent = item.id to offer.sourceId

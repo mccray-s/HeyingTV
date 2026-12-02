@@ -1,6 +1,5 @@
 package com.mccray.heyingtv.ui
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -59,7 +58,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
-import com.mccray.heyingtv.EmbyRoute
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.SessionPhase
@@ -195,41 +193,5 @@ internal fun RemoteTextField(
                     field()
                 }
             })
-    }
-}
-
-@Composable
-internal fun SettingsScreen(model: EmbyViewModel, route: EmbyRoute.Settings, onBack: () -> Unit) {
-    var confirm by rememberSaveable { mutableStateOf(false) }
-    var danmaku by remember { mutableStateOf(false) }
-    val focus = rememberTvFocus { route.focusAnchor = it }
-    val back = control("settings", "back")
-    val logout = control("settings", "logout")
-    val danmakuItem = control("settings", "danmaku")
-    Column(Modifier.fillMaxSize()) {
-        TvHeader(stringResource(R.string.emby_settings_title), onBack, backModifier = Modifier.anchor(focus, back))
-        Column(Modifier.padding(horizontal = TvSafe, vertical = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(stringResource(R.string.device_model, Build.MODEL), fontSize = 20.sp)
-            Text(stringResource(R.string.device_android, Build.VERSION.RELEASE, Build.VERSION.SDK_INT), color = TvMuted, fontSize = 18.sp)
-            Text(stringResource(R.string.device_abis, remember { Build.SUPPORTED_ABIS.joinToString() }), color = TvMuted, fontSize = 18.sp)
-            Action(stringResource(R.string.danmaku_apis), { route.focusAnchor = danmakuItem; danmaku = true },
-                Modifier.anchor(focus, danmakuItem))
-            Action(stringResource(R.string.emby_sign_out), { if (!model.busy) { route.focusAnchor = logout; confirm = true } },
-                Modifier.anchor(focus, logout))
-            model.error?.let { Text(it, color = TvColors.error) }
-        }
-    }
-    RestoreTvFocus(focus, !confirm && !danmaku) { route.focusAnchor ?: back }
-    if (danmaku) DanmakuApiSettings(model.danmaku) { danmaku = false }
-    if (confirm) Panel({ confirm = false }) {
-        val panelFocus = rememberTvFocus()
-        val cancel = control("logout", "cancel")
-        Text(stringResource(R.string.tv_logout_title), fontSize = 23.sp)
-        Text(stringResource(R.string.tv_logout_notice), color = TvMuted)
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Action(stringResource(R.string.emby_cancel), { confirm = false }, Modifier.anchor(panelFocus, cancel))
-            Action(stringResource(R.string.emby_sign_out), { confirm = false; model.disconnect() })
-        }
-        LaunchedEffect(Unit) { panelFocus.request(cancel) }
     }
 }

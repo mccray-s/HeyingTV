@@ -2,6 +2,8 @@ package com.mccray.heyingtv
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
@@ -34,12 +36,26 @@ internal data class EmbyOffer(val sourceId: String, val label: String, val strea
 internal class EmbyException(override val message: String, val status: Int? = null) : IOException(message)
 internal class EmbyMediaAuthenticationException : IOException("Emby 媒体认证已失效")
 
+internal data class EmbySourceVideo(
+    val codec: String?,
+    val width: Int,
+    val height: Int,
+    val frameRate: Double?,
+    val range: String?,
+    val color: String?,
+    val bitDepth: Int?,
+) {
+    fun summary(): String = listOfNotNull(codec,
+        if (width > 0 && height > 0) "${width}×${height}" else null,
+        frameRate?.let { "$it fps" }, range, color, bitDepth?.let { "$it bit" }).joinToString(" · ")
+}
+
 internal class EmbyStream(
     val item: EmbyItem,
     val method: EmbyMethod,
     val url: HttpUrl,
     val hls: Boolean,
-    val sourceVideo: String?,
+    val sourceVideo: EmbySourceVideo?,
     val startPositionMs: Long,
     internal val sourceId: String,
     internal val playSessionId: String,
@@ -47,6 +63,7 @@ internal class EmbyStream(
     internal val audioStreamIndex: Int?,
     internal val tracks: List<EmbyTrack>,
     internal val choice: EmbyTrackChoice,
+    internal val diskCacheKey: String? = null,
 )
 
 /** Passwords are only sent during login; session tokens are never added to our URLs or errors. */
@@ -56,6 +73,7 @@ internal class EmbyClient private constructor(
     private val deviceId: String,
     private val credentials: Credentials,
 ) {
+    val serverHost: String get() = base.host
     val danmakuNamespace by lazy { danmakuBindingKey(base.toString(), userId) }
     val mediaClient = scopedClient(base, credentials, media = true)
 
@@ -273,16 +291,33 @@ internal class EmbyClient private constructor(
 
     private suspend fun get(url: HttpUrl): JSONObject = apiClient.json(Request.Builder().url(url).build())
 
+    private suspend fun cacheRevision(itemId: String): String? = withTimeoutOrNull(1_200L) {
+        try {
+            val url = endpoint("Users", userId, "Items", itemId).newBuilder()
+                .addQueryParameter("EnableImages", "false").addQueryParameter("EnableUserData", "false").build()
+            val item = get(url)
+            if (item.stringOrNull("Id") == itemId) item.stringOrNull("DateModified") ?: item.stringOrNull("Etag") else null
+        } catch (error: EmbyException) {
+            if (error.status == 401) throw error
+            null
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     suspend fun offers(
         item: EmbyItem,
         profile: JSONObject,
         sourceId: String? = null,
         minimumMethod: EmbyMethod = EmbyMethod.DirectPlay,
         choice: EmbyTrackChoice = EmbyTrackChoice(),
-    ): List<EmbyOffer> {
+        diskCacheEnabled: Boolean = false,
+    ): List<EmbyOffer> = coroutineScope {
         // Negotiate every version first; subsequent attempts can pin the user's chosen source.
         // Copy is an explicit codec, not AllowVideoStreamCopy (which is only permission).
         val transcode = minimumMethod == EmbyMethod.Transcode
+        // Emby publishes the revision on BaseItemDto, not on the PlaybackInfo MediaSourceInfo.
+        val revision = if (diskCacheEnabled && minimumMethod == EmbyMethod.DirectPlay) async { cacheRevision(item.id) } else null
         val body = JSONObject().put("UserId", userId).put("DeviceProfile", profile)
             .put("StartTimeTicks", item.positionMs.coerceIn(0, Long.MAX_VALUE / 10_000) * 10_000)
             .put("IsPlayback", true).put("AutoOpenLiveStream", false)
@@ -308,17 +343,8 @@ internal class EmbyClient private constructor(
                 throw EmbyException("所选音轨已不可用。")
             if (choice.subtitleIndex != null && choice.subtitleIndex != SubtitleOff &&
                 tracks.none { it.subtitle && it.index == choice.subtitleIndex }) throw EmbyException("所选字幕已不可用。")
-            // Do not display source.Name: servers frequently fill it with a filesystem path.
-            val width = video?.optInt("Width", 0) ?: 0
-            val height = video?.optInt("Height", 0) ?: 0
-            val fps = video?.optDouble("RealFrameRate", Double.NaN)?.takeIf { it.isFinite() && it > 0 }
-                ?: video?.optDouble("AverageFrameRate", Double.NaN)?.takeIf { it.isFinite() && it > 0 }
-            val description = listOfNotNull(video?.stringOrNull("Codec"),
-                if (width > 0 && height > 0) "${width}×${height}" else null,
-                fps?.let { "$it fps" }, video?.stringOrNull("VideoRange"), video?.stringOrNull("VideoRangeType"),
-                video?.stringOrNull("ColorTransfer"), video?.stringOrNull("ColorPrimaries"),
-                video?.stringOrNull("ColorSpace"), video?.optInt("BitDepth", 0)?.takeIf { it > 0 }?.let { "$it bit" })
-                .joinToString(" · ").let { safeText(it, "视频格式未知") }
+            val sourceVideo = video?.sourceVideo()
+            val description = safeText(sourceVideo?.summary().orEmpty(), "视频格式未知")
             val label = "版本 ${i + 1} · $description"
             val method: EmbyMethod
             val url: HttpUrl
@@ -389,12 +415,16 @@ internal class EmbyClient private constructor(
             val selectedSubtitle = tracks.firstOrNull { it.subtitle && it.index == choice.subtitleIndex }
             if (selectedSubtitle != null && (method != EmbyMethod.DirectPlay || selectedSubtitle.external) &&
                 !selectedSubtitle.playableAsSidecar) throw EmbyException("此供流方式不能单独加载所选字幕。")
-            offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, description,
+            val cacheKey = if (revision != null && method == EmbyMethod.DirectPlay && !remote && !hls) {
+                playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
+            } else null
+            offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
-                audioIndex, tracks, choice), null))
+                audioIndex, tracks, choice, cacheKey), null))
         }
+        revision?.cancel()
         if (offers.isEmpty()) throw EmbyException("没有匹配的媒体版本")
-        return offers.sortedBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
+        offers.sortedBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
     }
 
     suspend fun report(stream: EmbyStream, stage: EmbyReportStage, positionMs: Long, paused: Boolean,
@@ -486,6 +516,56 @@ internal class EmbyClient private constructor(
             throw EmbyException("未找到 Emby 登录接口")
         }
     }
+}
+
+/** Only freshly negotiated, local static files have a reusable byte identity. */
+internal fun playbackDiskCacheKey(
+    base: HttpUrl,
+    userId: String,
+    itemId: String,
+    sourceId: String,
+    source: JSONObject,
+    method: EmbyMethod,
+    url: HttpUrl,
+    hls: Boolean,
+    itemRevision: String? = null,
+): String? {
+    if (method != EmbyMethod.DirectPlay || hls || !sameOrigin(base, url) ||
+        url.queryParameter("Static") != "true" || url.queryParameter("MediaSourceId") != sourceId ||
+        url.encodedPath != base.newBuilder().addPathSegment("Videos").addPathSegment(itemId)
+            .addPathSegment("stream").build().encodedPath) return null
+    val container = source.optString("Container").lowercase()
+    val path = source.optString("Path")
+    if (!source.optString("Protocol").equals("File", true) ||
+        source.opt("IsRemote") != false ||
+        path.isBlank() || path.startsWith("http", true) || path.endsWith(".strm", true) ||
+        container !in setOf("mp4", "m4v", "mov", "mkv", "webm", "ts", "mpegts", "m2ts", "avi", "mpeg", "mpg") ||
+        source.stringOrNull("LiveStreamId") != null || source.optBoolean("IsInfiniteStream") ||
+        source.optBoolean("RequiresOpening") || source.optBoolean("RequiresClosing") ||
+        source.optBoolean("IsLooping") || source.optLong("RunTimeTicks") <= 0 ||
+        source.optString("Type").let { it.isNotEmpty() && !it.equals("Default", true) }) return null
+    val size = source.optLong("Size").takeIf { it > 0 } ?: return null
+    // Size alone (or a source ID/path alone) cannot detect an in-place file replacement.
+    val freshness = source.stringOrNull("ETag") ?: source.stringOrNull("DateModified") ?: itemRevision ?: return null
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    for (part in listOf("heying-video-v1", base.toString(), userId, itemId, sourceId, size.toString(),
+        source.optLong("RunTimeTicks").toString(), path, freshness)) {
+        val bytes = part.toByteArray(Charsets.UTF_8)
+        digest.update((bytes.size ushr 24).toByte())
+        digest.update((bytes.size ushr 16).toByte())
+        digest.update((bytes.size ushr 8).toByte())
+        digest.update(bytes.size.toByte())
+        digest.update(bytes)
+    }
+    val hash = digest.digest()
+    val alphabet = "0123456789abcdef"
+    val hex = CharArray(hash.size * 2)
+    for (index in hash.indices) {
+        val value = hash[index].toInt() and 255
+        hex[index * 2] = alphabet[value ushr 4]
+        hex[index * 2 + 1] = alphabet[value and 15]
+    }
+    return String(hex)
 }
 
 private val JSON = "application/json; charset=utf-8".toMediaType()
@@ -824,3 +904,20 @@ private fun headerValue(value: String): String = value.filter { it.code in 32..1
 private fun safeText(value: String, fallback: String): String = value
     .takeIf { '/' !in it && '\\' !in it && "://" !in it && !it.contains("api_key", true) && !it.contains("token=", true) }
     ?.filter { !it.isISOControl() }?.take(160)?.takeIf { it.isNotBlank() } ?: fallback
+
+// Only whitelisted fields from this source's video stream; never show a server path or media title.
+private fun JSONObject.sourceVideo(): EmbySourceVideo {
+    fun token(name: String) = stringOrNull(name)?.let { safeText(it, "").takeIf(String::isNotBlank) }
+    fun tokens(vararg names: String) =
+        names.mapNotNull(::token).distinct().joinToString(" · ").takeIf(String::isNotBlank)
+    return EmbySourceVideo(
+        codec = token("Codec"),
+        width = optInt("Width", 0),
+        height = optInt("Height", 0),
+        frameRate = optDouble("RealFrameRate", Double.NaN).takeIf { it.isFinite() && it > 0 }
+            ?: optDouble("AverageFrameRate", Double.NaN).takeIf { it.isFinite() && it > 0 },
+        range = tokens("VideoRange", "VideoRangeType"),
+        color = tokens("ColorTransfer", "ColorPrimaries", "ColorSpace"),
+        bitDepth = optInt("BitDepth", 0).takeIf { it > 0 },
+    )
+}

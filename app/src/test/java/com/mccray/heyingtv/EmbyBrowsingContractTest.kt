@@ -316,6 +316,46 @@ class EmbyBrowsingContractTest {
         assertEquals(42_000L, second.startPositionMs)
     }
 
+    @Test fun playbackInfoKeepsSelectedSourceMetadataSeparateFromDeliveryAndPrivatePaths() = withEmby({
+        json("""{"PlaySessionId":"session","MediaSources":[
+            {"Id":"other","Container":"mkv","SupportsDirectPlay":true,
+             "MediaStreams":[{"Type":"Video","Width":1280,"Height":720,"Codec":"h264"}]},
+            {"Id":"selected","Container":"mkv","SupportsTranscoding":true,
+             "TranscodingUrl":"Videos/item/master.m3u8?VideoCodec=h264",
+             "MediaStreams":[{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"RealFrameRate":0,
+                 "AverageFrameRate":23.976024,"VideoRange":"HDR","VideoRangeType":"HDR10","BitDepth":10,
+                 "ColorTransfer":"smpte2084","ColorPrimaries":"/private/source.mkv"}]}
+        ]}""")
+    }) { client ->
+        val source = checkNotNull(client.offers(EmbyItem("item", "影片", 0), JSONObject(),
+            "selected", EmbyMethod.Transcode).single().stream?.sourceVideo)
+        assertEquals(EmbySourceVideo("hevc", 3840, 2160, 23.976024, "HDR · HDR10", "smpte2084", 10), source)
+    }
+
+    @Test fun cacheRevisionAuthorizationFailureIsNotTreatedAsAnUncachedSuccess() {
+        for (status in listOf(401, 500)) {
+            withEmby({
+                when (requestUrl?.encodedPath) {
+                    "/prefix/Users/user/Items/item" -> json("{}", status)
+                    "/prefix/Items/item/PlaybackInfo" -> json("""{"PlaySessionId":"session","MediaSources":[
+                        {"Id":"direct","Container":"mp4","SupportsDirectPlay":true}
+                    ]}""")
+                    else -> json("{}", 404)
+                }
+            }) { client ->
+                val result = runCatching {
+                    client.offers(EmbyItem("item", "影片", 0), JSONObject(), diskCacheEnabled = true)
+                }
+                if (status == 401) assertEquals(401, (result.exceptionOrNull() as? EmbyException)?.status)
+                else {
+                    val stream = checkNotNull(result.getOrThrow().single().stream)
+                    assertEquals(EmbyMethod.DirectPlay, stream.method)
+                    assertNull(stream.diskCacheKey)
+                }
+            }
+        }
+    }
+
     private fun withEmby(handle: RecordedRequest.() -> MockResponse, check: suspend (EmbyClient) -> Unit) {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {

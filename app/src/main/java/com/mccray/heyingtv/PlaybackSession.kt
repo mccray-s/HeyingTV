@@ -1,16 +1,27 @@
 package com.mccray.heyingtv
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import java.io.IOException
@@ -130,10 +141,13 @@ internal class PlaybackSession(
     context: Context,
     client: EmbyClient,
     private val stream: EmbyStream,
+    diskCache: PlaybackDiskCache,
+    cacheBytes: Long,
     failed: (PlaybackReportFailure) -> Unit,
 ) {
-    val diagnostics = PlayerDiagnostics()
+    val diagnostics = PlayerDiagnostics(onAudioInitialized = ::observePlaybackRate)
     val trackState = PlayerTracks(stream)
+    private val renderers = PlaybackRateRenderers(context.applicationContext)
     val player: ExoPlayer
     var view: PlayerView? = null
     private val reports = PlaybackReports(client, stream, failed)
@@ -144,12 +158,21 @@ internal class PlaybackSession(
     private var waitingForInitialResume = false
     private var finalPosition: ReportPosition? = null
     private var finalCheckpoint: PlaybackCheckpoint? = null
+    private var rateSwitch: RateSwitch? = null
+    private var rateTimeout: Job? = null
+    var changingPlaybackRate by mutableStateOf(false)
+        private set
+
+    private data class RateSwitch(
+        val target: Float, val previousRate: Float, val positionMs: Long, val complete: (Boolean) -> Unit,
+    )
 
     init {
         // Media library error logs can include authenticated request URIs.
         Log.setLogLevel(Log.LOG_LEVEL_OFF)
-        player = ExoPlayer.Builder(context.applicationContext)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(client.mediaClientFor(stream))))
+        val upstream = OkHttpDataSource.Factory(client.mediaClientFor(stream))
+        player = ExoPlayer.Builder(context.applicationContext, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(diskCache.wrap(upstream, stream, cacheBytes)))
             .setUsePlatformDiagnostics(false)
             .build().apply {
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -194,7 +217,7 @@ internal class PlaybackSession(
         !player.playWhenReady || player.playbackState == Player.STATE_ENDED,
         player.isCurrentMediaItemSeekable,
         trackState.actual,
-        player.playbackParameters.speed,
+        rateSwitch?.previousRate ?: player.playbackParameters.speed,
     )
 
     fun checkpoint(play: Boolean = finalCheckpoint?.play ?: player.playWhenReady): PlaybackCheckpoint {
@@ -220,6 +243,108 @@ internal class PlaybackSession(
         view?.keepScreenOn = false
     }
 
+    fun setPlaybackRate(rate: Float, complete: (Boolean) -> Unit) {
+        if (closed || changingPlaybackRate || !player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
+            complete(false)
+            return
+        }
+        if (rate == 1f || renderers.pcmOnly) {
+            player.setPlaybackSpeed(rate)
+            complete(true)
+            return
+        }
+        val audio = renderers.configuredAudio ?: selectedAudio()
+        if (audio != null && audio.sampleMimeType != MimeTypes.AUDIO_RAW) {
+            if (!player.isCurrentMediaItemSeekable || !canDecodeAudio(audio)) {
+                complete(false)
+                return
+            }
+            val pending = RateSwitch(rate, player.playbackParameters.speed, player.currentPosition.coerceAtLeast(0), complete)
+            rateSwitch = pending
+            changingPlaybackRate = true
+            diagnostics.beginAudioReconfiguration()
+            // Media3's software rate adjustment requires PCM. Preserve the player, position,
+            // track overrides and play/pause intent while the audio renderer is reopened.
+            renderers.pcmOnly = true
+            player.stop()
+            player.setPlaybackSpeed(rate)
+            player.prepare()
+            rateTimeout = clock.launch {
+                delay(8_000)
+                if (rateSwitch === pending) recoverPlaybackRate()
+            }
+        } else {
+            renderers.pcmOnly = true
+            player.setPlaybackSpeed(rate)
+            complete(true)
+        }
+    }
+
+    fun observePlaybackRate() {
+        if (closed || !changingPlaybackRate || player.playbackState != Player.STATE_READY) return
+        val pending = rateSwitch
+        if (pending == null) {
+            finishAudioReconfiguration()
+            return
+        }
+        if (!player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) ||
+            !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+            recoverPlaybackRate()
+            return
+        }
+        val audio = diagnostics.audioTrack ?: return
+        if (!Util.isEncodingLinearPcm(audio.encoding)) {
+            recoverPlaybackRate()
+        } else if (player.playbackParameters.speed == pending.target) {
+            finishAudioReconfiguration()
+            progress("PlaybackRateChange")
+            pending.complete(true)
+        }
+    }
+
+    /** Only one rollback for a failed PCM attempt; genuine failures during recovery propagate. */
+    fun recoverPlaybackRate(): Boolean {
+        val pending = rateSwitch
+        if (pending == null) {
+            if (changingPlaybackRate) finishAudioReconfiguration()
+            return false
+        }
+        rateSwitch = null
+        rateTimeout?.cancel()
+        rateTimeout = null
+        diagnostics.beginAudioReconfiguration()
+        renderers.pcmOnly = false
+        player.stop()
+        player.seekTo(pending.positionMs)
+        player.setPlaybackSpeed(pending.previousRate)
+        player.prepare()
+        pending.complete(false)
+        return true
+    }
+
+    private fun finishAudioReconfiguration() {
+        rateSwitch = null
+        rateTimeout?.cancel()
+        rateTimeout = null
+        changingPlaybackRate = false
+        diagnostics.endAudioReconfiguration()
+    }
+
+    private fun selectedAudio(): Format? {
+        for (track in player.currentTracks.groups) {
+            if (track.type != C.TRACK_TYPE_AUDIO) continue
+            for (i in 0 until track.length) if (track.isTrackSelected(i)) return track.getTrackFormat(i)
+        }
+        return null
+    }
+
+    private fun canDecodeAudio(format: Format): Boolean = try {
+        MediaCodecUtil.getDecoderInfosSoftMatch(MediaCodecSelector.DEFAULT, format, false, false)
+            .any { it.isFormatSupported(format) }
+    } catch (_: MediaCodecUtil.DecoderQueryException) {
+        false
+    }
+
     fun progress(event: String) {
         if (!closed && reporting) reports.progress(position(), event)
     }
@@ -231,11 +356,45 @@ internal class PlaybackSession(
             finalCheckpoint = checkpoint()
             closed = true
             waitingForInitialResume = false
+            if (changingPlaybackRate) finishAudioReconfiguration()
             clock.cancel()
             view?.let { it.keepScreenOn = false; it.player = null }
             view = null
             player.release()
         }
         reports.stop(last, after?.let { { it(last.position) } })
+    }
+}
+
+@UnstableApi
+private class PlaybackRateRenderers(context: Context) : DefaultRenderersFactory(context) {
+    @Volatile var pcmOnly = false
+    @Volatile var configuredAudio: Format? = null
+        private set
+
+    override fun buildAudioSink(
+        context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean,
+    ): AudioSink = object : ForwardingAudioSink(
+        checkNotNull(super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)),
+    ) {
+        override fun supportsFormat(format: Format): Boolean =
+            getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
+
+        override fun getFormatSupport(format: Format): Int =
+            if (pcmOnly && format.sampleMimeType != MimeTypes.AUDIO_RAW) AudioSink.SINK_FORMAT_UNSUPPORTED
+            else super.getFormatSupport(format)
+
+        override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
+            if (pcmOnly) AudioOffloadSupport.DEFAULT_UNSUPPORTED else super.getFormatOffloadSupport(format)
+
+        override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
+            super.configure(inputFormat, specifiedBufferSize, outputChannels)
+            configuredAudio = inputFormat
+        }
+
+        override fun reset() {
+            super.reset()
+            configuredAudio = null
+        }
     }
 }

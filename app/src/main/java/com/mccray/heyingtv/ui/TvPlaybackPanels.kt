@@ -3,8 +3,6 @@ package com.mccray.heyingtv.ui
 import android.view.Display
 import android.view.WindowManager
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,11 +10,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -24,56 +25,57 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.util.UnstableApi
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import com.mccray.heyingtv.EmbyClient
+import com.mccray.heyingtv.EmbyItem
+import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackOption
-import com.mccray.heyingtv.PlaybackOptionGroup
-import com.mccray.heyingtv.PlaybackOptions
 import com.mccray.heyingtv.PlaybackQueue
 import com.mccray.heyingtv.PlaybackRun
 import com.mccray.heyingtv.PlaybackSession
+import com.mccray.heyingtv.PlaybackSettings
 import com.mccray.heyingtv.R
-import com.mccray.heyingtv.audioDescription
-import com.mccray.heyingtv.audioOutputDescription
-import com.mccray.heyingtv.displayDescription
-import com.mccray.heyingtv.videoDescription
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
-internal enum class PlaybackPanel { More, Versions, Diagnostics, Queue }
+internal enum class PlaybackPanel { Versions, Diagnostics, Queue, Settings }
+
+private val queuePanelShape = RoundedCornerShape(20.dp)
+private val queueArtworkShape = RoundedCornerShape(7.dp)
 
 /** A separate modal window: neither pointer nor remote input reaches the player underneath. */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun PlaybackSidePanel(
     panel: PlaybackPanel,
-    options: PlaybackOptions,
+    versions: List<PlaybackOption>,
     busy: Boolean,
     notice: String?,
     terminal: Boolean,
     session: PlaybackSession,
     run: PlaybackRun,
     display: Display?,
-    moreFocus: PlaybackPanel?,
-    onOpen: (PlaybackPanel) -> Unit,
-    onChoose: (PlaybackOptionGroup, String) -> Unit,
+    restoreVersionFocus: Boolean,
+    onOpenVersions: () -> Unit,
+    onVersion: (String) -> Unit,
     onBack: () -> Unit,
+    client: EmbyClient,
     queue: PlaybackQueue,
     onQueueItem: (String) -> Unit,
     onRetryQueue: () -> Unit,
+    playbackSettings: PlaybackSettings,
+    diskCache: PlaybackDiskCache,
 ) {
     key(panel) {
         val input = LocalTvInput.current
@@ -113,20 +115,32 @@ internal fun PlaybackSidePanel(
                 Box(Modifier.matchParentSize().pointerInput(Unit) {
                     detectTapGestures(onTap = { dismiss() })
                 })
+                val queuePanel = panel == PlaybackPanel.Queue
+                val panelWidth = when (panel) {
+                    PlaybackPanel.Diagnostics -> (maxWidth * .45f).coerceIn(392.dp, 520.dp)
+                    PlaybackPanel.Settings -> (maxWidth * .47f).coerceIn(396.dp, 490.dp)
+                    PlaybackPanel.Queue -> (maxWidth * .53f).coerceIn(380.dp, 560.dp)
+                    else -> (maxWidth * .36f).coerceAtLeast(300.dp)
+                }
                 Column(Modifier.align(Alignment.CenterEnd)
-                    .width((maxWidth * .36f).coerceAtLeast(300.dp).coerceAtMost(maxWidth))
-                    .then(if (panel == PlaybackPanel.Queue) Modifier.height(maxHeight * .8f) else Modifier.fillMaxHeight())
-                    .background(TvColors.surface.copy(alpha = .77f))
+                    .then(if (queuePanel) Modifier.padding(end = 20.dp) else Modifier)
+                    .width(panelWidth.coerceAtMost(maxWidth))
+                    .then(if (queuePanel) Modifier.height(maxHeight * .86f).clip(queuePanelShape) else Modifier.fillMaxHeight())
+                    .background(TvColors.surface.copy(alpha = when (panel) {
+                        PlaybackPanel.Queue, PlaybackPanel.Diagnostics, PlaybackPanel.Settings -> .96f
+                        else -> .77f
+                    }))
                     .pointerInput(Unit) { detectTapGestures(onTap = {}) }
                     .padding(horizontal = 22.dp, vertical = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     when (panel) {
-                        PlaybackPanel.Versions -> TrackPanel(panel, PlaybackOptionGroup.VERSION,
-                            options.versions, busy, notice, terminal, onChoose, dismiss)
-                        PlaybackPanel.Queue -> QueuePanel(queue, run.stream.item.id, busy || terminal,
+                        PlaybackPanel.Versions -> VersionPanel(versions, busy, notice, terminal, onVersion, dismiss)
+                        PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
                             onQueueItem, onRetryQueue, dismiss)
-                        PlaybackPanel.More -> MorePanel(options, terminal, moreFocus, onOpen, dismiss)
-                        PlaybackPanel.Diagnostics -> DiagnosticsPanel(session, run, display, dismiss)
+                        PlaybackPanel.Diagnostics -> PlaybackInfoPanel(session.diagnostics, run.stream, display, dismiss)
+                        PlaybackPanel.Settings -> PlaybackSettingsContent(playbackSettings, diskCache, canClear = false,
+                            onClose = dismiss, onOpenVersions = onOpenVersions.takeIf { !terminal && versions.size >= 2 },
+                            restoreVersionFocus = restoreVersionFocus)
                     }
                 }
             }
@@ -135,22 +149,12 @@ internal fun PlaybackSidePanel(
 }
 
 @Composable
-private fun panelTitle(panel: PlaybackPanel): String = stringResource(when (panel) {
-    PlaybackPanel.More -> R.string.tv_playback_more
-    PlaybackPanel.Versions -> R.string.tv_playback_versions
-    PlaybackPanel.Diagnostics -> R.string.tv_playback_diagnostics
-    PlaybackPanel.Queue -> R.string.tv_playback_queue
-})
-
-@Composable
-private fun ColumnScope.TrackPanel(
-    panel: PlaybackPanel,
-    group: PlaybackOptionGroup,
+private fun ColumnScope.VersionPanel(
     rows: List<PlaybackOption>,
     busy: Boolean,
     notice: String?,
     terminal: Boolean,
-    onChoose: (PlaybackOptionGroup, String) -> Unit,
+    onChoose: (String) -> Unit,
     close: () -> Unit,
 ) {
     val closeFocus = remember { FocusRequester() }
@@ -159,7 +163,7 @@ private fun ColumnScope.TrackPanel(
     var focusedRow by remember { mutableStateOf<String?>(null) }
     var initialized by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
-    Text(panelTitle(panel), fontSize = 25.sp)
+    Text(stringResource(R.string.tv_playback_versions), fontSize = 25.sp)
     ClosePlaybackPanel(close,
         Modifier.focusRequester(closeFocus).onFocusChanged { if (it.isFocused) focusedRow = null })
     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll),
@@ -170,7 +174,7 @@ private fun ColumnScope.TrackPanel(
         rows.forEach { row ->
             key(row.id) {
                 val requester = requesters.getOrPut(row.id) { FocusRequester() }
-                PlaybackTarget(onClick = { if (!busy && !terminal && row.enabled && !row.selected) onChoose(group, row.id) },
+                PlaybackTarget(onClick = { if (!busy && !terminal && row.enabled && !row.selected) onChoose(row.id) },
                     modifier = Modifier.fillMaxWidth().focusRequester(requester)
                         .onFocusChanged { if (it.isFocused) focusedRow = row.id },
                     enabled = row.enabled && !terminal, selected = row.selected) {
@@ -202,6 +206,7 @@ private fun ColumnScope.TrackPanel(
 
 @Composable
 private fun ColumnScope.QueuePanel(
+    client: EmbyClient,
     queue: PlaybackQueue,
     currentId: String,
     busy: Boolean,
@@ -217,33 +222,26 @@ private fun ColumnScope.QueuePanel(
     var initialized by remember { mutableStateOf(false) }
     var focusedRow by remember { mutableStateOf<String?>(null) }
     val ids = remember(queue.items) { queue.items.map { it.id } }
-    Text(panelTitle(PlaybackPanel.Queue), fontSize = 25.sp)
-    ClosePlaybackPanel(close, Modifier.focusRequester(closeFocus)
-        .onFocusChanged { if (it.isFocused) focusedRow = null })
-    LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.tv_playback_queue), Modifier.weight(1f), fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        ClosePlaybackPanel(close, Modifier.focusRequester(closeFocus)
+            .onFocusChanged { if (it.isFocused) focusedRow = null })
+    }
+    LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth()) {
         items(queue.items, key = { it.id }) { item ->
             val requester = remember { FocusRequester() }
             DisposableEffect(item.id) {
                 requesters[item.id] = requester
                 onDispose { requesters.remove(item.id) }
             }
-            PlaybackTarget(onClick = { if (!busy && item.id != currentId) onQueueItem(item.id) },
+            val current = item.id == currentId
+            PlaybackTarget(onClick = { if (!busy && !current) onQueueItem(item.id) },
                 modifier = Modifier.fillMaxWidth().focusRequester(requester)
                     .onFocusChanged { if (it.isFocused) focusedRow = item.id },
-                selected = item.id == currentId) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (item.id == currentId) "✓" else "", Modifier.width(18.dp), fontSize = 16.sp)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(item.title, fontSize = 16.sp)
-                        item.episodeNumber?.let { episode ->
-                            Text(listOfNotNull(item.seasonNumber?.let { "S$it" }, "E$episode").joinToString(" · "),
-                                color = TvMuted, fontSize = 13.sp)
-                        }
-                    }
-                }
+                selected = current) {
+                QueueEpisodeRow(client, item, current)
             }
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(TvMuted.copy(alpha = .17f)))
         }
     }
     if (queue.loading) Text(stringResource(R.string.tv_playback_queue_loading), color = TvMuted, fontSize = 14.sp)
@@ -272,122 +270,37 @@ private fun ColumnScope.QueuePanel(
 }
 
 @Composable
-private fun MorePanel(
-    options: PlaybackOptions,
-    terminal: Boolean,
-    moreFocus: PlaybackPanel?,
-    onOpen: (PlaybackPanel) -> Unit,
-    close: () -> Unit,
-) {
-    val closeFocus = remember { FocusRequester() }
-    val versionsFocus = remember { FocusRequester() }
-    val diagnosticsFocus = remember { FocusRequester() }
-    val versionsAvailable = options.versions.isNotEmpty() && !terminal
-    var focused by remember { mutableStateOf<PlaybackPanel?>(null) }
-    var initialized by remember { mutableStateOf(false) }
-    Text(panelTitle(PlaybackPanel.More), fontSize = 25.sp)
-    ClosePlaybackPanel(close,
-        Modifier.focusRequester(closeFocus).onFocusChanged { if (it.isFocused) focused = null })
-    if (versionsAvailable) {
-        PlaybackAction(stringResource(R.string.tv_playback_versions), { onOpen(PlaybackPanel.Versions) },
-            Modifier.fillMaxWidth().focusRequester(versionsFocus)
-                .onFocusChanged { if (it.isFocused) focused = PlaybackPanel.Versions })
-    }
-    PlaybackAction(stringResource(R.string.tv_playback_diagnostics), { onOpen(PlaybackPanel.Diagnostics) },
-        Modifier.fillMaxWidth().focusRequester(diagnosticsFocus)
-            .onFocusChanged { if (it.isFocused) focused = PlaybackPanel.Diagnostics })
-    LaunchedEffect(versionsAvailable) {
-        if (!initialized) {
-            initialized = true
-            when {
-                moreFocus == PlaybackPanel.Diagnostics -> diagnosticsFocus.requestFocus()
-                versionsAvailable -> versionsFocus.requestFocus()
-                else -> diagnosticsFocus.requestFocus()
-            }
-        } else if (!versionsAvailable && focused == PlaybackPanel.Versions) {
-            diagnosticsFocus.requestFocus()
+private fun QueueEpisodeRow(client: EmbyClient, item: EmbyItem, current: Boolean) {
+    // Parent artwork may be part of the item DTO, but it isn't this episode's still.
+    val art = item.thumb?.takeIf { it.itemId == item.id }
+        ?: item.poster?.takeIf { it.itemId == item.id }
+        ?: item.backdrop?.takeIf { it.itemId == item.id }
+    val numbering = episodeLabel(item)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Artwork(client, art, 320, Modifier.fillMaxWidth(.30f).aspectRatio(16f / 9f)
+            .clip(queueArtworkShape).background(TvColors.background)) {
+            Icon(Icons.Default.PlayArrow, null, Modifier.size(24.dp), tint = TvMuted)
         }
-    }
-}
-
-@androidx.annotation.OptIn(UnstableApi::class)
-@Composable
-private fun ColumnScope.DiagnosticsPanel(session: PlaybackSession, run: PlaybackRun, display: Display?, close: () -> Unit) {
-    val context = LocalContext.current
-    val closeFocus = remember { FocusRequester() }
-    val detailsFocus = remember { FocusRequester() }
-    val scroll = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    val diagnostics = session.diagnostics
-    val detailsLabel = stringResource(R.string.tv_playback_diagnostics_details)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(panelTitle(PlaybackPanel.Diagnostics), Modifier.weight(1f), fontSize = 25.sp)
-        ClosePlaybackPanel(close, Modifier.focusRequester(closeFocus).onPreviewKeyEvent {
-            if (it.key != Key.DirectionDown) false else {
-                if (it.type == KeyEventType.KeyDown) detailsFocus.requestFocus()
-                true
-            }
-        })
-    }
-    Text(stringResource(R.string.playback_method, run.stream.method.name), color = TvColors.primary, fontSize = 16.sp)
-    var detailsFocused by remember { mutableStateOf(false) }
-    Column(Modifier.weight(1f).fillMaxWidth()
-        .then(if (detailsFocused && LocalTvInput.current.remote) Modifier.border(1.dp, TvColors.onSurface) else Modifier)
-        .focusRequester(detailsFocus)
-        .onFocusChanged { detailsFocused = it.isFocused }
-        .onPreviewKeyEvent {
-            if (it.key != Key.DirectionUp && it.key != Key.DirectionDown) false else {
-                if (it.type == KeyEventType.KeyDown) {
-                    if (it.key == Key.DirectionUp && scroll.value == 0) closeFocus.requestFocus()
-                    else {
-                        val delta = if (it.key == Key.DirectionDown) 180 else -180
-                        scope.launch { scroll.scrollTo((scroll.value + delta).coerceIn(0, scroll.maxValue)) }
-                    }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(item.title, fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (numbering != null || current) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (numbering != null) Text(numbering, color = TvMuted, fontSize = 13.sp, lineHeight = 17.sp)
+                    if (current) Text(stringResource(R.string.tv_playback_queue_current), color = TvColors.primary,
+                        fontSize = 13.sp, lineHeight = 17.sp)
                 }
-                true
             }
-        }.semantics { contentDescription = detailsLabel }.focusable().verticalScroll(scroll).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        DiagnosticHeading(R.string.tv_playback_observed_video)
-        val input = if (diagnostics.video == null) stringResource(R.string.tv_playback_unobserved)
-            else videoDescription(context, diagnostics.video)
-        Text(stringResource(R.string.tv_playback_decoder_input, input), fontSize = 15.sp)
-        val hardware = stringResource(when (diagnostics.hardware) {
-            true -> R.string.playback_hardware
-            false -> R.string.playback_software
-            null -> R.string.playback_decoder_unknown
-        })
-        Text(stringResource(R.string.playback_decoder, diagnostics.decoder ?: stringResource(R.string.playback_unknown), hardware), fontSize = 15.sp)
-        DiagnosticHeading(R.string.tv_playback_source_heading)
-        Text(run.stream.sourceVideo ?: stringResource(R.string.playback_unknown), fontSize = 15.sp)
-        DiagnosticHeading(R.string.tv_playback_observed_audio)
-        Text(if (diagnostics.audio == null) stringResource(R.string.tv_playback_unobserved)
-            else audioDescription(diagnostics.audio), fontSize = 15.sp)
-        Text(stringResource(R.string.playback_audio_output, audioOutputDescription(context, diagnostics.audioTrack)), fontSize = 15.sp)
-        DiagnosticHeading(R.string.tv_playback_observed_quality)
-        Text(stringResource(R.string.playback_first_frame, diagnostics.firstFrameMs?.toString()
-            ?: stringResource(R.string.tv_playback_unobserved)), fontSize = 15.sp)
-        Text(stringResource(R.string.playback_stalls, diagnostics.rebufferCount, diagnostics.rebufferMs, diagnostics.droppedFrames), fontSize = 15.sp)
-        DiagnosticHeading(R.string.tv_playback_device_heading)
-        Text(displayDescription(context, display), fontSize = 15.sp)
-        DiagnosticHeading(R.string.tv_playback_unverified_heading)
-        Text(stringResource(R.string.playback_hdr_unverified), fontSize = 15.sp)
-    }
-    LaunchedEffect(Unit) { closeFocus.requestFocus() }
-    LaunchedEffect(diagnostics) {
-        while (true) {
-            diagnostics.refresh()
-            delay(1_000)
+            item.overview?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = TvMuted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
 
-
 @Composable
-private fun ClosePlaybackPanel(close: () -> Unit, modifier: Modifier) {
+internal fun ClosePlaybackPanel(close: () -> Unit, modifier: Modifier) {
     PlaybackIcon(rememberVectorPainter(Icons.Default.Close), stringResource(R.string.tv_playback_close), close, modifier)
-}
-@Composable
-private fun DiagnosticHeading(@androidx.annotation.StringRes text: Int) {
-    Text(stringResource(text), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
 }

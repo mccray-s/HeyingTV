@@ -7,7 +7,6 @@
     <string name="emby_http_notice">HTTP 不加密，仅建议在可信的局域网使用。登录后记住服务器，不保存密码。</string>
     <string name="emby_connecting">正在连接…</string>
     <string name="emby_login">登录</string>
-    <string name="emby_settings_title">设置 · 设备与账号</string>
     <string name="emby_retry">重试</string>
     <string name="emby_sign_out">退出登录</string>
     <string name="emby_transcode_title">允许视频转码？</string>

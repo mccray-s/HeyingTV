@@ -9,13 +9,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,10 +25,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.painter.Painter
@@ -59,6 +62,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import androidx.media3.common.VideoSize
 import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.danmakuBindingKey
@@ -78,7 +82,7 @@ import com.mccray.heyingtv.SubtitleOff
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Timeline, Speed, Return, Queue, Capture }
+private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, Settings, Info, Timeline, Speed, Return, Queue, Capture }
 private enum class QuickMenu(val target: DockTarget) {
     Subtitle(DockTarget.Subtitle), Danmaku(DockTarget.Danmaku), Audio(DockTarget.Audio), Speed(DockTarget.Speed)
 }
@@ -97,9 +101,11 @@ private class SurfaceState {
     var notice by mutableStateOf<String?>(null)
     var reportingFailed by mutableStateOf(false)
     var position by mutableStateOf(0L)
+    var bufferedPosition by mutableLongStateOf(0L)
     var duration by mutableStateOf(0L)
     var seekable by mutableStateOf(false)
     var speedAvailable by mutableStateOf(false)
+    var speedRejected by mutableStateOf(false)
     var observedTracks by mutableStateOf(false)
     var plainTextCaptions by mutableStateOf(false)
     var bottomTextCues by mutableStateOf(false)
@@ -125,22 +131,23 @@ internal fun PlaybackSurface(
     val state = remember(run.id) { SurfaceState() }
     var controls by remember { mutableStateOf(false) }
     var quickMenu by remember { mutableStateOf<QuickMenu?>(null) }
-    var playbackRate by remember { mutableFloatStateOf(1f) }
+    var preferredPlaybackRate by remember { mutableFloatStateOf(1f) }
+    var playbackRate by remember(run.id) { mutableFloatStateOf(1f) }
     val frameCapture = rememberPlaybackFrameCapture()
     var panel by remember { mutableStateOf<PlaybackPanel?>(null) }
-    var panelOrigin by remember { mutableStateOf(DockTarget.More) }
+    var restoreVersionFocus by remember { mutableStateOf(false) }
     val modalOpen = panel != null || quickMenu != null
     // Our popups and panels can own window focus without the activity going to the background.
     val foreground by rememberUpdatedState(resumed && (windowFocused || modalOpen))
-    var moreFocus by remember { mutableStateOf<PlaybackPanel?>(null) }
     var activity by remember { mutableStateOf(0L) }
     val preview = remember(run.id) { PlaybackSeekPreview() }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
     val focus = remember { DockTarget.entries.associateWith { FocusRequester() } }
     var focusRequest by remember { mutableStateOf<DockTarget?>(DockTarget.Picture) }
     var lastButton by remember { mutableStateOf(DockTarget.Play) }
+    val preferences = model.playbackSettings.value
     val session = remember(client, run.id) {
-        PlaybackSession(context, client, run.stream) { failure ->
+        PlaybackSession(context, client, run.stream, model.playbackDiskCache, preferences.cacheSize.bytes) { failure ->
             when (failure) {
                 PlaybackReportFailure.Authentication -> model.playbackAuthenticationFailed(client)
                 PlaybackReportFailure.Network -> if (state.active && model.playback?.id == run.id) state.reportingFailed = true
@@ -150,11 +157,12 @@ internal fun PlaybackSurface(
     val player = session.player
     val blocked = model.prompt != null
     val switching = model.playbackSwitching || model.playbackReplacement != null
+    val rateChanging = session.changingPlaybackRate
     val terminal = state.failure != null || state.ended
     val available = !blocked && !state.finishing && !state.released
-    val canAdjustPlayback = available && !terminal && !switching
+    val canAdjustPlayback = available && !terminal && !switching && !rateChanging
     val canSeek = state.seekable && state.duration > 0 && canAdjustPlayback && !modalOpen
-    val speedEnabled = state.speedAvailable && canAdjustPlayback
+    val speedEnabled = state.ready && state.speedAvailable && canAdjustPlayback
     val queue = model.playbackQueue
     val itemId = run.stream.item.id
     val danmakuKey = remember(client, itemId, run.stream.sourceId) {
@@ -175,7 +183,7 @@ internal fun PlaybackSurface(
     val queueIndex = remember(queue.items, itemId) { queue.items.indexOfFirst { it.id == itemId } }
     val previous = queue.items.getOrNull(queueIndex - 1)
     val next = if (queueIndex >= 0) queue.items.getOrNull(queueIndex + 1) else null
-    val queueEnabled = !blocked && !state.finishing && !switching && (available || state.ended)
+    val queueEnabled = !blocked && !state.finishing && !switching && !rateChanging && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
     val playbackButtons = remember(canAdjustPlayback, previous != null, next != null) {
         buildList {
@@ -187,13 +195,15 @@ internal fun PlaybackSurface(
                 add(DockTarget.Danmaku)
                 add(DockTarget.Audio)
             }
-            add(DockTarget.More)
+            add(DockTarget.Settings)
             add(DockTarget.Info)
         }
     }
     val returnToDock = lastButton.takeIf { it in playbackButtons }
-        ?: if (canAdjustPlayback) DockTarget.Play else DockTarget.More
+        ?: if (canAdjustPlayback) DockTarget.Play else DockTarget.Settings
     val upperAction = if (speedEnabled) DockTarget.Speed else DockTarget.Return
+    val topOfRail = DockTarget.Queue.takeIf { queueEnabled }
+    val bottomOfRail = if (captureEnabled) DockTarget.Capture else topOfRail
     val observed = state.ready && state.observedTracks
     val options by remember(session, run.offers) {
         derivedStateOf { session.trackState.options(run.offers, observed = state.ready && state.observedTracks) }
@@ -214,12 +224,7 @@ internal fun PlaybackSurface(
 
     fun openPanel(target: PlaybackPanel) {
         preview.cancel()
-        moreFocus = null
-        panelOrigin = when (target) {
-            PlaybackPanel.Queue -> DockTarget.Queue
-            PlaybackPanel.Diagnostics -> DockTarget.Info
-            else -> DockTarget.More
-        }
+        restoreVersionFocus = false
         panel = target
         touchActivity()
     }
@@ -233,6 +238,7 @@ internal fun PlaybackSurface(
     fun closeQuickMenu(menu: QuickMenu) {
         if (quickMenu != menu) return
         if ((menu == QuickMenu.Subtitle || menu == QuickMenu.Audio) && model.playbackSwitching) model.cancelPlaybackSwitch(run.id)
+        if (menu == QuickMenu.Speed) state.speedRejected = false
         quickMenu = null
         focusRequest = menu.target
         touchActivity()
@@ -241,8 +247,14 @@ internal fun PlaybackSurface(
     fun selectSpeed(id: String) {
         if (!speedEnabled) return
         val rate = id.toFloatOrNull()?.takeIf { it in playbackRates } ?: return
-        player.setPlaybackSpeed(rate)
-        closeQuickMenu(QuickMenu.Speed)
+        state.speedRejected = false
+        session.setPlaybackRate(rate) { applied ->
+            if (applied) {
+                playbackRate = player.playbackParameters.speed
+                preferredPlaybackRate = rate
+                closeQuickMenu(QuickMenu.Speed)
+            } else state.speedRejected = true
+        }
     }
 
     fun selectQueueItem(id: String) {
@@ -264,15 +276,18 @@ internal fun PlaybackSurface(
             canFocus = !modalOpen
             val index = playbackButtons.indexOf(target)
             if (index >= 0) {
-                up = focus.getValue(if (canSeek) DockTarget.Timeline else upperAction)
+                // The rightmost dock action sits below the rail, not below the timeline's center.
+                val above = if (target == DockTarget.Info) bottomOfRail else null
+                up = focus.getValue(above ?: if (canSeek) DockTarget.Timeline else upperAction)
                 left = playbackButtons.getOrNull(index - 1)?.let(focus::getValue) ?: FocusRequester.Cancel
                 right = playbackButtons.getOrNull(index + 1)?.let(focus::getValue)
-                    ?: if (queueEnabled) focus.getValue(DockTarget.Queue) else FocusRequester.Cancel
+                    ?: topOfRail?.let(focus::getValue) ?: FocusRequester.Cancel
                 down = FocusRequester.Cancel
             }
             when (target) {
                 DockTarget.Speed, DockTarget.Return -> {
-                    down = focus.getValue(if (canSeek) DockTarget.Timeline else returnToDock)
+                    val below = if (target == DockTarget.Speed) topOfRail else null
+                    down = focus.getValue(below ?: if (canSeek) DockTarget.Timeline else returnToDock)
                     left = if (target == DockTarget.Speed) focus.getValue(DockTarget.Return) else FocusRequester.Cancel
                     right = if (target == DockTarget.Return && speedEnabled) focus.getValue(DockTarget.Speed) else FocusRequester.Cancel
                     up = FocusRequester.Cancel
@@ -281,7 +296,7 @@ internal fun PlaybackSurface(
                     left = focus.getValue(returnToDock)
                     right = FocusRequester.Cancel
                     up = focus.getValue(if (target == DockTarget.Capture && queueEnabled) DockTarget.Queue else upperAction)
-                    down = focus.getValue(if (target == DockTarget.Queue && captureEnabled) DockTarget.Capture else returnToDock)
+                    down = focus.getValue(if (target == DockTarget.Queue && captureEnabled) DockTarget.Capture else DockTarget.Info)
                 }
                 else -> Unit
             }
@@ -291,12 +306,16 @@ internal fun PlaybackSurface(
         if ((current == PlaybackPanel.Queue || current == PlaybackPanel.Versions) && model.playbackSwitching) {
             model.cancelPlaybackSwitch(run.id)
         }
-        if (panelOrigin == DockTarget.More && (current == PlaybackPanel.Diagnostics || current == PlaybackPanel.Versions)) {
-            moreFocus = current
-            panel = PlaybackPanel.More
+        if (current == PlaybackPanel.Versions) {
+            restoreVersionFocus = true
+            panel = PlaybackPanel.Settings
         } else {
             panel = null
-            focusRequest = panelOrigin
+            focusRequest = when (current) {
+                PlaybackPanel.Queue -> DockTarget.Queue
+                PlaybackPanel.Diagnostics -> DockTarget.Info
+                else -> DockTarget.Settings
+            }
         }
         touchActivity()
     }
@@ -348,6 +367,7 @@ internal fun PlaybackSurface(
     fun seek(position: Long) {
         if (!canSeek) return
         state.position = position.coerceIn(0, state.duration)
+        state.bufferedPosition = state.position
         player.seekTo(state.position)
         touchActivity()
     }
@@ -371,6 +391,7 @@ internal fun PlaybackSurface(
                 state.intendsToPlay = player.playWhenReady
                 state.buffering = player.playbackState == Player.STATE_BUFFERING
                 state.position = player.currentPosition.coerceAtLeast(0)
+                state.bufferedPosition = player.contentBufferedPosition
                 state.duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
                 state.seekable = player.isCurrentMediaItemSeekable
                 state.speedAvailable = player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)
@@ -382,13 +403,15 @@ internal fun PlaybackSurface(
                             state.ready = true
                             session.started()
                         }
+                        session.observePlaybackRate()
+                        if (player.playbackState != Player.STATE_READY) return
                         val choice = run.stream.choice
                         val actual = session.trackState.actual
                         if ((choice.audioIndex == null || choice.audioIndex == actual.audioIndex) &&
                             (choice.subtitleIndex == null || choice.subtitleIndex == actual.subtitleIndex)) {
                             model.playbackReady(run.id)
                         }
-                    } else fail(R.string.playback_no_video)
+                    } else if (!session.recoverPlaybackRate()) fail(R.string.playback_no_video)
                 }
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -438,7 +461,7 @@ internal fun PlaybackSurface(
                 }
             }
             override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
-                if (!valid()) return
+                if (!valid() || session.changingPlaybackRate) return
                 playbackRate = playbackParameters.speed
                 session.progress("PlaybackRateChange")
             }
@@ -456,17 +479,27 @@ internal fun PlaybackSurface(
                     state.released = true
                     session.finish()
                     model.playbackAuthenticationFailed(client)
-                } else fail(if (error.errorCode in 4000..4999) R.string.tv_playback_decode_failed else R.string.tv_playback_source_failed,
-                    allowFallback = error.errorCode in 2000..5999)
+                } else if (!session.recoverPlaybackRate()) {
+                    fail(if (error.errorCode in 4000..4999) R.string.tv_playback_decode_failed else R.string.tv_playback_source_failed,
+                        allowFallback = error.errorCode in 2000..5999)
+                }
             }
         }
         player.addListener(listener)
-        if (player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) player.setPlaybackSpeed(playbackRate)
         session.prepare(run.playOnStart && foreground, resumeOnFirstForeground = run.playOnStart && !foreground)
         onDispose {
             state.active = false
             player.removeListener(listener)
             session.finish()
+        }
+    }
+
+    LaunchedEffect(session, state.ready) {
+        if (state.ready && preferredPlaybackRate != 1f && !session.changingPlaybackRate) {
+            session.setPlaybackRate(preferredPlaybackRate) { applied ->
+                if (applied) playbackRate = player.playbackParameters.speed
+                else preferredPlaybackRate = playbackRate
+            }
         }
     }
 
@@ -499,9 +532,9 @@ internal fun PlaybackSurface(
                 model.commitPlaybackSwitch(run.id, replacement.id)
         }
     }
-    LaunchedEffect(session, controls, modalOpen, terminal, blocked, switching, state.finishing, windowFocused, canSeek,
+    LaunchedEffect(session, controls, modalOpen, terminal, blocked, switching, rateChanging, state.finishing, windowFocused, canSeek,
         focusRequest, input.remoteResumed, playbackButtons, speedEnabled, queueEnabled, captureEnabled) {
-        if (blocked || modalOpen || switching || state.finishing || !windowFocused) return@LaunchedEffect
+        if (blocked || modalOpen || switching || rateChanging || state.finishing || !windowFocused) return@LaunchedEffect
         val requested = focusRequest ?: if (input.preserveAnchor) lastButton else return@LaunchedEffect
         val target = when {
             !controls -> DockTarget.Picture
@@ -521,12 +554,14 @@ internal fun PlaybackSurface(
         if (!controls || modalOpen || blocked || !windowFocused || !resumed || !canSeek) preview.cancel()
         if (!windowFocused || !resumed) wakeKey = null
     }
-    LaunchedEffect(session, controls, state.playing, modalOpen, activity, preview.positionMs, resumed, windowFocused,
-        blocked, switching, input.activity, input.held, input.touched, model.playbackNotice) {
-        if (controls && state.playing && !modalOpen && !terminal && !blocked && !switching &&
-            resumed && windowFocused && preview.positionMs == null && !input.held && !input.touched &&
-            model.playbackNotice == null) {
-            delay(5_000)
+    val autoHideSeconds = preferences.hideAfterSeconds
+    LaunchedEffect(session, autoHideSeconds, controls, state.playing, state.buffering, modalOpen, activity,
+        preview.positionMs, resumed, windowFocused, terminal, blocked, switching, input.activity, input.held, input.touched,
+        rateChanging, model.playbackNotice) {
+        if (autoHideSeconds > 0 && controls && state.playing && !state.buffering && !modalOpen && !terminal &&
+            !blocked && !switching && !rateChanging && resumed && windowFocused && preview.positionMs == null &&
+            !input.held && !input.touched && model.playbackNotice == null) {
+            delay(autoHideSeconds * 1_000L)
             focusRequest = DockTarget.Picture
             controls = false
         }
@@ -534,6 +569,7 @@ internal fun PlaybackSurface(
     LaunchedEffect(session, controls, panel) {
         while (!state.released && controls && panel == null) {
             state.position = player.currentPosition.coerceAtLeast(0)
+            state.bufferedPosition = player.contentBufferedPosition
             delay(1_000)
         }
     }
@@ -601,7 +637,10 @@ internal fun PlaybackSurface(
             val item = run.stream.item
             val title = item.seriesTitle ?: item.title
             val episode = episodeLabel(item)
-            Row(Modifier.align(Alignment.TopStart).fillMaxWidth().padding(start = TvSafe, end = TvSafe, top = 16.dp),
+            // Keep the popup anchor measured, but don't show the controls through its translucent surface.
+            val hudDrawing = if (quickMenu == QuickMenu.Danmaku && !blocked) Modifier.drawWithContent {} else Modifier
+            Row(Modifier.align(Alignment.TopStart).fillMaxWidth().then(hudDrawing)
+                .padding(start = TvSafe, end = TvSafe, top = 16.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 PlaybackIcon(rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
                     stringResource(R.string.tv_back), ::exit, dockModifier(DockTarget.Return),
@@ -618,11 +657,13 @@ internal fun PlaybackSurface(
                             playbackRates.map { rate -> PlaybackOption(rate.toString(), rateLabel(rate), selected = playbackRate == rate) }
                         }
                         PlaybackPopover(speedTitle, rates, preferAbove = false, preferredWidth = 212.dp,
-                            busy = !speedEnabled, onSelect = ::selectSpeed, onDismiss = { closeQuickMenu(QuickMenu.Speed) })
+                            busy = !speedEnabled,
+                            notice = if (state.speedRejected) stringResource(R.string.tv_playback_speed_unavailable) else null,
+                            onSelect = ::selectSpeed, onDismiss = { closeQuickMenu(QuickMenu.Speed) })
                     }
                 }
             }
-            Column(Modifier.align(Alignment.CenterEnd).padding(end = TvSafe),
+            Column(Modifier.align(Alignment.CenterEnd).then(hudDrawing).padding(end = TvSafe),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 PlaybackIcon(rememberVectorPainter(Icons.AutoMirrored.Filled.List),
                     stringResource(R.string.tv_playback_queue), { openPanel(PlaybackPanel.Queue) },
@@ -635,6 +676,16 @@ internal fun PlaybackSurface(
             }
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .onGloballyPositioned { dockTop = it.positionInWindow().y.roundToInt() }
+                .then(hudDrawing)
+                .drawWithCache {
+                    // Fade above the controls without moving their subtitle-avoidance boundary.
+                    val fade = 32.dp.toPx()
+                    val shade = Brush.verticalGradient(
+                        0f to Color.Transparent, .50f to Color.Black.copy(alpha = .49f),
+                        1f to Color.Black.copy(alpha = .76f), startY = -fade, endY = size.height,
+                    )
+                    onDrawBehind { drawRect(shade, topLeft = Offset(0f, -fade), size = Size(size.width, size.height + fade)) }
+                }
                 .padding(start = TvSafe, end = TvSafe, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 state.failure?.let { PlaybackText(stringResource(it), color = TvColors.error) }
@@ -650,9 +701,9 @@ internal fun PlaybackSurface(
                             }, enabled = !switching && !blocked && !state.finishing)
                         }
                         Spacer(Modifier.weight(1f))
-                        PlaybackIcon(rememberVectorPainter(Icons.Default.MoreVert),
-                            stringResource(R.string.tv_playback_more), { openPanel(PlaybackPanel.More) },
-                            dockModifier(DockTarget.More), enabled = !blocked && !state.finishing)
+                        PlaybackIcon(rememberVectorPainter(Icons.Default.Settings),
+                            stringResource(R.string.playback_settings_title), { openPanel(PlaybackPanel.Settings) },
+                            dockModifier(DockTarget.Settings), enabled = !blocked && !state.finishing)
                         PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                             stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
                             dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
@@ -664,7 +715,9 @@ internal fun PlaybackSurface(
                             up = focus.getValue(upperAction)
                             left = FocusRequester.Cancel
                             right = FocusRequester.Cancel
-                        }, currentPosition = { player.currentPosition }, onSeek = ::seek)
+                        }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
+                        showRemainingTime = preferences.showRemainingTime,
+                        currentPosition = { player.currentPosition }, onSeek = ::seek)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (previous != null) PlaybackIcon(painterResource(R.drawable.ic_playback_previous),
@@ -677,7 +730,7 @@ internal fun PlaybackSurface(
                         ), {
                             if (player.playWhenReady) session.pause() else if (foreground) player.play()
                             touchActivity()
-                        }, dockModifier(DockTarget.Play), enabled = available && !switching)
+                        }, dockModifier(DockTarget.Play), enabled = canAdjustPlayback)
                         if (next != null) PlaybackIcon(painterResource(R.drawable.ic_playback_next),
                             stringResource(R.string.tv_playback_next), { selectQueueItem(next.id) },
                             dockModifier(DockTarget.Next), enabled = canAdjustPlayback)
@@ -729,9 +782,9 @@ internal fun PlaybackSurface(
                                     onDismiss = { closeQuickMenu(QuickMenu.Audio) })
                             }
                         }
-                        PlaybackIcon(rememberVectorPainter(Icons.Default.MoreVert), stringResource(R.string.tv_playback_more),
-                            { lastButton = DockTarget.More; openPanel(PlaybackPanel.More) },
-                            dockModifier(DockTarget.More), enabled = !blocked && !state.finishing)
+                        PlaybackIcon(rememberVectorPainter(Icons.Default.Settings), stringResource(R.string.playback_settings_title),
+                            { openPanel(PlaybackPanel.Settings) }, dockModifier(DockTarget.Settings),
+                            enabled = !blocked && !state.finishing)
                         PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                             stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
                             dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
@@ -739,20 +792,23 @@ internal fun PlaybackSurface(
                 }
             }
         }
-        if (!terminal && (state.buffering || !state.ready || switching || state.finishing)) {
+        if (!terminal && (state.buffering || !state.ready || switching || rateChanging || state.finishing)) {
             PlaybackText(stringResource(when {
                 state.finishing -> R.string.playback_stopping
-                switching -> R.string.tv_playback_switching
+                switching || rateChanging -> R.string.tv_playback_switching
                 !state.ready -> R.string.tv_playback_starting
                 else -> R.string.tv_playback_buffering
             }), Modifier.align(Alignment.Center).padding(18.dp))
         }
     }
     panel?.let { current ->
-        PlaybackSidePanel(current, panelOptions, switching || state.finishing || waitingForTracks,
+        PlaybackSidePanel(current, options.versions, switching || state.finishing || waitingForTracks,
             model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
-            terminal, session, run, host.display, moreFocus, { next -> panel = next }, ::choose, ::closePanel,
-            queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue)
+            terminal, session, run, host.display,
+            restoreVersionFocus = restoreVersionFocus, onOpenVersions = { openPanel(PlaybackPanel.Versions) },
+            onVersion = { choose(PlaybackOptionGroup.VERSION, it) }, onBack = ::closePanel,
+            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue,
+            playbackSettings = model.playbackSettings, diskCache = model.playbackDiskCache)
     }
 }
 
@@ -765,11 +821,16 @@ internal fun PlaybackIcon(
     painter: Painter, label: String, onClick: () -> Unit,
     modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean? = null,
 ) {
-    PlaybackTarget(onClick, modifier.size(48.dp), enabled = enabled, selected = selected) {
-        Box(Modifier.size(28.dp)) {
-            Icon(painter, contentDescription = null, Modifier.matchParentSize().offset(y = 1.dp),
+    var focused by remember { mutableStateOf(false) }
+    val highlighted = focused && LocalTvInput.current.remote
+    TvTarget(onClick, modifier.size(48.dp).onFocusChanged { focused = it.isFocused },
+        enabled = enabled, selected = selected, plain = true, scaleOnFocus = false) {
+        Box(Modifier.fillMaxSize().then(if (highlighted) Modifier.background(Color.White, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center) {
+            if (!highlighted) Icon(painter, contentDescription = null, Modifier.size(28.dp).offset(y = 1.dp),
                 tint = Color.Black.copy(alpha = .85f))
-            Icon(painter, contentDescription = label, Modifier.matchParentSize())
+            Icon(painter, contentDescription = label, Modifier.size(28.dp),
+                tint = if (highlighted) TvColors.background else LocalContentColor.current)
         }
     }
 }
