@@ -281,7 +281,7 @@ internal class EmbyClient private constructor(
 
     private fun itemQuery(url: HttpUrl, start: Int? = null, limit: Int? = null): HttpUrl.Builder =
         url.newBuilder().addQueryParameter("UserId", userId)
-            .addQueryParameter("Fields", "Overview,Genres,CommunityRating,ProductionYear,RunTimeTicks,ChildCount,SeriesId,MediaSources")
+            .addQueryParameter("Fields", "Overview,Genres,CommunityRating,ProductionYear,RunTimeTicks,ChildCount,Status,EndDate,SeriesId,MediaSources")
             .addQueryParameter("EnableUserData", "true")
             .addQueryParameter("EnableImages", "true")
             .addQueryParameter("ImageTypeLimit", "1").apply {
@@ -854,7 +854,7 @@ private fun JSONObject.toEmbyItem(overrideKind: EmbyKind? = null): EmbyItem {
         "Series" -> EmbyKind.SERIES
         "Episode" -> EmbyKind.EPISODE
         "Season" -> EmbyKind.SEASON
-        "Folder", "CollectionFolder", "BoxSet" -> EmbyKind.LIBRARY
+        "Folder", "CollectionFolder", "UserView", "BoxSet", "ManualPlaylistsFolder" -> EmbyKind.LIBRARY
         else -> EmbyKind.VIDEO
     }
     val tags = optJSONObject("ImageTags")
@@ -886,7 +886,11 @@ private fun JSONObject.toEmbyItem(overrideKind: EmbyKind? = null): EmbyItem {
         favorite = userData?.optBoolean("IsFavorite") == true,
         logo = art("Logo", id, tags?.stringOrNull("Logo"))
             ?: art("Logo", stringOrNull("ParentLogoItemId"), stringOrNull("ParentLogoImageTag")),
-        itemCount = optInt("ChildCount", -1).takeIf { it >= 0 },
+        childCount = if (kind == EmbyKind.LIBRARY) optInt("ChildCount", -1).takeIf { it > 0 } else null,
+        unplayedEpisodeCount = if (kind == EmbyKind.SERIES || kind == EmbyKind.SEASON)
+            userData?.optInt("UnplayedItemCount", -1)?.takeIf { it > 0 } else null,
+        seriesContinuing = kind == EmbyKind.SERIES && optString("Status").equals("Continuing", ignoreCase = true),
+        seriesEndYear = if (kind == EmbyKind.SERIES) stringOrNull("EndDate")?.substringBefore('-')?.toIntOrNull() else null,
         seriesId = stringOrNull("SeriesId"),
         playable = !optBoolean("IsPlaceHolder") && !optBoolean("IsFolder") && !optBoolean("IsMissing") &&
             !optString("LocationType").equals("Virtual", true) && !optString("MediaType").equals("Audio", true) &&

@@ -31,7 +31,10 @@ internal data class EmbyItem(
     val genres: List<String> = emptyList(),
     val favorite: Boolean = false,
     val logo: EmbyArtworkRef? = null,
-    val itemCount: Int? = null,
+    val childCount: Int? = null,
+    val unplayedEpisodeCount: Int? = null,
+    val seriesContinuing: Boolean = false,
+    val seriesEndYear: Int? = null,
     val seriesId: String? = null,
     val playable: Boolean = true,
 ) {

@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,13 +34,18 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -107,7 +115,7 @@ internal fun Artwork(
 internal fun TvTarget(
     onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
     selected: Boolean? = null, plain: Boolean = false, primary: Boolean = false, role: Role = Role.Button,
-    scaleOnFocus: Boolean = true,
+    scaleOnFocus: Boolean = true, containerColor: Color = MaterialTheme.colorScheme.surface,
     content: @Composable () -> Unit,
 ) {
     val input = LocalTvInput.current
@@ -128,7 +136,7 @@ internal fun TvTarget(
         plain -> Color.Transparent
         lit -> scheme.onSurface
         primary -> scheme.primary
-        else -> scheme.surface
+        else -> containerColor
     }
     Box(modifier.heightIn(min = 48.dp)
         .graphicsLayer {
@@ -201,40 +209,77 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
     val title = if (resume) item.seriesTitle ?: item.title else item.title
     val numbering = episodeLabel(item)
     val metadata = when {
-        resume -> listOfNotNull(numbering, item.title.takeIf { it != title },
-            if (item.durationMs > 0) stringResource(R.string.tv_progress, clock(item.positionMs), clock(item.durationMs))
-            else item.positionMs.takeIf { it > 0 }?.let { stringResource(R.string.tv_watched_time, clock(it)) })
+        resume -> numbering.orEmpty()
         episode -> listOfNotNull(numbering, if (item.played) stringResource(R.string.tv_watched) else null)
-        else -> listOfNotNull(item.year?.toString(), item.genres.firstOrNull())
-    }.joinToString(" · ")
+            .joinToString(" · ")
+        item.kind == EmbyKind.LIBRARY -> ""
+        else -> item.year?.let { start ->
+            val end = item.seriesEndYear
+            when {
+                item.seriesContinuing -> stringResource(R.string.tv_card_year_ongoing, start)
+                end != null && end > start -> stringResource(R.string.tv_card_year_range, start, end)
+                else -> start.toString()
+            }
+        }.orEmpty()
+    }
     val artwork = if (wide) {
         item.thumb?.takeIf { it.itemId == item.id } ?: item.poster?.takeIf { episode && it.itemId == item.id }
             ?: item.thumb ?: item.backdrop ?: item.poster
     } else item.poster ?: item.thumb ?: item.backdrop
-    TvTarget(onClick, modifier) {
+    val showProgress = resume || episode
+    val progress = if (showProgress) item.progress else 0f
+    TvTarget(onClick, modifier, containerColor = Color.Transparent) {
+        val foreground = LocalContentColor.current
+        val secondary = foreground.copy(alpha = .68f)
         Column(Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f).background(TvColors.surface)) {
-                Artwork(client, artwork, if (wide) 480 else 320, Modifier.fillMaxSize()) {
-                    Text(title, Modifier.padding(12.dp), color = TvColors.onSurface, maxLines = 2,
+            Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9f else 2f / 3f).clip(tileShape)
+                .background(TvColors.surface)) {
+                Artwork(client, artwork, if (wide) 480 else 320, Modifier.fillMaxSize())
+                val count = item.childCount ?: item.unplayedEpisodeCount
+                if (count != null) {
+                    val label = stringResource(if (item.childCount != null) R.string.tv_card_item_count
+                        else R.string.tv_card_unplayed_episodes, count)
+                    Text(count.toString(), Modifier.align(Alignment.TopEnd).padding(5.dp)
+                        .widthIn(min = 24.dp).background(Color(0xFF246449), CircleShape)
+                        .padding(horizontal = 5.dp, vertical = 3.dp)
+                        .clearAndSetSemantics { contentDescription = label },
+                        color = Color.White, fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
+                }
+                item.rating?.let { RatingRibbon(it, Modifier.align(Alignment.BottomEnd)) }
+            }
+            if (showProgress) {
+                Box(Modifier.fillMaxWidth().padding(start = 2.dp, top = 3.dp, end = 2.dp).height(3.dp)
+                    .clip(CircleShape).background(if (progress > 0f) foreground.copy(alpha = .20f) else Color.Transparent)) {
+                    if (progress > 0f) Box(Modifier.fillMaxWidth(progress).height(3.dp).background(TvColors.primary))
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 5.dp, vertical = 6.dp)) {
+                Text(title, Modifier.fillMaxWidth(), color = foreground, fontSize = 15.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                if (item.kind != EmbyKind.LIBRARY) {
+                    Text(metadata, Modifier.fillMaxWidth(), color = secondary, fontSize = 12.sp, minLines = 1, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
-                item.rating?.let {
-                    Text("★ ${rating(it)}", Modifier.align(Alignment.TopEnd).background(Color.Black.copy(alpha = 0.74f))
-                        .padding(horizontal = 6.dp, vertical = 3.dp), color = Color.White, fontSize = 12.sp)
-                }
-                if ((resume || episode) && item.progress > 0f) {
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(4.dp).background(Color.Black.copy(alpha = .65f))) {
-                        Box(Modifier.fillMaxWidth(item.progress).height(4.dp).background(TvColors.primary))
-                    }
-                }
-            }
-            Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp)) {
-                Text(title, fontSize = 16.sp, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(metadata, fontSize = 13.sp, minLines = 1, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (episode) Text(item.overview.orEmpty(), fontSize = 13.sp, minLines = 2, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
+                if (episode) Text(item.overview.orEmpty(), Modifier.fillMaxWidth(), color = secondary,
+                    fontSize = 12.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             }
         }
+    }
+}
+
+@Composable
+private fun RatingRibbon(score: Float, modifier: Modifier) {
+    Box(modifier.size(52.dp).drawWithCache {
+        val corner = Path().apply {
+            moveTo(0f, size.height)
+            lineTo(size.width, 0f)
+            lineTo(size.width, size.height)
+            close()
+        }
+        onDrawBehind { drawPath(corner, Color(0xFF36291E)) }
+    }, contentAlignment = Alignment.Center) {
+        Text("★ ${rating(score)}", Modifier.offset(x = 8.dp, y = 8.dp).rotate(-45f),
+            color = Color(0xFFFFDB9F), fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
     }
 }
 

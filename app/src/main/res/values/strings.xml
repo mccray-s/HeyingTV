@@ -7,7 +7,10 @@
     <string name="tv_back">返回</string>
     <string name="tv_watched">已看完</string>
     <string name="tv_progress">已看 %1$s / %2$s</string>
-    <string name="tv_watched_time">已看 %1$s</string>
+    <string name="tv_card_item_count">%1$d 项</string>
+    <string name="tv_card_unplayed_episodes">%1$d 集未看</string>
+    <string name="tv_card_year_range">%1$d – %2$d</string>
+    <string name="tv_card_year_ongoing">%1$d – 现在</string>
     <string name="tv_connect">连接 Emby</string>
     <string name="tv_restoring">正在恢复登录…</string>
     <string name="tv_restore_failed">无法读取已保存的登录状态。</string>

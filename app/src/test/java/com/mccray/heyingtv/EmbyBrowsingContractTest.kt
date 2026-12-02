@@ -29,7 +29,7 @@ class EmbyBrowsingContractTest {
                 json("""{"TotalRecordCount":2,"Items":[{"Id":"audio","Name":"播客","Type":"Audio"}]}""")
             } else json("""{"TotalRecordCount":2,"Items":[{"Id":"movie","Name":"影片","Type":"Movie","CommunityRating":8.4}]}""")
             "/prefix/Users/user/Sections/library/Items" -> json("""{"TotalRecordCount":2,"Items":[
-                {"Id":"films","Name":"电影","Type":"CollectionFolder","CollectionType":"movies"},
+                {"Id":"films","Name":"电影","Type":"CollectionFolder","CollectionType":"movies","ChildCount":106},
                 {"Id":"music","Name":"音乐","Type":"CollectionFolder","CollectionType":"music"}
             ]}""")
             else -> json("{}", 404)
@@ -43,12 +43,56 @@ class EmbyBrowsingContractTest {
         val libraries = client.sectionItems(sections[2], 0, 2).items
         assertEquals(listOf("films"), libraries.map { it.id })
         assertEquals(EmbyKind.LIBRARY, libraries.single().kind)
+        assertEquals(106, libraries.single().childCount)
         val first = client.sectionItems(sections.first(), 0, 1)
         assertTrue(first.items.isEmpty())
         assertTrue(first.hasMore)
         val last = client.sectionItems(sections.first(), first.consumed, 1)
         assertEquals(8.4f, last.items.single().rating)
         assertFalse(last.hasMore)
+    }
+
+    @Test fun cardBadgesKeepLibraryCountsSeparateFromUnwatchedEpisodes() = withEmby({
+        when (val path = requestUrl?.encodedPath) {
+            "/prefix/Users/user/Views" -> json("""{"Items":[
+                {"Id":"library","Name":"动画","Type":"UserView","ChildCount":12,"UserData":{"UnplayedItemCount":86}},
+                {"Id":"empty","Name":"空片库","Type":"UserView","ChildCount":0}
+            ]}""")
+            "/prefix/Items" -> {
+                val fields = requestUrl?.queryParameter("Fields").orEmpty().split(",")
+                if (!fields.containsAll(listOf("Status", "EndDate")) || requestUrl?.queryParameter("EnableUserData") != "true") {
+                    json("{}", 400)
+                } else json("""{"Items":[
+                    {"Id":"series","Name":"连载","Type":"Series","ProductionYear":2018,"Status":"Continuing",
+                        "ChildCount":2,"UserData":{"UnplayedItemCount":153}},
+                    {"Id":"finished","Name":"完结","Type":"Series","ProductionYear":2021,"EndDate":"2024-04-06T00:00:00Z",
+                        "Status":"Ended","ChildCount":3,"UserData":{"UnplayedItemCount":0}},
+                    {"Id":"movie","Name":"电影","Type":"Movie","CommunityRating":8.8,"ChildCount":2,"UserData":{"UnplayedItemCount":1}},
+                    {"Id":"missing","Name":"暂无进度","Type":"Series","ChildCount":2}
+                ]}""")
+            }
+            "/prefix/Shows/series/Seasons" -> json("""{"Items":[
+                {"Id":"season","Name":"第一季","Type":"Season","ChildCount":24,"UserData":{"UnplayedItemCount":7}}
+            ]}""")
+            else -> error("Unexpected route: $path")
+        }
+    }) { client ->
+        val (library, empty) = client.libraries()
+        assertEquals(12, library.childCount)
+        assertNull(library.unplayedEpisodeCount)
+        assertNull(empty.childCount)
+        val (series, finished, movie, missing) = client.browse(0, 18).items
+        assertEquals(153, series.unplayedEpisodeCount)
+        assertNull(series.childCount)
+        assertTrue(series.seriesContinuing)
+        assertEquals(2024, finished.seriesEndYear)
+        assertFalse(finished.seriesContinuing)
+        assertNull(finished.unplayedEpisodeCount)
+        assertEquals(8.8f, movie.rating)
+        assertNull(movie.childCount)
+        assertNull(movie.unplayedEpisodeCount)
+        assertNull(missing.unplayedEpisodeCount)
+        assertEquals(7, client.seasons(series.id).single().unplayedEpisodeCount)
     }
 
     @Test fun legacySettingsPreserveHiddenSectionsAndOrdering() = withEmby({
