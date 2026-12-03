@@ -80,6 +80,7 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.danmakuBindingKey
 import com.mccray.heyingtv.EmbyClient
+import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
 import com.mccray.heyingtv.EmbyViewModel
@@ -718,7 +719,7 @@ internal fun PlaybackSurface(
     suspend fun finishEnded() {
         if (state.ended || state.released || model.playbackSwitching || model.playbackReplacement != null) return
         if (!state.autoNextAttempted && state.ready && foreground && !state.endedBySeek &&
-            preloadSettings.thresholdPercent > 0) {
+            run.stream.item.kind == EmbyKind.EPISODE) {
             val successor = model.playbackQueue.nextAfter(itemId) ?: if (model.playbackQueue.loading) {
                 state.awaitingNext = true
                 try {

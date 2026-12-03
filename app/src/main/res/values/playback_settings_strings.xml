@@ -33,7 +33,7 @@
     <string name="playback_settings_local_intro_off">关闭</string>
     <string name="playback_settings_next_preload_threshold">本集进度达到</string>
     <string name="playback_settings_next_preload_percent">%1$d%%</string>
-    <string name="playback_settings_next_preload_note">本集播放稳定且达到设定进度后，预读下一集。匹配可信的自动跳过片头时从片头后预读，否则从开场多读一段。若开启固定片尾自动下一集，按片尾起点计算进度。开启预载后自然播完会自动连播。</string>
+    <string name="playback_settings_next_preload_note">本集播放稳定且达到设定进度后，预读下一集。匹配可信的自动跳过片头时从片头后预读，否则从开场多读一段。若开启固定片尾自动下一集，按片尾起点计算进度。关闭预加载也不影响自然播完后的连播。</string>
     <string name="playback_settings_clear">清理缓存</string>
     <string name="playback_settings_clear_confirm">清理已缓存的视频数据？</string>
     <string name="playback_settings_clear_notice">不会删除 Emby 原片或观看进度。</string>
