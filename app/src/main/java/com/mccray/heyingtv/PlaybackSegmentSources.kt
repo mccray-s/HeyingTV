@@ -1,0 +1,155 @@
+package com.mccray.heyingtv
+
+internal enum class PlaybackSegmentSource { Episode, Emby, TheIntroDb, IntroDb, Local }
+internal val videoSegmentProviders = listOf(PlaybackSegmentSource.Emby, PlaybackSegmentSource.TheIntroDb, PlaybackSegmentSource.IntroDb)
+internal enum class PlaybackSegmentStatus { NoData, Loading, MissingIdentity, Unavailable, Unverified, Conflict }
+
+internal data class PlaybackSegmentSourceOrder(
+    val order: List<PlaybackSegmentSource> = PlaybackSegmentSource.entries,
+    val disabled: Set<PlaybackSegmentSource> = emptySet(),
+) {
+    fun move(source: PlaybackSegmentSource, delta: Int): PlaybackSegmentSourceOrder {
+        val from = order.indexOf(source)
+        val to = from + delta
+        if (from < 0 || to !in order.indices || to == from) return this
+        return copy(order = order.toMutableList().apply { add(to, removeAt(from)) })
+    }
+
+    fun toggle(source: PlaybackSegmentSource): PlaybackSegmentSourceOrder =
+        copy(disabled = if (source in disabled) disabled - source else disabled + source)
+}
+
+internal data class PlaybackSegmentSourcePreferences(
+    val intro: PlaybackSegmentSourceOrder = PlaybackSegmentSourceOrder(),
+    val credits: PlaybackSegmentSourceOrder = PlaybackSegmentSourceOrder(),
+) {
+    operator fun get(kind: PlaybackSegmentKind): PlaybackSegmentSourceOrder =
+        if (kind == PlaybackSegmentKind.Intro) intro else credits
+
+    fun withOrder(kind: PlaybackSegmentKind, order: PlaybackSegmentSourceOrder): PlaybackSegmentSourcePreferences =
+        if (kind == PlaybackSegmentKind.Intro) copy(intro = order) else copy(credits = order)
+
+    fun enabled(source: PlaybackSegmentSource): Boolean = source !in intro.disabled || source !in credits.disabled
+}
+
+internal data class PlaybackSegmentCandidate(
+    val segments: List<PlaybackSegment> = emptyList(),
+    val allowsAutoSkip: Boolean = false,
+    val noSegment: Boolean = false,
+    val advanceAtEnd: Boolean = false,
+)
+
+internal data class PlaybackSegmentData(
+    val intro: PlaybackSegmentCandidate? = null,
+    val credits: PlaybackSegmentCandidate? = null,
+    val status: PlaybackSegmentStatus = PlaybackSegmentStatus.NoData,
+) {
+    operator fun get(kind: PlaybackSegmentKind): PlaybackSegmentCandidate? =
+        if (kind == PlaybackSegmentKind.Intro) intro else credits
+}
+
+internal data class PlaybackResolvedSegment(
+    val source: PlaybackSegmentSource,
+    val candidate: PlaybackSegmentCandidate,
+    val scope: PlaybackSegmentScope? = null,
+)
+
+internal data class PlaybackResolvedSegments(
+    val intro: PlaybackResolvedSegment? = null,
+    val credits: PlaybackResolvedSegment? = null,
+    val introStatus: PlaybackSegmentStatus = PlaybackSegmentStatus.NoData,
+    val creditsStatus: PlaybackSegmentStatus = PlaybackSegmentStatus.NoData,
+) {
+    operator fun get(kind: PlaybackSegmentKind): PlaybackResolvedSegment? =
+        if (kind == PlaybackSegmentKind.Intro) intro else credits
+
+    fun preloadIntro(durationMs: Long): PlaybackSegment? = intro?.candidate
+        ?.takeIf { it.allowsAutoSkip }?.segments?.firstOrNull()
+        ?.takeIf { it.startMs == 0L && it.endMs != null && it.endMs < durationMs }
+}
+
+internal fun resolvePlaybackSegments(
+    durationMs: Long,
+    local: PlaybackSegmentRules?,
+    providers: Map<PlaybackSegmentSource, PlaybackSegmentData>,
+    preferences: PlaybackSegmentSourcePreferences,
+): PlaybackResolvedSegments {
+    if (durationMs <= 0) return PlaybackResolvedSegments()
+    fun choose(kind: PlaybackSegmentKind): Pair<PlaybackResolvedSegment?, PlaybackSegmentStatus> {
+        if (kind in local?.episodeDisabled.orEmpty()) {
+            return PlaybackResolvedSegment(PlaybackSegmentSource.Episode, PlaybackSegmentCandidate(noSegment = true),
+                PlaybackSegmentScope.Episode) to PlaybackSegmentStatus.NoData
+        }
+        var provisional: PlaybackResolvedSegment? = null
+        var waiting = false
+        var status = PlaybackSegmentStatus.NoData
+        val preference = preferences[kind]
+        for (source in preference.order) {
+            if (source in preference.disabled) continue
+            val selected = when (source) {
+                PlaybackSegmentSource.Episode -> local?.episode?.get(kind)?.let {
+                    localCandidate(source, PlaybackSegmentScope.Episode, it, kind, durationMs)
+                }
+                PlaybackSegmentSource.Local -> {
+                    val season = local?.season?.get(kind)
+                    val series = local?.series?.get(kind)
+                    // An unfinished narrower mark doesn't prevent a complete broader intro from working.
+                    when {
+                        season != null && (season.endMs != null || series == null || kind == PlaybackSegmentKind.Credits) ->
+                            localCandidate(source, PlaybackSegmentScope.Season, season, kind, durationMs)
+                        series != null -> localCandidate(source, PlaybackSegmentScope.Series, series, kind, durationMs)
+                        else -> null
+                    }
+                }
+                else -> providers[source]?.let { data ->
+                    if (data.status == PlaybackSegmentStatus.Loading) waiting = true
+                    else if (status == PlaybackSegmentStatus.NoData) status = data.status
+                    data[kind]?.let { PlaybackResolvedSegment(source, it) }
+                }
+            } ?: continue
+            val candidate = selected.candidate
+            val ranges = candidate.segments
+            if (ranges.any { !it.fits(durationMs) } || ranges.zipWithNext().any { (a, b) ->
+                    a.endMs == null || a.endMs > b.startMs
+                }) {
+                if (status == PlaybackSegmentStatus.NoData) status = PlaybackSegmentStatus.Conflict
+                continue
+            }
+            if (candidate.noSegment && candidate.allowsAutoSkip) return selected to PlaybackSegmentStatus.NoData
+            if (ranges.isEmpty()) continue
+            val trustedPrompt = kind == PlaybackSegmentKind.Credits && ranges.size == 1 && ranges[0].endMs == null &&
+                (source == PlaybackSegmentSource.Emby || selected.scope != null)
+            if (candidate.allowsAutoSkip || trustedPrompt) {
+                return if (waiting) selected.manualOnly() to PlaybackSegmentStatus.Loading
+                else selected to PlaybackSegmentStatus.NoData
+            }
+            if (provisional == null) provisional = selected
+        }
+        return provisional to when {
+            waiting -> PlaybackSegmentStatus.Loading
+            provisional != null && provisional.scope == null -> PlaybackSegmentStatus.Unverified
+            else -> status
+        }
+    }
+
+    val (intro, introStatus) = choose(PlaybackSegmentKind.Intro)
+    val (credits, creditsStatus) = choose(PlaybackSegmentKind.Credits)
+    val overlaps = intro?.candidate?.segments.orEmpty().any { a ->
+        credits?.candidate?.segments.orEmpty().any { b -> (a.endMs ?: a.startMs) > b.startMs && (b.endMs ?: durationMs) > a.startMs }
+    }
+    return if (overlaps) PlaybackResolvedSegments(intro?.manualOnly(), credits?.manualOnly(),
+        PlaybackSegmentStatus.Conflict, PlaybackSegmentStatus.Conflict)
+    else PlaybackResolvedSegments(intro, credits, introStatus, creditsStatus)
+}
+
+internal fun PlaybackSegment.fits(durationMs: Long): Boolean =
+    startMs in 0 until durationMs && (endMs == null || endMs > startMs && endMs <= durationMs)
+
+private fun PlaybackResolvedSegment.manualOnly(): PlaybackResolvedSegment =
+    if (!candidate.allowsAutoSkip) this else copy(candidate = candidate.copy(allowsAutoSkip = false))
+
+private fun localCandidate(source: PlaybackSegmentSource, scope: PlaybackSegmentScope,
+    segment: PlaybackSegment, kind: PlaybackSegmentKind, durationMs: Long,
+): PlaybackResolvedSegment = PlaybackResolvedSegment(source,
+    PlaybackSegmentCandidate(listOf(segment), allowsAutoSkip = segment.endMs != null,
+        advanceAtEnd = kind == PlaybackSegmentKind.Credits && segment.endMs == durationMs), scope)

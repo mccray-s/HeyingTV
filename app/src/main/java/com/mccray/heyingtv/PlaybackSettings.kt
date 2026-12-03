@@ -52,6 +52,8 @@ internal data class PlaybackPreferences(
     val nextEpisodePreload: NextEpisodePreloadPreferences = NextEpisodePreloadPreferences(),
     val autoSkipLocalIntro: Boolean = false,
     val autoSkipLocalCredits: Boolean = false,
+    val segmentSources: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
+    val autoNextAtFixedCredits: Boolean = false,
 )
 
 internal class PlaybackSettings(context: Context) {
@@ -69,6 +71,8 @@ internal class PlaybackSettings(context: Context) {
         ).normalized(),
         autoSkipLocalIntro = prefs.getBoolean("auto_skip_local_intro", defaults.autoSkipLocalIntro),
         autoSkipLocalCredits = prefs.getBoolean("auto_skip_local_credits", defaults.autoSkipLocalCredits),
+        segmentSources = PlaybackSegmentSourcePreferences(readSegmentOrder("intro"), readSegmentOrder("credits")),
+        autoNextAtFixedCredits = prefs.getBoolean("auto_next_at_fixed_credits", false),
     ))
         private set
 
@@ -77,13 +81,28 @@ internal class PlaybackSettings(context: Context) {
         val sanitized = if (preload === next.nextEpisodePreload) next else next.copy(nextEpisodePreload = preload)
         if (sanitized == value) return
         value = sanitized
+        val introOrder = sanitized.segmentSources.intro
+        val creditsOrder = sanitized.segmentSources.credits
         prefs.edit().putInt("seek_seconds", sanitized.seekStepSeconds).putInt("hide_seconds", sanitized.hideAfterSeconds)
             .putBoolean("remaining_time", sanitized.showRemainingTime).putInt("cache_mib", sanitized.cacheSize.mib)
             .putBoolean("auto_skip_local_intro", sanitized.autoSkipLocalIntro)
             .putBoolean("auto_skip_local_credits", sanitized.autoSkipLocalCredits)
+            .putBoolean("auto_next_at_fixed_credits", sanitized.autoNextAtFixedCredits)
+            .putString("segment_intro_order", introOrder.order.joinToString(",") { it.name })
+            .putString("segment_credits_order", creditsOrder.order.joinToString(",") { it.name })
+            .putStringSet("segment_intro_disabled", introOrder.disabled.mapTo(HashSet()) { it.name })
+            .putStringSet("segment_credits_disabled", creditsOrder.disabled.mapTo(HashSet()) { it.name })
             .putInt("next_preload_threshold_percent", preload.thresholdPercent)
             .apply()
     }
 
     fun reset() = update(defaults)
+
+    private fun readSegmentOrder(kind: String): PlaybackSegmentSourceOrder {
+        val sources = PlaybackSegmentSource.entries
+        fun source(name: String) = sources.firstOrNull { it.name == name }
+        val stored = prefs.getString("segment_${kind}_order", null)?.split(',').orEmpty().mapNotNull(::source).distinct()
+        val disabled = prefs.getStringSet("segment_${kind}_disabled", null).orEmpty().mapNotNullTo(HashSet(), ::source)
+        return PlaybackSegmentSourceOrder(stored + sources.filterNot { it in stored }, disabled)
+    }
 }

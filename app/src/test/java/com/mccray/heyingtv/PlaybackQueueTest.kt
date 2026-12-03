@@ -32,7 +32,7 @@ class PlaybackQueueTest {
             server.enqueue(json("""{"TotalRecordCount":7,"Items":[
                 {"Id":"current","Type":"Episode","SeriesId":"series"},
                 {"Id":"missing","Type":"Episode","SeriesId":"series","LocationType":"Virtual"},
-                {"Id":"after","Type":"Episode","SeriesId":"series","IndexNumber":2},
+                {"Id":"after","Type":"Episode","IndexNumber":2},
                 {"Id":"other","Type":"Episode","SeriesId":"other"}
             ]}"""))
             server.start()
@@ -42,6 +42,7 @@ class PlaybackQueueTest {
                 { series, start, limit -> client.episodes(series, null, start, limit) }) { result = it }
             assertEquals(listOf("before", "current", "after"), result.map { it.id })
             assertEquals("series", result.first().seriesId)
+            assertEquals("series", result.last().seriesId)
             val current = result[1]
             assertEquals(2, current.seasonNumber)
             assertEquals(1, current.episodeNumber)

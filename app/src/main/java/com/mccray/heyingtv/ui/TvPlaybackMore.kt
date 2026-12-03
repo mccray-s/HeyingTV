@@ -51,6 +51,8 @@ import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackSegmentMarks
 import com.mccray.heyingtv.PlaybackSegmentScope
+import com.mccray.heyingtv.PlaybackSegment
+import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.R
 
 internal const val MoreOptionSegments = "segments"
@@ -61,6 +63,8 @@ private sealed interface MorePage {
     data object Segments : MorePage
     data object SegmentScope : MorePage
     data class SegmentDetail(val kind: PlaybackSegmentKind) : MorePage
+    data class SegmentEdit(val kind: PlaybackSegmentKind) : MorePage
+    data class SegmentApply(val kind: PlaybackSegmentKind) : MorePage
 }
 
 private val moreMenuWidth = 328.dp
@@ -73,7 +77,7 @@ internal fun PlaybackMorePopover(
     selectedVersion: String?,
     initialFocusId: String?,
     marks: PlaybackSegmentMarks?,
-    effectiveMarks: PlaybackSegmentMarks?,
+    resolved: PlaybackResolvedSegments,
     scopes: List<PlaybackSegmentScope>,
     selectedScope: PlaybackSegmentScope,
     onSelectScope: (PlaybackSegmentScope) -> Unit,
@@ -88,6 +92,12 @@ internal fun PlaybackMorePopover(
     onStartSegment: (PlaybackSegmentKind) -> Unit,
     onEndSegment: (PlaybackSegmentKind) -> Unit,
     onDeleteSegment: (PlaybackSegmentKind) -> Unit,
+    onSaveSegment: (PlaybackSegmentKind, PlaybackSegment) -> Unit,
+    onApplySegment: (PlaybackSegmentKind, PlaybackSegmentScope) -> Unit,
+    episodeDisabled: Set<PlaybackSegmentKind>,
+    onToggleEpisodeSkip: (PlaybackSegmentKind) -> Unit,
+    autoNextAtFixedCredits: Boolean,
+    onToggleAutoNextAtFixedCredits: () -> Unit,
     onClearSegmentNotice: () -> Unit,
     onVersions: () -> Unit,
     onDismiss: () -> Unit,
@@ -96,6 +106,7 @@ internal fun PlaybackMorePopover(
     var rootFocusId by remember(initialFocusId) { mutableStateOf(initialFocusId) }
     var segmentReturnTo by remember { mutableStateOf<PlaybackSegmentKind?>(null) }
     var returnToScope by remember { mutableStateOf(false) }
+    var detailReturnTo by remember { mutableStateOf<String?>(null) }
     var dismissed by remember { mutableStateOf(false) }
     val closeAll by rememberUpdatedState(onDismiss)
 
@@ -108,6 +119,14 @@ internal fun PlaybackMorePopover(
 
     fun stepBack() {
         when (val current = page) {
+            is MorePage.SegmentEdit -> {
+                detailReturnTo = "edit"
+                page = MorePage.SegmentDetail(current.kind)
+            }
+            is MorePage.SegmentApply -> {
+                detailReturnTo = "apply"
+                page = MorePage.SegmentDetail(current.kind)
+            }
             MorePage.SegmentScope -> {
                 returnToScope = true
                 page = MorePage.Segments
@@ -190,9 +209,10 @@ internal fun PlaybackMorePopover(
                 },
                 onClose = ::dismissPopup,
             )
-            MorePage.Segments, MorePage.SegmentScope, is MorePage.SegmentDetail -> PlaybackSegmentsMenuContent(
+            MorePage.Segments, MorePage.SegmentScope, is MorePage.SegmentDetail,
+            is MorePage.SegmentEdit, is MorePage.SegmentApply -> PlaybackSegmentsMenuContent(
                 marks = marks,
-                effectiveMarks = effectiveMarks,
+                resolved = resolved,
                 scopes = scopes,
                 selectedScope = selectedScope,
                 pickingScope = current == MorePage.SegmentScope,
@@ -204,7 +224,31 @@ internal fun PlaybackMorePopover(
                 },
                 durationMs = durationMs,
                 currentPosition = currentPosition,
-                detail = (current as? MorePage.SegmentDetail)?.kind,
+                detail = when (current) {
+                    is MorePage.SegmentDetail -> current.kind
+                    is MorePage.SegmentEdit -> current.kind
+                    is MorePage.SegmentApply -> current.kind
+                    else -> null
+                },
+                editing = current is MorePage.SegmentEdit,
+                applying = current is MorePage.SegmentApply,
+                detailReturnTo = detailReturnTo,
+                onEdit = { page = MorePage.SegmentEdit(it) },
+                onOpenApply = { page = MorePage.SegmentApply(it) },
+                onSave = { kind, range ->
+                    onSaveSegment(kind, range)
+                    detailReturnTo = "edit"
+                    page = MorePage.SegmentDetail(kind)
+                },
+                onApply = { kind, scope ->
+                    onApplySegment(kind, scope)
+                    detailReturnTo = "apply"
+                    page = MorePage.SegmentDetail(kind)
+                },
+                episodeDisabled = episodeDisabled,
+                onToggleEpisodeSkip = onToggleEpisodeSkip,
+                autoNextAtFixedCredits = autoNextAtFixedCredits,
+                onToggleAutoNextAtFixedCredits = onToggleAutoNextAtFixedCredits,
                 returnTo = segmentReturnTo,
                 saving = saving,
                 notice = segmentNotice,
@@ -215,6 +259,7 @@ internal fun PlaybackMorePopover(
                 onDetail = { kind ->
                     onClearSegmentNotice()
                     returnToScope = false
+                    detailReturnTo = null
                     page = MorePage.SegmentDetail(kind)
                 },
                 onStart = onStartSegment,

@@ -46,7 +46,9 @@ internal suspend fun loadPlaybackQueue(
         if (page.rawIds.isNotEmpty() && !seenPages.add(page.rawIds)) return
         for (item in page.items) {
             if (item.kind == EmbyKind.EPISODE && item.playable &&
-                (item.seriesId == null || item.seriesId == seriesId) && ids.add(item.id)) items.add(item)
+                (item.seriesId == null || item.seriesId == seriesId) && ids.add(item.id)) {
+                items.add(if (item.seriesId == null) item.copy(seriesId = seriesId) else item)
+            }
         }
         if (current.id in ids) publish(items.toList())
         val next = start.toLong() + page.consumed

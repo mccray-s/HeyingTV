@@ -93,6 +93,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     val danmaku = DanmakuSettings(application)
     val playbackSettings = PlaybackSettings(application)
     val playbackSegments = PlaybackSegmentStore(application)
+    val segmentDiscovery = PlaybackSegmentDiscovery()
     private val libraryPreferences = LibraryBrowsePreferences(application)
     val playbackDiskCache = PlaybackDiskCache.get(application)
     var client by mutableStateOf<EmbyClient?>(null)
@@ -496,6 +497,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         if (prepared != null && prepared.target.runId == runId && prepared.target.itemId == itemId &&
             prepared.target.segmentRevision == playbackSegments.revision &&
             prepared.target.autoSkipIntro == playbackSettings.value.autoSkipLocalIntro &&
+            prepared.target.segmentSources == playbackSettings.value.segmentSources &&
             (prepared.candidateIntro == null || checkpoint.play) &&
             prepared.stream.startPositionMs == start.positionMs && playbackQueue.nextAfter(active.stream.item.id)?.id == itemId) {
             playbackNotice = null
@@ -517,15 +519,38 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             return null
         }
         val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible } ?: return null
-        val candidateIntro = if (target.autoSkipIntro && stream.sourceDurationMs > 0) {
-            val key = next.segmentKey(connected.danmakuNamespace, stream.sourceId, stream.sourceDurationMs)
-            playbackSegments.load(key).resolve(key.durationMs).preloadIntro(enabled = true)
-                ?.takeIf { requireNotNull(it.endMs) < key.durationMs }
-        } else null
+        val candidateIntro = if (target.autoSkipIntro && stream.sourceDurationMs > 0)
+            preloadIntro(connected, stream, offers.size, target.segmentSources) else null
         if (client !== connected || playback?.id != target.runId || playbackSegments.revision != target.segmentRevision ||
             playbackSettings.value.autoSkipLocalIntro != target.autoSkipIntro ||
+            playbackSettings.value.segmentSources != target.segmentSources ||
             playbackQueue.nextAfter(active.stream.item.id)?.id != target.itemId) return null
         return PreparedNextEpisode(target, stream, offers, candidateIntro)
+    }
+
+    private suspend fun preloadIntro(client: EmbyClient, stream: EmbyStream, sourceCount: Int,
+        preferences: PlaybackSegmentSourcePreferences,
+    ): PlaybackSegment? {
+        val duration = stream.sourceDurationMs
+        val enabled = videoSegmentProviders.filter { preferences.enabled(it) }
+        val pending = enabled.associateWith { PlaybackSegmentData(status = PlaybackSegmentStatus.Loading) }
+        val local = playbackSegments.load(stream.item.segmentKey(client.danmakuNamespace, stream.sourceId, duration, duration))
+        val initial = resolvePlaybackSegments(duration, local, pending, preferences)
+        // Keep normal preloading when optional metadata is slow. Playback resolves it again using the actual timeline.
+        return initial.preloadIntro(duration) ?: withTimeoutOrNull(1_500L) {
+            if (enabled.isEmpty()) return@withTimeoutOrNull null
+            coroutineScope {
+                val metadata = segmentDiscovery.metadata(client, stream, sourceCount, preferences)
+                val bySource = enabled.associateWith { source ->
+                    async { if (source == PlaybackSegmentSource.Emby) metadata.embyFor(duration)
+                        else segmentDiscovery.external(source, metadata, duration) }
+                }
+                val key = metadata.item.segmentKey(client.danmakuNamespace, stream.sourceId, duration, duration)
+                val rules = if (metadata.item === stream.item) local else playbackSegments.load(key)
+                resolvePlaybackSegments(duration, rules, bySource.mapValues { it.value.await() }, preferences)
+                    .preloadIntro(duration)
+            }
+        }
     }
 
     fun retryPlaybackQueue() {

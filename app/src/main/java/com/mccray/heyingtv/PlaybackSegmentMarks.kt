@@ -35,14 +35,16 @@ internal data class PlaybackSegmentMarks(
             .takeIf { it.isValid(durationMs) }
     }
 
+    fun withRange(kind: PlaybackSegmentKind, segment: PlaybackSegment, durationMs: Long): PlaybackSegmentMarks? =
+        replacing(kind, segment).copy(pendingKind = if (segment.endMs == null) kind else pendingKind.takeUnless { it == kind })
+            .takeIf { it.isValid(durationMs) }
+
     fun without(kind: PlaybackSegmentKind): PlaybackSegmentMarks = replacing(kind, null)
         .copy(pendingKind = pendingKind.takeUnless { it == kind })
 
     internal fun isValid(durationMs: Long): Boolean {
         if (durationMs <= 0) return false
-        fun valid(segment: PlaybackSegment?): Boolean = segment == null ||
-            (segment.startMs >= 0 && segment.startMs < durationMs &&
-                (segment.endMs == null || segment.endMs > segment.startMs && segment.endMs <= durationMs))
+        fun valid(segment: PlaybackSegment?): Boolean = segment == null || segment.fits(durationMs)
         if (!valid(intro) || !valid(credits)) return false
         if (pendingKind != null && get(pendingKind)?.let { it.endMs == null } != true) return false
         if (intro != null && credits != null) {

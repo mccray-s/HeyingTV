@@ -425,6 +425,11 @@ internal class EmbyClient private constructor(
 
     suspend fun details(id: String): EmbyItem = get(endpoint("Users", userId, "Items", id)).toEmbyItem()
 
+    internal suspend fun segmentItem(id: String, chapters: Boolean): JSONObject =
+        get(endpoint("Users", userId, "Items", id).newBuilder()
+            .addQueryParameter("Fields", if (chapters) "ProviderIds,RunTimeTicks,MediaSources,Chapters" else "ProviderIds,RunTimeTicks")
+            .build())
+
     suspend fun seasons(seriesId: String): List<EmbyItem> = get(
         itemQuery(endpoint("Shows", seriesId, "Seasons")).build(),
     ).items().map { it.toEmbyItem(EmbyKind.SEASON) }.toList()

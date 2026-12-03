@@ -16,12 +16,22 @@ internal data class PlaybackSegmentKey(
     val durationMs: Long,
     val seriesId: String? = null,
     val seasonNumber: Int? = null,
+    val reportedDurationMs: Long = 0,
 ) {
     internal fun storageKey(): String = danmakuBindingKey(namespace, itemId, sourceId, durationMs.toString())
+    fun durationIndexKey(): String = danmakuBindingKey("playback-segment-duration", namespace, itemId, sourceId)
+    fun disabledKey(kind: PlaybackSegmentKind): String =
+        danmakuBindingKey("playback-segment-disabled", namespace, itemId, kind.name)
+
+    // Player and Emby can round the same timeline differently. Never borrow timings from another cut.
+    fun canReuseDuration(other: Long): Boolean = other > 0 && kotlin.math.abs(durationMs - other) <= 1_000
 
     val scopes: List<PlaybackSegmentScope>
-        get() = if (seriesId != null && seasonNumber != null && seasonNumber > 0) PlaybackSegmentScope.entries
-            else listOf(PlaybackSegmentScope.Episode)
+        get() = when {
+            seriesId == null || seasonNumber == 0 -> listOf(PlaybackSegmentScope.Episode)
+            seasonNumber == null -> listOf(PlaybackSegmentScope.Episode, PlaybackSegmentScope.Series)
+            else -> PlaybackSegmentScope.entries
+        }
 
     fun templateKey(scope: PlaybackSegmentScope, kind: PlaybackSegmentKind): String? {
         if (scope == PlaybackSegmentScope.Episode || scope !in scopes) return null
@@ -35,8 +45,9 @@ internal data class PlaybackSegmentKey(
         danmakuBindingKey("playback-segment-draft-v1", templateKey, episodeKey)
 }
 
-internal fun EmbyItem.segmentKey(namespace: String, sourceId: String, durationMs: Long): PlaybackSegmentKey =
-    PlaybackSegmentKey(namespace, id, sourceId, durationMs, seriesId.takeIf { kind == EmbyKind.EPISODE }, seasonNumber)
+internal fun EmbyItem.segmentKey(namespace: String, sourceId: String, durationMs: Long, reportedDurationMs: Long = 0):
+    PlaybackSegmentKey = PlaybackSegmentKey(namespace, id, sourceId, durationMs,
+        seriesId.takeIf { kind == EmbyKind.EPISODE }, seasonNumber, reportedDurationMs)
 
 internal class PlaybackSegmentStore(context: Context) {
     private val application = context.applicationContext
@@ -51,6 +62,14 @@ internal class PlaybackSegmentStore(context: Context) {
             null
         }
         val digest = key.storageKey()
+        fun readEpisode(duration: Long): PlaybackSegmentMarks? {
+            val raw = record(key.copy(durationMs = duration).storageKey()) ?: return null
+            return PlaybackSegmentRecord.decodeEpisode(raw, duration, key.durationMs)
+        }
+        val episode = record(key.durationIndexKey())?.toLongOrNull()?.takeIf(key::canReuseDuration)?.let(::readEpisode)
+            ?: readEpisode(key.durationMs)
+            ?: key.reportedDurationMs.takeIf(key::canReuseDuration)?.let(::readEpisode)
+            ?: PlaybackSegmentMarks()
         fun shared(scope: PlaybackSegmentScope): PlaybackSegmentMarks {
             fun segment(kind: PlaybackSegmentKind): PlaybackSegment? {
                 val storageKey = key.templateKey(scope, kind) ?: return null
@@ -67,13 +86,13 @@ internal class PlaybackSegmentStore(context: Context) {
                 credits != null && credits.endMs == null -> PlaybackSegmentKind.Credits
                 else -> null
             }
-            val marks = PlaybackSegmentMarks(intro, credits, pending)
-            return if (marks.isValid(key.durationMs)) marks else PlaybackSegmentMarks()
+            return PlaybackSegmentMarks(intro, credits, pending)
         }
         PlaybackSegmentRules(
-            PlaybackSegmentRecord.decode(record(digest), key.durationMs),
+            episode,
             shared(PlaybackSegmentScope.Season),
             shared(PlaybackSegmentScope.Series),
+            PlaybackSegmentKind.entries.filterTo(mutableSetOf()) { prefs.contains(key.disabledKey(it)) },
         )
     }
 
@@ -89,8 +108,10 @@ internal class PlaybackSegmentStore(context: Context) {
             val editor = prefs.edit()
             val digest = key.storageKey()
             if (scope == PlaybackSegmentScope.Episode) {
-                if (marks == PlaybackSegmentMarks()) editor.remove(digest)
-                else editor.putString(digest, PlaybackSegmentRecord.encode(marks))
+                // Keep an empty record when deleting old markers so a rounded duration can't resurrect them.
+                editor.putString(digest, PlaybackSegmentRecord.encode(marks))
+                editor.putString(key.durationIndexKey(), key.durationMs.toString())
+                if (marks.get(kind) != null) editor.remove(key.disabledKey(kind))
             } else {
                 val storageKey = requireNotNull(key.templateKey(scope, kind))
                 val draftKey = key.draftKey(storageKey, digest)
@@ -103,6 +124,17 @@ internal class PlaybackSegmentStore(context: Context) {
                     ))
                 }
             }
+            editor.commit()
+        }
+        if (saved) revision++
+        return saved
+    }
+
+    suspend fun setEpisodeDisabled(key: PlaybackSegmentKey, kind: PlaybackSegmentKind, disabled: Boolean): Boolean {
+        val saved = withContext(Dispatchers.IO) {
+            val editor = application.getSharedPreferences("playback_segments", Context.MODE_PRIVATE).edit()
+            val name = key.disabledKey(kind)
+            if (disabled) editor.putBoolean(name, true) else editor.remove(name)
             editor.commit()
         }
         if (saved) revision++
@@ -144,6 +176,20 @@ internal object PlaybackSegmentRecord {
         segment("credits", marks.credits)
         marks.pendingKind?.let { put("pendingKind", it.name) }
     }.toString()
+
+    fun decodeEpisode(raw: String, recordedDuration: Long, actualDuration: Long): PlaybackSegmentMarks {
+        val marks = decode(raw, recordedDuration)
+        if (recordedDuration == actualDuration) return marks
+        fun carry(segment: PlaybackSegment?): PlaybackSegment? = segment?.let {
+            val adjusted = if (it.endMs == recordedDuration) it.copy(endMs = actualDuration) else it
+            adjusted.takeIf { it.fits(actualDuration) }
+        }
+        val intro = carry(marks.intro)
+        val credits = carry(marks.credits)
+        return PlaybackSegmentMarks(intro, credits, marks.pendingKind?.takeIf {
+            if (it == PlaybackSegmentKind.Intro) intro != null && intro.endMs == null else credits != null && credits.endMs == null
+        })
+    }
 
     fun decode(raw: String?, durationMs: Long): PlaybackSegmentMarks {
         if (raw == null) return PlaybackSegmentMarks()

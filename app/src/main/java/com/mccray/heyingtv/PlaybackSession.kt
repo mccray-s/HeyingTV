@@ -215,11 +215,11 @@ internal class PlaybackSession(
         player.prepare()
     }
 
-    fun confirmWarmStart(segmentRevision: Int, autoSkipIntro: Boolean): PlaybackSegment? {
+    fun confirmWarmStart(segmentRevision: Int, autoSkipIntro: Boolean, sources: PlaybackSegmentSourcePreferences): PlaybackSegment? {
         if (!checkingWarmStart) return null
         val intro = preloaded?.plan?.confirmIntro(
             player.duration, player.playbackState == Player.STATE_READY && player.isCurrentMediaItemSeekable,
-            segmentRevision, autoSkipIntro,
+            segmentRevision, autoSkipIntro, sources,
         )
         checkingWarmStart = false
         if (intro == null) {

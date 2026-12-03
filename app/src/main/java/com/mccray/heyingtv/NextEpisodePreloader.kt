@@ -19,6 +19,7 @@ internal data class NextEpisodeTarget(
     val cacheSize: PlaybackCacheSize,
     val segmentRevision: Int,
     val autoSkipIntro: Boolean,
+    val segmentSources: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
 )
 
 internal data class PreparedNextEpisode(
@@ -29,10 +30,13 @@ internal data class PreparedNextEpisode(
 ) {
     val startPositionMs get() = candidateIntro?.endMs ?: stream.startPositionMs
 
-    fun confirmIntro(durationMs: Long, seekable: Boolean, segmentRevision: Int, autoSkipIntro: Boolean): PlaybackSegment? =
+    fun confirmIntro(durationMs: Long, seekable: Boolean, segmentRevision: Int, autoSkipIntro: Boolean,
+        segmentSources: PlaybackSegmentSourcePreferences,
+    ): PlaybackSegment? =
         candidateIntro?.takeIf {
             // The exact frame range and episode override are keyed by duration. A near match isn't sufficient.
             seekable && autoSkipIntro && segmentRevision == target.segmentRevision &&
+                segmentSources == target.segmentSources &&
                 durationMs == stream.sourceDurationMs
         }
 }

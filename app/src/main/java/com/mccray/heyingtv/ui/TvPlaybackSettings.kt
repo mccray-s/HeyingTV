@@ -43,6 +43,7 @@ import com.mccray.heyingtv.MaxPreloadThreshold
 import com.mccray.heyingtv.PlaybackCacheSize
 import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackSettings
+import com.mccray.heyingtv.PlaybackSegmentSource
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.playbackHideDelays
 import com.mccray.heyingtv.playbackSeekSteps
@@ -74,12 +75,15 @@ internal fun ColumnScope.PlaybackSettingsContent(
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
+    val sourceFocus = remember { List(PlaybackSegmentSource.entries.size * 2) { FocusRequester() } }
+    val firstSourceFocus = sourceFocus[preferences.segmentSources.intro.order.first().ordinal]
+    val lastSourceFocus = sourceFocus[PlaybackSegmentSource.entries.size + preferences.segmentSources.credits.order.last().ordinal]
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
         up = if (index == rows.lastIndex) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
         down = when (index) {
             rows.lastIndex - 1 -> clearFocus
-            rows.lastIndex -> resetFocus
+            rows.lastIndex -> firstSourceFocus
             else -> rows[index + 1]
         }
     }
@@ -303,6 +307,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 modifier = rowFocus(5),
             ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
         }
+        SegmentSourceSettings(settings, sourceFocus, rows.last(), resetFocus)
         Spacer(Modifier.height(4.dp))
     }
 
@@ -317,7 +322,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
             label = stringResource(R.string.playback_settings_defaults),
             onClick = settings::reset,
             modifier = Modifier.focusRequester(resetFocus).focusProperties {
-                up = rows.last()
+                up = lastSourceFocus
                 down = FocusRequester.Cancel
                 left = FocusRequester.Cancel
                 right = FocusRequester.Cancel

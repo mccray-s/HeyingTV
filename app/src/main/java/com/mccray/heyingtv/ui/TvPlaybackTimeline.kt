@@ -62,10 +62,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.PlaybackSegmentKind
-import com.mccray.heyingtv.PlaybackSegmentMarks
+import com.mccray.heyingtv.PlaybackResolvedSegments
+import com.mccray.heyingtv.PlaybackSegment
+import com.mccray.heyingtv.PlaybackSegmentStatus
 
 private val playheadRadius = 5.dp
 private val heatmapTrackWidth = 6.dp
+private val introMarkColor = Color(0xFF82CCFA)
+private val creditsMarkColor = Color(0xFFFFC766)
 
 /** A gesture owns its preview until release; playback clock updates never rebase it. */
 internal class PlaybackSeekPreview {
@@ -176,7 +180,7 @@ internal fun PlaybackTimeline(
     diskBufferedPosition: Long,
     seekStepSeconds: Int,
     showRemainingTime: Boolean,
-    marks: PlaybackSegmentMarks?,
+    segments: PlaybackResolvedSegments,
     danmakuHeatmap: FloatArray?,
     showSeekHint: Boolean,
     currentPosition: () -> Long,
@@ -205,12 +209,8 @@ internal fun PlaybackTimeline(
     val primaryColor = theme.primary
     val focusIvory = theme.focusIvory
     val heatmapLayer = remember(danmakuHeatmap) { danmakuHeatmap?.let(::drawDanmakuHeatmap) ?: Modifier }
-    val introDescription = marks?.intro?.let {
-        stringResource(R.string.segments_timeline_range, segmentKindLabel(PlaybackSegmentKind.Intro), segmentTimeLabel(it))
-    }
-    val creditsDescription = marks?.credits?.let {
-        stringResource(R.string.segments_timeline_range, segmentKindLabel(PlaybackSegmentKind.Credits), segmentTimeLabel(it))
-    }
+    val introDescription = timelineSegmentDescription(PlaybackSegmentKind.Intro, segments.intro?.candidate?.segments.orEmpty())
+    val creditsDescription = timelineSegmentDescription(PlaybackSegmentKind.Credits, segments.credits?.candidate?.segments.orEmpty())
 
     DisposableEffect(preview, available, duration) {
         if (!available) preview.cancel()
@@ -311,14 +311,25 @@ internal fun PlaybackTimeline(
                     if (current > 0) drawLine(playedColor, start, played, trackWidth, cap = StrokeCap.Round)
                 }
                 if (bounded) {
-                    fun drawMark(positionMs: Long?, color: Color) {
-                        if (positionMs == null) return
-                        val position = marker(positionMs)
-                        drawCircle(Color.Black.copy(alpha = .84f), 4.dp.toPx(), position)
-                        drawCircle(color, 3.dp.toPx(), position)
+                    fun drawMarks(ranges: List<PlaybackSegment>, color: Color, y: Float) {
+                        val edge = Color.Black.copy(alpha = .84f)
+                        for (range in ranges) {
+                            val from = Offset(marker(range.startMs).x, y)
+                            val finish = range.endMs
+                            if (finish == null) {
+                                drawCircle(edge, 4.dp.toPx(), from)
+                                drawCircle(color, 2.5.dp.toPx(), from)
+                            } else {
+                                val to = Offset(marker(finish).x, y)
+                                drawLine(edge, from, to, 5.dp.toPx(), StrokeCap.Round)
+                                drawLine(color, from, to, 2.5.dp.toPx(), StrokeCap.Round)
+                            }
+                        }
                     }
-                    drawMark(marks?.intro?.startMs, focusIvory)
-                    drawMark(marks?.credits?.startMs, primaryColor)
+                    val rail = center.y + trackWidth / 2 + 8.dp.toPx()
+                    drawMarks(segments.intro?.candidate?.segments.orEmpty(), introMarkColor, rail)
+                    drawMarks(segments.credits?.candidate?.segments.orEmpty(), creditsMarkColor,
+                        if (segments.creditsStatus == PlaybackSegmentStatus.Conflict) rail + 6.dp.toPx() else rail)
                 }
                 if (bounded && hasCurrent) {
                     if (highlight || target != null) {
@@ -349,6 +360,13 @@ internal fun PlaybackTimeline(
             PlaybackText(endTime, fontSize = 16.sp)
         }
     }
+}
+
+@Composable
+private fun timelineSegmentDescription(kind: PlaybackSegmentKind, ranges: List<PlaybackSegment>): String? {
+    if (ranges.isEmpty()) return null
+    val times = ranges.map { segmentTimeLabel(it) }.joinToString("；")
+    return stringResource(R.string.segments_timeline_range, segmentKindLabel(kind), times)
 }
 
 @Composable
