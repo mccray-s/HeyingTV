@@ -1,5 +1,6 @@
 package com.mccray.heyingtv.ui
 
+import android.view.KeyEvent as AndroidKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -42,6 +43,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -94,12 +96,33 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
             LocalTvInput provides input,
             LocalBringIntoViewSpec provides EdgeReveal,
         ) {
-            Box(Modifier.fillMaxSize().background(palette.background).observeInput(input)) {
-                val client = model.client
-                val route = model.route
-                val run = model.playback
-                val canFocus = model.prompt == null
-                val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val client = model.client
+            val route = model.route
+            val run = model.playback
+            val canFocus = model.prompt == null
+            val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val homeInteractive = canFocus && !exitRequested && resumed && windowFocused && !ime
+            val menuEnabled = client != null && route is EmbyRoute.Home && run == null && homeInteractive
+            val menuDownTime = remember(menuEnabled) { mutableStateOf<Long?>(null) }
+            Box(Modifier.fillMaxSize().background(palette.background).observeInput(input)
+                .onPreviewKeyEvent { event ->
+                    val key = event.nativeKeyEvent
+                    if (!menuEnabled || model.route !== route || key.keyCode != AndroidKey.KEYCODE_MENU)
+                        return@onPreviewKeyEvent false
+                    when (key.action) {
+                        AndroidKey.ACTION_DOWN -> if (key.repeatCount == 0) menuDownTime.value = key.downTime
+                        AndroidKey.ACTION_UP -> {
+                            val pressedHere = menuDownTime.value == key.downTime
+                            menuDownTime.value = null
+                            if (pressedHere && !key.isCanceled) {
+                                input.keyboardMode()
+                                model.openSettings()
+                            }
+                        }
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    true
+                }) {
                 BackHandler(enabled = canFocus && !exitRequested && !ime && run == null &&
                     (client == null || route is EmbyRoute.Home)) {
                     exitRequested = true
@@ -116,8 +139,7 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
                             BackHandler(enabled = route !is EmbyRoute.Home && canFocus && !ime, onBack = back)
                             pages.SaveableStateProvider(route.key) {
                                 when (route) {
-                                    is EmbyRoute.Home -> HomeScreen(client, route, model, canFocus,
-                                        canFocus && !exitRequested && resumed && windowFocused && !ime)
+                                    is EmbyRoute.Home -> HomeScreen(client, route, model, canFocus, homeInteractive)
                                     is EmbyRoute.Browse -> BrowseScreen(client, route, model, canFocus, back)
                                     is EmbyRoute.Details -> DetailsScreen(client, route, model, canFocus, back)
                                     is EmbyRoute.Settings -> SettingsScreen(client, model, back)
