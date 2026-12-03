@@ -27,7 +27,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 
 internal data class FocusAnchor(
     val sectionId: String,
@@ -134,10 +136,16 @@ internal fun Modifier.observeInput(input: TvInput): Modifier =
 
 /** One registry per visible route or window. Measurements, not timing, gate lazy focus restoration. */
 internal class TvFocus(private val rememberAnchor: (FocusAnchor) -> Unit) {
-    private val targets = androidx.compose.runtime.mutableStateMapOf<FocusIdentity, FocusRequester>()
+    // Lazy cards register on the UI thread. Only a pending restoration observes changes.
+    private val targets = mutableMapOf<FocusIdentity, FocusRequester>()
+    private val registrations = MutableStateFlow(0)
+    private var waiting = 0
     private var current: FocusIdentity? = null
 
-    fun attach(anchor: FocusAnchor, requester: FocusRequester) { targets[anchor.identity] = requester }
+    fun attach(anchor: FocusAnchor, requester: FocusRequester) {
+        targets[anchor.identity] = requester
+        if (waiting > 0) registrations.value++
+    }
     fun detach(anchor: FocusAnchor, requester: FocusRequester) {
         if (targets[anchor.identity] === requester) targets.remove(anchor.identity)
     }
@@ -147,10 +155,17 @@ internal class TvFocus(private val rememberAnchor: (FocusAnchor) -> Unit) {
     }
     fun unfocused(anchor: FocusAnchor) { if (current == anchor.identity) current = null }
     fun requester(anchor: FocusAnchor): FocusRequester? = targets[anchor.identity]
-    fun isFocused(anchor: FocusAnchor): Boolean = current == anchor.identity && requester(anchor) != null
     suspend fun request(anchor: FocusAnchor) {
-        val target = snapshotFlow { requester(anchor) }.first { it != null }
-        if (!isFocused(anchor)) target?.requestFocus()
+        val key = anchor.identity
+        val target = targets[key] ?: run {
+            waiting++
+            try {
+                registrations.mapNotNull { targets[key] }.first()
+            } finally {
+                waiting--
+            }
+        }
+        if (current != key) target.requestFocus()
     }
 }
 

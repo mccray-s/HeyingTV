@@ -10,6 +10,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -38,18 +41,29 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -79,13 +93,19 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import com.mccray.heyingtv.EmbyArtworkRef
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyItem
 import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.R
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.abs
+import okhttp3.HttpUrl
 
 internal val TvSafe = 48.dp
 private val tileShape = RoundedCornerShape(9.dp)
@@ -111,7 +131,6 @@ internal fun Artwork(
     showPlaceholder: Boolean = true,
     fallback: @Composable () -> Unit = {},
 ) {
-    val context = LocalContext.current
     val theme = HeyingTheme.colors
     var phase by remember(client, ref, width) {
         mutableStateOf(if (ref == null) ArtworkPhase.Failed else ArtworkPhase.Loading)
@@ -123,12 +142,108 @@ internal fun Artwork(
             ArtworkPlaceholder(theme.skeletonBase, theme.skeletonHighlight, Modifier.fillMaxSize())
         }
         if (ref != null) {
-            val request = remember(client, ref, width, context) {
-                ImageRequest.Builder(context).data(client.artworkUrl(ref, width)).build()
-            }
-            AsyncImage(request, null, LocalImages.current, Modifier.fillMaxSize(),
+            val url = rememberArtworkUrl(client, ref, width)
+            AsyncImage(rememberArtworkRequest(url), null, LocalImages.current, Modifier.fillMaxSize(),
                 onSuccess = { phase = ArtworkPhase.Ready }, onError = { phase = ArtworkPhase.Failed },
                 contentScale = scale, alignment = alignment)
+        }
+    }
+}
+
+@Composable
+private fun rememberArtworkUrl(client: EmbyClient, ref: EmbyArtworkRef, width: Int): HttpUrl =
+    remember(client, ref, width) { client.artworkUrl(ref, width) }
+
+@Composable
+private fun rememberArtworkRequest(url: HttpUrl, key: MemoryCache.Key? = null): ImageRequest {
+    val context = LocalContext.current
+    return remember(url, key, context) { ImageRequest.Builder(context).data(url).memoryCacheKey(key).build() }
+}
+
+@Composable
+private fun MediaCover(client: EmbyClient, ref: EmbyArtworkRef?, width: Int, modifier: Modifier) {
+    if (ref == null) return
+    val base = HeyingTheme.colors.skeletonBase
+    val url = rememberArtworkUrl(client, ref, width)
+    val key = remember(url) { MemoryCache.Key(url.toString()) }
+    AsyncImage(rememberArtworkRequest(url, key), null, LocalImages.current, modifier,
+        placeholder = remember(base) { ColorPainter(base) }, contentScale = ContentScale.Crop)
+}
+
+internal const val MaxCoverPrefetch = 8
+
+internal data class AheadCover(val ref: EmbyArtworkRef, val wide: Boolean)
+
+internal fun coverCandidates(items: List<EmbyItem>, start: Int, limit: Int, wide: Boolean): List<AheadCover> =
+    buildList {
+        for (i in start until minOf(items.size, start + limit.coerceAtMost(MaxCoverPrefetch))) {
+            items[i].cardArtwork(wide)?.let { add(AheadCover(it, wide)) }
+        }
+    }
+
+@Composable
+internal fun rememberCoverPrefetcher(client: EmbyClient): CoverPrefetcher {
+    val context = LocalContext.current.applicationContext
+    val loader = LocalImages.current
+    return remember(context, loader, client) { CoverPrefetcher(context, loader, client) }
+}
+
+internal class CoverPrefetcher(
+    private val context: android.content.Context,
+    private val loader: ImageLoader,
+    private val client: EmbyClient,
+) {
+    suspend fun load(covers: List<AheadCover>) {
+        if (covers.isEmpty()) return
+        // Let the visible requests start first; a new gesture cancels this idle work.
+        delay(160)
+        for (cover in covers) {
+            val width = if (cover.wide) 480 else 320
+            val url = client.artworkUrl(cover.ref, width)
+            val key = MemoryCache.Key(url.toString())
+            if (loader.memoryCache?.get(key) != null) continue
+            loader.execute(ImageRequest.Builder(context).data(url).memoryCacheKey(key)
+                .size(width, if (cover.wide) 270 else 480)
+                .scale(Scale.FILL).precision(Precision.INEXACT).build())
+        }
+    }
+}
+
+/** Once mounted, content does not disappear during a later scroll. */
+@Composable
+internal fun mountOnceIdle(defer: State<Boolean>): Boolean {
+    var mounted by remember(defer) { mutableStateOf(Snapshot.withoutReadObservation { !defer.value }) }
+    if (mounted) return true
+    if (defer.value) return false
+    SideEffect { mounted = true }
+    return true
+}
+
+/** Keep the platform fling physics; callers defer mounting expensive items only during fast touch motion. */
+@Composable
+internal fun rememberFastTouchFling(
+    fast: MutableState<Boolean>, isScrolling: () -> Boolean, viewportPixels: () -> Int,
+): FlingBehavior {
+    val input = LocalTvInput.current
+    val platform = ScrollableDefaults.flingBehavior()
+    val viewport by rememberUpdatedState(viewportPixels)
+    val scrolling by rememberUpdatedState(isScrolling)
+    LaunchedEffect(input, fast) {
+        snapshotFlow { fast.value && (input.remote || !input.touched && !scrolling()) }.collectLatest { idle ->
+            if (!idle) return@collectLatest
+            // A touch can cancel the current fling to reverse it. Don't mount a batch between the two gestures.
+            if (!input.remote) repeat(2) { withFrameNanos {} }
+            if (input.remote || !input.touched && !scrolling()) fast.value = false
+        }
+    }
+    return remember(platform, input, fast) {
+        object : FlingBehavior {
+            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                val height = viewport()
+                if (!input.remote && height > 0 && abs(initialVelocity) >= height * 2f) fast.value = true
+                val scroll = this
+                return with(platform) { scroll.performFling(initialVelocity) }
+            }
         }
     }
 }
@@ -154,10 +269,9 @@ internal fun rememberTvAnimationsEnabled(): Boolean {
 }
 
 @Composable
-internal fun rememberLoadingPulse(): Float {
-    if (!rememberTvAnimationsEnabled()) return 0.72f
-    val transition = rememberInfiniteTransition(label = "tv-loading")
-    val pulse by transition.animateFloat(
+internal fun rememberLoadingPulse(): State<Float> {
+    if (!rememberTvAnimationsEnabled()) return remember { mutableFloatStateOf(0.72f) }
+    return rememberInfiniteTransition(label = "tv-loading").animateFloat(
         initialValue = 0.46f,
         targetValue = 0.94f,
         animationSpec = infiniteRepeatable(
@@ -166,7 +280,6 @@ internal fun rememberLoadingPulse(): Float {
         ),
         label = "pulse",
     )
-    return pulse
 }
 
 @Composable
@@ -187,17 +300,15 @@ internal fun TvLoadingInline(label: String, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             repeat(3) { index ->
-                val dotAlpha = when (index) {
-                    0 -> pulse
-                    1 -> (1.36f - pulse).coerceIn(0.35f, 1f)
-                    else -> (pulse * 0.85f).coerceIn(0.30f, 0.95f)
-                }
-                Box(
-                    Modifier.size(6.dp)
-                        .graphicsLayer { alpha = dotAlpha }
-                        .clip(CircleShape)
-                        .background(theme.primary)
-                )
+                Box(Modifier.size(6.dp).drawBehind {
+                    val value = pulse.value
+                    val opacity = when (index) {
+                        0 -> value
+                        1 -> (1.36f - value).coerceIn(0.35f, 1f)
+                        else -> (value * 0.85f).coerceIn(0.30f, 0.95f)
+                    }
+                    drawCircle(theme.primary, alpha = opacity)
+                })
             }
             Spacer(Modifier.width(2.dp))
             Text(label, color = theme.muted, fontSize = 14.sp)
@@ -216,7 +327,7 @@ internal fun TvShelfSkeleton(
     val pulse = rememberLoadingPulse()
     val cardWidth = if (wide) 240.dp else 136.dp
     Row(
-        modifier.fillMaxWidth().padding(padding).graphicsLayer { alpha = pulse },
+        modifier.fillMaxWidth().padding(padding).graphicsLayer { alpha = pulse.value },
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         repeat(count) {
@@ -259,7 +370,7 @@ internal fun TvHeroSkeleton(height: Dp = 420.dp, modifier: Modifier = Modifier) 
                 )
                 onDrawBehind { drawRect(glow) }
             }
-            .graphicsLayer { alpha = pulse }
+            .graphicsLayer { alpha = pulse.value }
     ) {
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth(0.55f)
@@ -308,12 +419,14 @@ internal fun TvTarget(
     }
     Box(modifier.heightIn(min = 48.dp)
         .graphicsLayer {
+            shape = tileShape
+            clip = true
             val scale = if (lit && scaleOnFocus) if (plain) 1.13f else 1.045f else 1f
             scaleX = scale
             scaleY = scale
             alpha = when { pressed -> 0.68f; !enabled -> 0.55f; plain && !lit -> 0.82f; else -> 1f }
         }
-        .clip(tileShape).background(background)
+        .then(if (background != Color.Transparent) Modifier.background(background) else Modifier)
         .then(if (lit && focusBorder != null) Modifier.border(2.dp, focusBorder, tileShape) else Modifier)
         .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
         .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = role, onClick = onClick),
@@ -386,6 +499,22 @@ internal fun Panel(onClose: () -> Unit, content: @Composable () -> Unit) {
     }
 }
 
+/** A light replica while the real card waits for the fast fling to finish. Its cover never waits. */
+@Composable
+internal fun MediaTilePreview(
+    client: EmbyClient, item: EmbyItem, modifier: Modifier = Modifier, wide: Boolean = false, folderFrame: Boolean = false,
+) {
+    val theme = HeyingTheme.colors
+    Box(modifier.aspectRatio(if (wide) 16f / 9f else 2f / 3f)
+        .clip(if (folderFrame) FolderArtworkShape else tileShape)
+        .background(if (folderFrame) theme.onSurface.copy(alpha = .18f) else theme.skeletonBase)) {
+        val cover = if (folderFrame) Modifier.fillMaxSize()
+            .padding(start = 5.dp, top = 13.dp, end = 5.dp, bottom = 5.dp).clip(FolderCoverShape)
+            else Modifier.fillMaxSize()
+        MediaCover(client, item.cardArtwork(wide), if (wide) 480 else 320, cover)
+    }
+}
+
 private val FolderArtworkShape = GenericShape { size, _ ->
     val w = size.width
     val h = size.height
@@ -430,10 +559,7 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
             }
         }.orEmpty()
     }
-    val artwork = if (wide) {
-        item.thumb?.takeIf { it.itemId == item.id } ?: item.poster?.takeIf { episode && it.itemId == item.id }
-            ?: item.thumb ?: item.backdrop ?: item.poster
-    } else item.poster ?: item.thumb ?: item.backdrop
+    val artwork = item.cardArtwork(wide, episode)
     val showProgress = resume || episode
     val progress = if (showProgress) item.progress else 0f
     TvTarget(onClick, modifier, scaleOnFocus = false, containerColor = Color.Transparent, focusBorder = theme.primary) {
@@ -448,7 +574,7 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
                     else Modifier.fillMaxSize()
                 val width = if (wide) 480 else 320
                 if (artwork != null || item.kind != EmbyKind.LIBRARY) {
-                    Artwork(client, artwork, width, coverModifier)
+                    MediaCover(client, artwork, width, coverModifier)
                 } else {
                     val childCover by produceState<Result<EmbyArtworkRef?>?>(null, client, item.id) {
                         value = try { Result.success(client.folderArtwork(item.id)) }
@@ -456,7 +582,7 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
                     }
                     val result = childCover
                     if (result == null) ArtworkPlaceholder(theme.skeletonBase, theme.skeletonHighlight, coverModifier)
-                    else Artwork(client, result.getOrNull(), width, coverModifier)
+                    else MediaCover(client, result.getOrNull(), width, coverModifier)
                 }
                 val count = if (librarySummary) {
                     val total by produceState<Int?>(null, client, item.id, item.collectionType) {
@@ -496,6 +622,10 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
         }
     }
 }
+
+private fun EmbyItem.cardArtwork(wide: Boolean, episode: Boolean = false): EmbyArtworkRef? = if (wide) {
+    thumb?.takeIf { it.itemId == id } ?: poster?.takeIf { episode && it.itemId == id } ?: thumb ?: backdrop ?: poster
+} else poster ?: thumb ?: backdrop
 
 @Composable
 private fun RatingRibbon(score: Float, ribbonColor: Color, textColor: Color, modifier: Modifier) {

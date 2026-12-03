@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +48,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -62,8 +65,10 @@ import com.mccray.heyingtv.LibraryFilters
 import com.mccray.heyingtv.LibraryView
 import com.mccray.heyingtv.LoadPhase
 import com.mccray.heyingtv.R
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private const val BrowseGrid = "browse-grid"
 private const val BrowseHeader = "browse-header"
@@ -140,6 +145,12 @@ internal fun BrowseScreen(
     }
 
     val input = LocalTvInput.current
+    val coverPrefetcher = rememberCoverPrefetcher(client)
+    val fastFling = remember { mutableStateOf(false) }
+    val deferTiles = remember(input) { derivedStateOf { fastFling.value && !input.remote } }
+    val fling = rememberFastTouchFling(fastFling, { grid.isScrollInProgress }) { grid.layoutInfo.viewportSize.height }
+    val gridDensity = LocalDensity.current
+    val captionHeights = remember(gridDensity) { IntArray(2) }
     val entryActivity = remember { input.activity }
     var firstFocusPending by rememberSaveable { mutableStateOf(!route.search && route.focusAnchor == null) }
     LaunchedEffect(controlsEnabled, page.initial, input.activity) {
@@ -225,11 +236,25 @@ internal fun BrowseScreen(
     LaunchedEffect(grid, route, controlsEnabled) {
         if (controlsEnabled) snapshotFlow {
             val current = route.page
-            Triple(current.items.size, grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
-                current.append == AppendPhase.Idle && current.initial == LoadPhase.Ready)
-        }.collect { (count, last, ready) ->
-            if (ready && count > 0 && last >= 0 && last >= count - 7) model.loadMore()
+            val count = current.items.size
+            if (count == 0 || current.append != AppendPhase.Idle || current.initial != LoadPhase.Ready) {
+                return@snapshotFlow 0
+            }
+            val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@snapshotFlow 0
+            if (last >= count - 7) count else 0
+        }.collect { count ->
+            if (count != 0) model.loadMore()
         }
+    }
+    LaunchedEffect(grid, coverPrefetcher, controlsEnabled) {
+        if (!controlsEnabled) return@LaunchedEffect
+        snapshotFlow {
+            if (input.touched || grid.isScrollInProgress) return@snapshotFlow emptyList()
+            val current = route.page
+            if (current.initial != LoadPhase.Ready || current.items.isEmpty()) return@snapshotFlow emptyList()
+            val last = grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return@snapshotFlow emptyList()
+            coverCandidates(current.items, last + 1, MaxCoverPrefetch, wide = false)
+        }.collectLatest(coverPrefetcher::load)
     }
 
     val theme = HeyingTheme.colors
@@ -342,7 +367,7 @@ internal fun BrowseScreen(
                 val skeletonShape = RoundedCornerShape(9.dp)
                 LazyVerticalGrid(
                     GridCells.Adaptive(136.dp),
-                    Modifier.weight(1f).fillMaxWidth().graphicsLayer { alpha = pulse },
+                    Modifier.weight(1f).fillMaxWidth().graphicsLayer { alpha = pulse.value },
                     userScrollEnabled = false,
                     contentPadding = PaddingValues(start = TvSafe, end = TvSafe, top = 16.dp, bottom = TvSafe),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -420,13 +445,28 @@ internal fun BrowseScreen(
             GridCells.Adaptive(136.dp), Modifier.weight(1f).fillMaxWidth(), state = grid,
             contentPadding = PaddingValues(start = TvSafe, end = TvSafe, top = 16.dp, bottom = TvSafe),
             horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp),
+            flingBehavior = fling,
         ) {
             itemsIndexed(page.items, key = { _, item -> item.id }, contentType = { _, _ -> "media" }) { index, item ->
                 val anchor = mediaAnchor(BrowseGrid, item.id, index)
                 // Emby exposes series folders as Series, not Folder, in the non-recursive view.
                 val folderCard = item.kind == EmbyKind.LIBRARY ||
                     (query.view == LibraryView.Folders && item.kind == EmbyKind.SERIES)
+                val captionKind = if (item.kind == EmbyKind.LIBRARY) 0 else 1
+                if (!mountOnceIdle(deferTiles)) {
+                    val measured = captionHeights[captionKind]
+                    val caption = if (measured > 0) with(gridDensity) { measured.toDp() }
+                        else if (captionKind == 0) 32.dp else 48.dp
+                    Column(Modifier.fillMaxWidth()) {
+                        MediaTilePreview(client, item, Modifier.fillMaxWidth(), folderFrame = folderCard)
+                        Spacer(Modifier.height(caption))
+                    }
+                    return@itemsIndexed
+                }
                 MediaTile(client, item, Modifier.anchor(focus, anchor)
+                    .onSizeChanged { size ->
+                        captionHeights[captionKind] = (size.height - (size.width * 1.5f).roundToInt()).coerceAtLeast(0)
+                    }
                     .focusProperties { this.canFocus = controlsEnabled }
                     .upTo {
                         if (grid.layoutInfo.visibleItemsInfo.any { it.index == index && it.row == 0 }) {

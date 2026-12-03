@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -49,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
@@ -70,6 +73,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
@@ -78,6 +82,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
@@ -90,10 +96,12 @@ import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.LoadPhase
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -101,7 +109,10 @@ private const val HomeNav = "home:navigation"
 private val homeAction = control(HomeNav, "home")
 private val homeRetry = control(HomeNav, "retry")
 private val HomeBarHeight = 64.dp
-private data class HomeLine(val key: String, val section: EmbyHomeSection?, val start: Int = -1)
+private enum class HomeLineKind { Notice, Featured, Heading, Grid, Status, Shelf }
+private data class HomeLine(
+    val key: String, val section: EmbyHomeSection?, val kind: HomeLineKind, val start: Int = -1,
+)
 
 @Composable
 internal fun HomeScreen(
@@ -117,7 +128,12 @@ internal fun HomeScreen(
     val focus = rememberTvFocus(::rememberHomeFocus)
     val contentFocus = remember { HomeContentFocus() }
     val list = rememberLazyListState()
+    val coverPrefetcher = rememberCoverPrefetcher(client)
+    val fastFling = remember { mutableStateOf(false) }
+    val deferShelves = remember(input) { derivedStateOf { fastFling.value && !input.remote } }
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val railHeights = remember(density) { mutableMapOf<EmbySectionKind, Int>() }
     val scrimThreshold = with(LocalDensity.current) { 96.dp.roundToPx() }
     val barBottom = with(LocalDensity.current) { HomeBarHeight.toPx() }
     val data = route.data
@@ -146,17 +162,21 @@ internal fun HomeScreen(
         val columns = max(1, ((maxWidth - TvSafe * 2 + 18.dp) / 154.dp).toInt())
         val lines = remember(data.sections, columns) {
             buildList {
-                add(HomeLine("home:notice", null))
+                add(HomeLine("home:notice", null, HomeLineKind.Notice))
                 data.sections.forEach { section ->
                     if (section.id == "legacy:latest" && section.loaded && section.items.isEmpty() && section.error == null) return@forEach
                     if (section.kind == EmbySectionKind.SPOTLIGHT) {
-                        if (section.items.isNotEmpty() || !section.loaded) add(HomeLine("${section.id}:hero", section))
+                        if (section.items.isNotEmpty() || !section.loaded)
+                            add(HomeLine("${section.id}:hero", section, HomeLineKind.Featured))
                     } else {
-                        add(HomeLine("${section.id}:heading", section))
+                        add(HomeLine("${section.id}:heading", section, HomeLineKind.Heading))
                         if (section.vertical && section.items.isNotEmpty()) {
-                            section.items.indices.step(columns).forEach { add(HomeLine("${section.id}:row:$it", section, it)) }
-                            if (section.loading || section.error != null) add(HomeLine("${section.id}:status", section))
-                        } else add(HomeLine("${section.id}:content", section))
+                            section.items.indices.step(columns).forEach {
+                                add(HomeLine("${section.id}:row:$it", section, HomeLineKind.Grid, it))
+                            }
+                            if (section.loading || section.error != null)
+                                add(HomeLine("${section.id}:status", section, HomeLineKind.Status))
+                        } else add(HomeLine("${section.id}:content", section, HomeLineKind.Shelf))
                     }
                 }
             }
@@ -167,6 +187,39 @@ internal fun HomeScreen(
         val scrolled by remember(scrimThreshold) { derivedStateOf {
             list.firstVisibleItemIndex > 1 || list.firstVisibleItemScrollOffset > scrimThreshold
         } }
+        LaunchedEffect(list, canFocus, coverPrefetcher) {
+            if (!canFocus) return@LaunchedEffect
+            snapshotFlow {
+                if (input.touched || scrolling) return@snapshotFlow null
+                val snapshot = currentLines
+                val visible = list.layoutInfo.visibleItemsInfo
+                if (visible.none { snapshot.getOrNull(it.index)?.section?.items?.isNotEmpty() == true }) {
+                    return@snapshotFlow null
+                }
+                val last = visible.lastOrNull()?.index ?: return@snapshotFlow null
+                val next = (last + 1..min(snapshot.lastIndex, last + 3)).firstNotNullOfOrNull { index ->
+                    snapshot[index].takeIf { line ->
+                        (line.kind == HomeLineKind.Shelf || line.kind == HomeLineKind.Grid) &&
+                            line.section?.let { it.error == null && (!it.loaded || it.items.isNotEmpty()) } == true
+                    }
+                } ?: return@snapshotFlow null
+                val section = next.section ?: return@snapshotFlow null
+                if (!section.loaded) {
+                    if (section.loading) null else HomeCoverAhead(sectionToLoad = section.id)
+                } else {
+                    val start = if (next.start >= 0) next.start else currentRows[section.id]?.firstVisibleItemIndex ?: 0
+                    val limit = if (next.kind == HomeLineKind.Grid) columns else MaxCoverPrefetch
+                    HomeCoverAhead(covers = coverCandidates(section.items, start, limit, section.isWide()))
+                }
+            }.collectLatest { ahead ->
+                if (ahead != null) {
+                    ahead.sectionToLoad?.let { id ->
+                        if (route.data.sections.firstOrNull { it.id == id }?.loaded == false) model.loadHomeSection(id)
+                    }
+                    coverPrefetcher.load(ahead.covers)
+                }
+            }
+        }
         @Composable
         fun target(anchor: FocusAnchor): Modifier {
             val placement = if (anchor.sectionId != HomeNav || anchor == homeRetry) contentFocus.track(anchor) else Modifier
@@ -233,21 +286,6 @@ internal fun HomeScreen(
                 }
             }
         }
-        LaunchedEffect(route.key, canFocus) {
-            if (canFocus) snapshotFlow {
-                val visible = list.layoutInfo.visibleItemsInfo
-                val first = visible.minOfOrNull { it.index } ?: 0
-                val last = visible.maxOfOrNull { it.index } ?: 0
-                currentLines.slice(max(0, first - 1)..min(currentLines.lastIndex, last + 1))
-                    .mapNotNull { it.section?.id }.distinct()
-            }.distinctUntilChanged().collect { ids ->
-                ids.forEach { id ->
-                    latestData.sections.firstOrNull { it.id == id }?.let {
-                        if (!it.loaded && !it.loading && it.error == null) model.loadHomeSection(id)
-                    }
-                }
-            }
-        }
         val firstHero = data.sections.firstOrNull { it.kind == EmbySectionKind.SPOTLIGHT && it.items.isNotEmpty() }
         val pendingHero = data.sections.any { it.kind == EmbySectionKind.SPOTLIGHT && !it.loaded && it.error == null }
         val initialSection = firstHero ?: data.sections.firstOrNull { it.items.isNotEmpty() }
@@ -267,7 +305,9 @@ internal fun HomeScreen(
         val heroUnderHeader = lines.firstOrNull { it.section != null }?.let {
             it.section?.let { section -> section.kind == EmbySectionKind.SPOTLIGHT && section.items.isNotEmpty() } == true
         } == true && data.initial == LoadPhase.Ready && data.warning == null && model.error == null
-        LazyColumn(state = list, contentPadding = PaddingValues(top = if (heroUnderHeader) 0.dp else HomeBarHeight, bottom = 40.dp),
+        val fling = rememberFastTouchFling(fastFling, { list.isScrollInProgress }) { list.layoutInfo.viewportSize.height }
+        LazyColumn(state = list, flingBehavior = fling,
+            contentPadding = PaddingValues(top = if (heroUnderHeader) 0.dp else HomeBarHeight, bottom = 40.dp),
             modifier = Modifier.fillMaxSize().focusGroup().onKeyEvent { event ->
                 if (event.key != Key.DirectionUp || !canFocus) return@onKeyEvent false
                 if (event.type == KeyEventType.KeyDown && !focusManager.moveFocus(FocusDirection.Up)) {
@@ -275,8 +315,13 @@ internal fun HomeScreen(
                 }
                 true
             }) {
-            items(lines, key = HomeLine::key) { line ->
+            items(lines, key = HomeLine::key, contentType = HomeLine::kind) { line ->
                 val section = line.section
+                // Let the lazy window start visible/prefetched sections instead of observing every scroll offset.
+                if (canFocus && section != null && !section.loaded && !section.loading && section.error == null &&
+                    (line.kind == HomeLineKind.Featured || line.kind == HomeLineKind.Heading || line.kind == HomeLineKind.Shelf)) {
+                    LaunchedEffect(section.id) { model.loadHomeSection(section.id) }
+                }
                 if (section == null) {
                     val notices = listOfNotNull(data.warning, model.error).distinct()
                     if (notices.isNotEmpty() || data.initial == LoadPhase.Failed || (data.initial == LoadPhase.Ready && data.sections.isEmpty())) {
@@ -356,11 +401,17 @@ internal fun HomeScreen(
                     }
                 } else {
                     val state = rowStates.getValue(section.id)
-                    HomeShelf(client, section, state, canFocus, target = { target(it) },
-                        onMore = { model.loadHomeSection(section.id) },
-                        onChoose = { item, index -> activate(mediaAnchor(section.id, item.id, index)) {
-                            if (section.kind == EmbySectionKind.CONTINUE) model.select(item) else model.openEntry(item)
-                        } })
+                    if (mountOnceIdle(deferShelves)) {
+                        HomeShelf(client, section, state, canFocus, target = { target(it) },
+                            modifier = Modifier.onSizeChanged { railHeights[section.kind] = it.height },
+                            onMore = { model.loadHomeSection(section.id) },
+                            onChoose = { item, index -> activate(mediaAnchor(section.id, item.id, index)) {
+                                if (section.kind == EmbySectionKind.CONTINUE) model.select(item) else model.openEntry(item)
+                            } })
+                    } else {
+                        val height = railHeights[section.kind]?.let { with(density) { it.toDp() } }
+                        FlingShelfPreview(client, section, state, maxWidth, height)
+                    }
                     if (section.loading || section.error != null) HomeSectionStatus(section, target(control(section.id, "retry"))) {
                         activate(control(section.id, "retry")) { model.retryHomeSection(section.id) }
                     }
@@ -424,6 +475,35 @@ internal fun HomeScreen(
         }
     }
 }
+
+@Composable
+private fun FlingShelfPreview(
+    client: EmbyClient, section: EmbyHomeSection, state: LazyListState, viewport: Dp, measuredHeight: Dp?,
+) {
+    val wide = section.isWide()
+    val card = if (wide) 240.dp else 136.dp
+    val art = if (wide) 135.dp else 204.dp
+    val extra = when (section.kind) {
+        EmbySectionKind.LIBRARIES -> 50.dp
+        EmbySectionKind.CONTINUE -> 74.dp
+        else -> 68.dp
+    }
+    val first = state.firstVisibleItemIndex.coerceAtMost(section.items.lastIndex)
+    val count = ceil(((viewport - TvSafe) / (card + 18.dp)).coerceAtLeast(0f)).toInt() + 1
+    Box(Modifier.fillMaxWidth().height(measuredHeight ?: (art + extra)).clipToBounds()) {
+        Row(
+            Modifier.wrapContentWidth(Alignment.Start, unbounded = true).padding(start = TvSafe, top = 8.dp)
+                .offset { IntOffset(-state.firstVisibleItemScrollOffset, 0) },
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            for (i in first until min(section.items.size, first + count)) {
+                MediaTilePreview(client, section.items[i], Modifier.width(card), wide = wide)
+            }
+        }
+    }
+}
+
+private data class HomeCoverAhead(val sectionToLoad: String? = null, val covers: List<AheadCover> = emptyList())
 
 /** Cached lazy children can still be attached; only their clipped on-screen bounds count. */
 private class HomeContentFocus {
@@ -490,6 +570,7 @@ private fun HomeSectionStatus(section: EmbyHomeSection, retryModifier: Modifier,
 private fun HomeShelf(
     client: EmbyClient, section: EmbyHomeSection, state: LazyListState, canFocus: Boolean,
     target: @Composable (FocusAnchor) -> Modifier, onMore: () -> Unit, onChoose: (EmbyItem, Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val currentSection by rememberUpdatedState(section)
     val more by rememberUpdatedState(onMore)
@@ -501,7 +582,7 @@ private fun HomeShelf(
         }.distinctUntilChanged().collect { if (it) more() }
     }
     LazyRow(state = state, contentPadding = PaddingValues(horizontal = TvSafe, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.fillMaxWidth().focusGroup()) {
+        horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = modifier.fillMaxWidth().focusGroup()) {
         itemsIndexed(section.items, key = { _, item -> item.id }) { index, item ->
             val anchor = mediaAnchor(section.id, item.id, index)
             val modifier = target(anchor).width(if (section.isWide()) 240.dp else 136.dp)

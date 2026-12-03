@@ -410,7 +410,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                                 val pulse = rememberLoadingPulse()
                                 Box(
                                     Modifier.width(126.dp).height(50.dp)
-                                        .graphicsLayer { alpha = pulse }
+                                        .graphicsLayer { alpha = pulse.value }
                                         .clip(DetailActionShape)
                                         .background(theme.skeletonHighlight.copy(alpha = 0.55f))
                                 )
