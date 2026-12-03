@@ -191,6 +191,7 @@ internal fun PlaybackSurface(
     val doubleTapSlop = if (padTouch) remember(context) { ViewConfiguration.get(context).scaledDoubleTapSlop } else 0
     var dockTop by remember { mutableStateOf<Int?>(null) }
     var viewportHeight by remember { mutableIntStateOf(0) }
+    var hudTopRightWidthPx by remember { mutableIntStateOf(0) }
     val input = LocalTvInput.current
     val host = LocalView.current
     val state = remember(run.id) { SurfaceState() }
@@ -258,6 +259,14 @@ internal fun PlaybackSurface(
     val danmakuStyle = model.danmaku.style
     val displayDanmaku = danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released
     val danmakuHeatmap by rememberDanmakuHeatmap(danmaku, state.duration, danmakuStyle.offsetSeconds.toLong() * 1_000L)
+    val hudPreferences = preferences.hud
+    val hudActive = hudPreferences.any && foreground && !terminal && !blocked &&
+        !state.released && !state.finishing && !session.checkingIntroStart
+    val hideHudTopRight = modalOpen
+    val hudTopInsetPx = with(LocalDensity.current) { playbackHudTopInsetDp(hudPreferences).roundToPx() }
+    LaunchedEffect(hudActive) {
+        if (!hudActive) hudTopRightWidthPx = 0
+    }
     var pendingImport by remember { mutableStateOf<String?>(null) }
     val importDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && pendingImport == danmakuKey && !terminal && !state.released) danmaku.import(context, uri)
@@ -1122,7 +1131,10 @@ internal fun PlaybackSurface(
         if (session.checkingIntroStart) Box(Modifier.fillMaxSize().background(Color.Black))
         if (displayDanmaku && danmaku.comments.isNotEmpty()) {
             val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
-            DanmakuOverlay(player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed, Modifier.fillMaxSize())
+            DanmakuOverlay(
+                player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed,
+                Modifier.fillMaxSize(), topInsetPx = hudTopInsetPx,
+            )
         }
         if (panel == null && (!controls || padTouch && !modalOpen)) {
             val picture = Modifier.fillMaxSize().then(
@@ -1169,6 +1181,9 @@ internal fun PlaybackSurface(
                     enabled = !blocked && !state.finishing)
                 PlaybackText(if (episode == null) title else "$title · $episode", Modifier.weight(1f),
                     fontSize = 20.sp, lineHeight = 25.sp, maxLines = 1)
+                if (hudActive && !hideHudTopRight && hudTopRightWidthPx > 0) {
+                    Spacer(Modifier.width(with(LocalDensity.current) { hudTopRightWidthPx.toDp() }))
+                }
                 PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                     stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
                     dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
@@ -1421,6 +1436,25 @@ internal fun PlaybackSurface(
                     else -> R.string.tv_playback_buffering
                 }), fontSize = 15.sp)
             }
+        }
+        if (hudActive) {
+            val controlsVisible = controls && panel == null
+            PlaybackHudOverlay(
+                hud = hudPreferences,
+                session = session,
+                playbackRate = playbackRate,
+                controls = controlsVisible,
+                modalOpen = modalOpen,
+                hideTopLeft = false,
+                hideTopRight = hideHudTopRight,
+                hideBottomLeft = !controlsVisible && state.bottomTextCues,
+                dockTopPx = dockTop,
+                viewportHeightPx = viewportHeight,
+                hasSegmentAction = segmentAction != null,
+                hasDockNotice = state.failure != null || state.ended || state.reportingFailed || model.playbackNotice != null,
+                onTopRightWidthChanged = { if (hudTopRightWidthPx != it) hudTopRightWidthPx = it },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         panel?.let { current ->
             PlaybackSidePanel(current, options.versions, switching || state.finishing || waitingForTracks,

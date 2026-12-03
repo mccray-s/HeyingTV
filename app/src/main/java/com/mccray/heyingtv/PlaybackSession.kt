@@ -167,6 +167,7 @@ internal class PlaybackSession(
 ) {
     val diagnostics = PlayerDiagnostics(timing, canShowFrame = { !checkingIntroStart }, onAudioInitialized = ::observePlaybackRate)
     val trackState = PlayerTracks(stream)
+    val hudDownload = preloaded?.hudDownload ?: PlaybackDownloadMeter()
     val disk = preloaded?.disk ?: if (preloaded == null && cacheBytes > 0 && stream.preloadEligible && !stream.hls) {
         PlaybackDiskBuffer(client, stream, diskCache, cacheBytes)
     } else null
@@ -271,8 +272,12 @@ internal class PlaybackSession(
 
     private fun loadSource(start: Long, extractors: ExtractorsFactory? = null) {
         val media = playbackMediaItem(stream, trackState.mediaSubtitles())
-        val source = playbackMediaSourceFactory(client, stream, diskCache, if (diskRejected) 0 else cacheBytes,
-            extractors = extractors, disk = disk.takeUnless { diskRejected }, timing = timing).createMediaSource(media)
+        val subtitleUris = if (stream.hls) {
+            media.localConfiguration?.subtitleConfigurations.orEmpty().mapTo(HashSet()) { it.uri }
+        } else emptySet()
+        val source = playbackMediaSourceFactory(client, stream, diskCache, if (diskRejected) 0 else cacheBytes, hudDownload,
+            extractors = extractors, disk = disk.takeUnless { diskRejected }, timing = timing,
+            subtitleUris = subtitleUris).createMediaSource(media)
         player.setMediaSource(source, start)
     }
 
@@ -517,11 +522,12 @@ internal class PlaybackLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
 
 @UnstableApi
 internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
-    diskCache: PlaybackDiskCache, cacheBytes: Long, gate: PreloadReadGate? = null,
+    diskCache: PlaybackDiskCache, cacheBytes: Long, hudDownload: PlaybackDownloadMeter, gate: PreloadReadGate? = null,
     extractors: ExtractorsFactory? = null,
     disk: PlaybackDiskBuffer? = null,
     warmBudget: Long = 0,
     timing: PlaybackTiming? = null,
+    subtitleUris: Set<Uri> = emptySet(),
 ): MediaSource.Factory {
     val source = when {
         disk == null -> {
@@ -533,9 +539,14 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
         gate != null && warmBudget > 0 -> disk.warmInput(gate, warmBudget)
         else -> disk.foreground()
     }
-    val measured = if (timing == null) source else {
-        val listener = StartupMediaTransfer(Uri.parse(stream.url.toString()), timing)
-        DataSource.Factory { source.createDataSource().also { it.addTransferListener(listener) } }
+    val mediaUri = Uri.parse(stream.url.toString())
+    val download = PlaybackHudTransfer(hudDownload, mediaUri, stream.hls, subtitleUris, gate)
+    val startup = timing?.let { StartupMediaTransfer(mediaUri, it) }
+    val measured = DataSource.Factory {
+        source.createDataSource().also {
+            it.addTransferListener(download)
+            if (startup != null) it.addTransferListener(startup)
+        }
     }
     val factory = if (disk == null) extractors else PlaybackIndexExtractors(
         extractors ?: DefaultExtractorsFactory(), disk::seekMap,

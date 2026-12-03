@@ -204,15 +204,18 @@ internal data class DanmakuViewport(val left: Float, val top: Float, val width: 
         min(top + height, (windowHeightPx - bottomInsetPx.coerceAtLeast(0)).toFloat()).coerceAtLeast(top)
 }
 
-internal fun danmakuViewport(width: Int, height: Int, aspect: Float): DanmakuViewport {
+internal fun danmakuViewport(width: Int, height: Int, aspect: Float, topInsetPx: Int = 0): DanmakuViewport {
     val w = width.coerceAtLeast(0).toFloat()
     val h = height.coerceAtLeast(0).toFloat()
     val videoW = if (aspect.isFinite() && aspect > 0f) min(w, h * aspect) else w
     val videoH = if (aspect.isFinite() && aspect > 0f) min(h, w / aspect) else h
     val left = (w - videoW) / 2f
-    val top = (h - videoH) / 2f
+    val videoTop = (h - videoH) / 2f
     // Always leave the lowest fifth for subtitles, even when controls are absent.
-    return DanmakuViewport(left, top, videoW, videoH * 0.8f)
+    // Reuse letterbox safe area above the video frame before reducing danmaku height for top HUD.
+    val usableBottom = videoTop + videoH * 0.8f
+    val top = max(videoTop, topInsetPx.coerceAtLeast(0).toFloat()).coerceAtMost(usableBottom)
+    return DanmakuViewport(left, top, videoW, (usableBottom - top).coerceAtLeast(0f))
 }
 
 /** Only the overlay is paced. Entry positions still use Media3's media clock. */

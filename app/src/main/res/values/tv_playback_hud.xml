@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_hud_settings_section">播放悬浮信息</string>
+    <string name="playback_hud_enabled_count">已开启 %1$d/%2$d</string>
+    <string name="playback_hud_settings_note">仅在前台播放画面中常显；全部关闭时不启动采样。下载网速显示 0 表示当前未在下载。</string>
+    <string name="playback_hud_resolution">分辨率与帧率</string>
+    <string name="playback_hud_dynamic_range">HDR / 杜比视界</string>
+    <string name="playback_hud_cpu">鹤映 CPU 与曲线</string>
+    <string name="playback_hud_rate">非 1× 倍速</string>
+    <string name="playback_hud_clock">系统时间</string>
+    <string name="playback_hud_network">当前媒体下载网速</string>
+    <string name="playback_hud_on">已开启</string>
+    <string name="playback_hud_off">已关闭</string>
+    <string name="playback_hud_range_sdr">SDR</string>
+    <string name="playback_hud_range_hlg">HLG</string>
+    <string name="playback_hud_range_hdr_pq">HDR PQ</string>
+    <string name="playback_hud_range_hdr10">HDR10</string>
+    <string name="playback_hud_range_hdr10_base">HDR10 基础层</string>
+    <string name="playback_hud_range_hdr10_base_compact">HDR10 BL</string>
+    <string name="playback_hud_range_dv">Dolby Vision</string>
+    <string name="playback_hud_range_dv_compact">DV</string>
+    <string name="playback_hud_cpu_value">CPU %1$d%%</string>
+    <string name="playback_hud_cpu_pending">CPU --</string>
+    <string name="playback_hud_network_value">下载 %1$s MB/s</string>
+    <string name="playback_hud_network_pending">下载 -- MB/s</string>
+</resources>

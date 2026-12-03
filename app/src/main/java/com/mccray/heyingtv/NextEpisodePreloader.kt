@@ -190,6 +190,7 @@ internal class WarmEpisodeSource(
     val diskBudget: Long,
 ) {
     private val gate = PreloadReadGate(maxPreloadBytes) { diskCache.ioPriority.idle }
+    val hudDownload = PlaybackDownloadMeter()
     val disk = if (!plan.stream.hls && plan.target.cacheSize.bytes > 0) {
         PlaybackDiskBuffer(client, plan.stream, diskCache, plan.target.cacheSize.bytes, initiallyWarming = true)
     } else null
@@ -198,7 +199,7 @@ internal class WarmEpisodeSource(
     private val builder = DefaultPreloadManager.Builder(context) {
         DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(plan.startPositionMs, plan.targetDurationMs)
     }.setRenderersFactory(renderers)
-        .setMediaSourceFactory(playbackMediaSourceFactory(client, plan.stream, diskCache, 0, gate,
+        .setMediaSourceFactory(playbackMediaSourceFactory(client, plan.stream, diskCache, 0, hudDownload, gate,
             disk = disk, warmBudget = diskBudget))
     private val manager = builder.build()
     var ready = false

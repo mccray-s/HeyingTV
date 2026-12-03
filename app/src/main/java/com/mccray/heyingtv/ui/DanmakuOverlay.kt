@@ -26,13 +26,14 @@ internal fun DanmakuOverlay(
     bottomInsetPx: Int,
     resumed: Boolean,
     modifier: Modifier = Modifier,
+    topInsetPx: Int = 0,
 ) {
     key(player) {
         AndroidView(
             factory = { DanmakuCanvas(it, player) },
             modifier = modifier,
             onRelease = { it.release() },
-            update = { it.update(comments, style, viewportAspect, bottomInsetPx, resumed) },
+            update = { it.update(comments, style, viewportAspect, topInsetPx, bottomInsetPx, resumed) },
         )
     }
 }
@@ -44,6 +45,7 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
     private var source: List<DanmakuComment>? = null
     private var style = DanmakuStyle()
     private var aspect = 0f
+    private var topInset = 0
     private var bottomInset = 0
     private var viewport = DanmakuViewport(0f, 0f, 0f, 0f)
     private var laneHeight = 1f
@@ -96,12 +98,21 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         player.addListener(listener)
     }
 
-    fun update(comments: List<DanmakuComment>, nextStyle: DanmakuStyle, nextAspect: Float, inset: Int, resumed: Boolean) {
+    fun update(
+        comments: List<DanmakuComment>,
+        nextStyle: DanmakuStyle,
+        nextAspect: Float,
+        nextTopInset: Int,
+        inset: Int,
+        resumed: Boolean,
+    ) {
         if (released) return
-        val layoutChanged = style != nextStyle || aspect != nextAspect
+        val clampedTop = nextTopInset.coerceAtLeast(0)
+        val layoutChanged = style != nextStyle || aspect != nextAspect || topInset != clampedTop
         val drawingChanged = bottomInset != inset || this.resumed != resumed
         style = nextStyle
         aspect = nextAspect
+        topInset = clampedTop
         bottomInset = inset
         this.resumed = resumed
         if (layoutChanged) configure()
@@ -132,7 +143,7 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         outlinePaint.textSize = paint.textSize
         outlinePaint.strokeWidth = strokeWidth * 2f
         outlinePaint.color = alpha shl 24
-        viewport = danmakuViewport(width, height, aspect)
+        viewport = danmakuViewport(width, height, aspect, topInset)
         scheduler.configure(style, viewport.width, viewport.height, laneHeight, position())
     }
 

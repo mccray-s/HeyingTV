@@ -156,6 +156,16 @@ class DanmakuSchedulerTest {
         assertEquals(covered.top, covered.visibleBottom(100, 200), 0f)
     }
 
+    @Test fun hudUsesTheTopLetterboxFirstAndPreservesSubtitleClearance() {
+        val insideLetterbox = danmakuViewport(1_920, 1_080, 2.4f, topInsetPx = 120)
+        assertEquals(140f, insideLetterbox.top, 0.01f)
+        val overPicture = danmakuViewport(1_920, 1_080, 2.4f, topInsetPx = 240)
+        assertEquals(240f, overPicture.top, 0.01f)
+        assertEquals(780f, overPicture.visibleBottom(1_080, 0), 0.01f)
+        val covered = danmakuViewport(100, 100, 1f, topInsetPx = 140)
+        assertEquals(0f, covered.height, 0f)
+    }
+
     @Test fun opacityAndOutlineChangesKeepTheSameActiveCommentAndCursor() {
         val renderer = scheduler(listOf(comment(0), comment(2_000)))
         renderer.advance(1_000)

@@ -42,6 +42,7 @@ import androidx.tv.material3.Text
 import com.mccray.heyingtv.MaxPreloadThreshold
 import com.mccray.heyingtv.PlaybackCacheSize
 import com.mccray.heyingtv.PlaybackDiskCache
+import com.mccray.heyingtv.PlaybackHudPreferences
 import com.mccray.heyingtv.PlaybackSettings
 import com.mccray.heyingtv.PlaybackSegmentSource
 import com.mccray.heyingtv.R
@@ -75,6 +76,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
+    val hudFocus = remember { List(6) { FocusRequester() } }
     val sourceFocus = remember { List(PlaybackSegmentSource.entries.size * 2) { FocusRequester() } }
     val firstSourceFocus = sourceFocus[preferences.segmentSources.intro.order.first().ordinal]
     val lastSourceFocus = sourceFocus[PlaybackSegmentSource.entries.size + preferences.segmentSources.credits.order.last().ordinal]
@@ -83,7 +85,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
         up = if (index == rows.lastIndex) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
         down = when (index) {
             rows.lastIndex - 1 -> clearFocus
-            rows.lastIndex -> firstSourceFocus
+            rows.lastIndex -> hudFocus.first()
             else -> rows[index + 1]
         }
     }
@@ -321,7 +323,39 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 modifier = rowFocus(6),
             ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
         }
-        SegmentSourceSettings(settings, sourceFocus, rows.last(), resetFocus)
+        Column(Modifier.fillMaxWidth()) {
+            val hud = preferences.hud
+            val hudItems = listOf(
+                Triple(R.string.playback_hud_resolution, hud.resolution) { p: PlaybackHudPreferences -> p.copy(resolution = !p.resolution) },
+                Triple(R.string.playback_hud_dynamic_range, hud.dynamicRange) { p: PlaybackHudPreferences -> p.copy(dynamicRange = !p.dynamicRange) },
+                Triple(R.string.playback_hud_cpu, hud.cpu) { p: PlaybackHudPreferences -> p.copy(cpu = !p.cpu) },
+                Triple(R.string.playback_hud_rate, hud.playbackRate) { p: PlaybackHudPreferences -> p.copy(playbackRate = !p.playbackRate) },
+                Triple(R.string.playback_hud_clock, hud.clock) { p: PlaybackHudPreferences -> p.copy(clock = !p.clock) },
+                Triple(R.string.playback_hud_network, hud.network) { p: PlaybackHudPreferences -> p.copy(network = !p.network) },
+            )
+            SettingsSectionHeader(
+                title = stringResource(R.string.playback_hud_settings_section),
+                trailing = stringResource(R.string.playback_hud_enabled_count, hudItems.count { it.second }, hudItems.size),
+            )
+            hudItems.forEachIndexed { index, (labelRes, enabled, toggle) ->
+                PlaybackHudToggleRow(
+                    label = stringResource(labelRes),
+                    enabled = enabled,
+                    showDivider = index < hudItems.lastIndex,
+                    modifier = Modifier.focusRequester(hudFocus[index]).focusProperties {
+                        up = hudFocus.getOrNull(index - 1) ?: rows.last()
+                        down = hudFocus.getOrNull(index + 1) ?: firstSourceFocus
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                    },
+                ) {
+                    val current = settings.value
+                    settings.update(current.copy(hud = toggle(current.hud)))
+                }
+            }
+            PlaybackSettingsNote(stringResource(R.string.playback_hud_settings_note))
+        }
+        SegmentSourceSettings(settings, sourceFocus, hudFocus.last(), resetFocus)
         Spacer(Modifier.height(4.dp))
     }
 
@@ -366,6 +400,47 @@ internal fun ColumnScope.PlaybackSettingsContent(
             )
         }
         LaunchedEffect(Unit) { cancel.requestFocus() }
+    }
+}
+
+@Composable
+private fun PlaybackHudToggleRow(
+    label: String,
+    enabled: Boolean,
+    showDivider: Boolean,
+    modifier: Modifier = Modifier,
+    onToggle: () -> Unit,
+) {
+    val theme = HeyingTheme.colors
+    val stateLabel = stringResource(if (enabled) R.string.playback_hud_on else R.string.playback_hud_off)
+    Column(Modifier.fillMaxWidth()) {
+        SettingsInteractiveRow(
+            onClick = onToggle,
+            modifier = modifier.semantics { stateDescription = stateLabel },
+        ) { focused ->
+            Text(
+                label,
+                Modifier.weight(1f),
+                color = if (focused) theme.onSurface else theme.onSurface.copy(alpha = 0.92f),
+                fontSize = 16.sp,
+                fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            SettingsBadge(
+                text = stateLabel,
+                accent = if (enabled) theme.primary else theme.muted,
+                dot = true,
+            )
+        }
+        if (showDivider) {
+            Spacer(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = SettingsContentInset)
+                    .height(1.dp)
+                    .background(theme.hairline),
+            )
+        }
     }
 }
 

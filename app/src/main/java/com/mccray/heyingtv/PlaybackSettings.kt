@@ -54,6 +54,7 @@ internal data class PlaybackPreferences(
     val segmentSources: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
     val autoNextAtFixedCredits: Boolean = false,
     val allowDisplayModeSwitch: Boolean = false,
+    val hud: PlaybackHudPreferences = PlaybackHudPreferences(),
 )
 
 internal class PlaybackSettings(context: Context) {
@@ -74,6 +75,14 @@ internal class PlaybackSettings(context: Context) {
         segmentSources = PlaybackSegmentSourcePreferences(readSegmentOrder("intro"), readSegmentOrder("credits")),
         autoNextAtFixedCredits = prefs.getBoolean("auto_next_at_fixed_credits", false),
         allowDisplayModeSwitch = prefs.getBoolean("allow_display_mode_switch", defaults.allowDisplayModeSwitch),
+        hud = PlaybackHudPreferences(
+            resolution = prefs.getBoolean("hud_resolution", defaults.hud.resolution),
+            dynamicRange = prefs.getBoolean("hud_dynamic_range", defaults.hud.dynamicRange),
+            playbackRate = prefs.getBoolean("hud_playback_rate", defaults.hud.playbackRate),
+            clock = prefs.getBoolean("hud_clock", defaults.hud.clock),
+            network = prefs.getBoolean("hud_network", defaults.hud.network),
+            cpu = prefs.getBoolean("hud_cpu", defaults.hud.cpu),
+        ),
     ))
         private set
 
@@ -90,6 +99,12 @@ internal class PlaybackSettings(context: Context) {
             .putBoolean("auto_skip_local_credits", sanitized.autoSkipLocalCredits)
             .putBoolean("auto_next_at_fixed_credits", sanitized.autoNextAtFixedCredits)
             .putBoolean("allow_display_mode_switch", sanitized.allowDisplayModeSwitch)
+            .putBoolean("hud_resolution", sanitized.hud.resolution)
+            .putBoolean("hud_dynamic_range", sanitized.hud.dynamicRange)
+            .putBoolean("hud_playback_rate", sanitized.hud.playbackRate)
+            .putBoolean("hud_clock", sanitized.hud.clock)
+            .putBoolean("hud_network", sanitized.hud.network)
+            .putBoolean("hud_cpu", sanitized.hud.cpu)
             .putString("segment_intro_order", introOrder.order.joinToString(",") { it.name })
             .putString("segment_credits_order", creditsOrder.order.joinToString(",") { it.name })
             .putStringSet("segment_intro_disabled", introOrder.disabled.mapTo(HashSet()) { it.name })
