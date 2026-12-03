@@ -316,23 +316,32 @@ private fun DanmakuSearchPanel(
                         }
                     }
                 } else if (!editing) Text(api.name, fontSize = 14.sp, color = theme.muted)
-                RemoteTextField(
-                    term,
-                    { term = it.take(160) },
-                    stringResource(R.string.danmaku_search_keyword),
-                    Modifier.anchor(focus, field),
-                    hint = playback.query,
-                    action = ImeAction.Search,
-                    editing = editing,
-                    onEdit = { editing = true },
-                    onLeave = { editing = false },
-                    onSubmit = ::search,
-                )
-                SettingsActionButton(
-                    stringResource(R.string.danmaku_search_submit),
-                    { if (!busy) search() },
-                    tone = SettingsButtonTone.Primary,
-                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        RemoteTextField(
+                            term,
+                            { term = it.take(160) },
+                            stringResource(R.string.danmaku_search_keyword),
+                            Modifier.anchor(focus, field),
+                            hint = playback.query,
+                            action = ImeAction.Search,
+                            editing = editing,
+                            onEdit = { editing = true },
+                            onLeave = { editing = false },
+                            onSubmit = ::search,
+                        )
+                    }
+                    SettingsActionButton(
+                        stringResource(R.string.danmaku_search_submit),
+                        { if (!busy) search() },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        tone = SettingsButtonTone.Primary,
+                    )
+                }
                 if (!editing && results.isNotEmpty()) {
                     LazyColumn(
                         state = titleScroll,
