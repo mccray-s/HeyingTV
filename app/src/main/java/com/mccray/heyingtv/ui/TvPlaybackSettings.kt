@@ -145,6 +145,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
             ) { index ->
                 settings.update(settings.value.copy(hideAfterSeconds = playbackHideDelays[index]))
             }
+            PlaybackSettingsNote(stringResource(R.string.playback_settings_remote_shortcuts))
         }
 
         // Section 2: Timeline

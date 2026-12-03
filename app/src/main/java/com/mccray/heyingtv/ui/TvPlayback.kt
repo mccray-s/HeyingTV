@@ -105,6 +105,7 @@ private enum class QuickMenu(val target: DockTarget) {
 private val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 private data class SegmentJump(val kind: PlaybackSegmentKind, val positionMs: Long)
+private data class QuickSeekFeedback(val positionMs: Long, val eventTime: Long)
 
 private val PlaybackSegmentCue.label: Int get() = when (this) {
     PlaybackSegmentCue.SkipIntro -> R.string.segments_skip_intro
@@ -165,6 +166,8 @@ internal fun PlaybackSurface(
     val foreground by rememberUpdatedState(resumed && (windowFocused || modalOpen))
     var activity by remember { mutableStateOf(0L) }
     val preview = remember(run.id) { PlaybackSeekPreview() }
+    val seekingPreview by remember(preview) { derivedStateOf { preview.positionMs != null } }
+    var quickSeekFeedback by remember(run.id) { mutableStateOf<QuickSeekFeedback?>(null) }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
     val focus = remember { DockTarget.entries.associateWith { FocusRequester() } }
     var focusRequest by remember { mutableStateOf<DockTarget?>(DockTarget.Picture) }
@@ -255,7 +258,7 @@ internal fun PlaybackSurface(
     var segmentCue by remember(segmentKey) { mutableStateOf<PlaybackSegmentCue?>(null) }
     val undoJump = state.segmentUndo
     val hasNextEpisode = next?.playable == true
-    val segmentAction = if (!canSeek || segmentKey == null || preview.positionMs != null) null
+    val segmentAction = if (!canSeek || segmentKey == null || seekingPreview) null
         else if (undoJump != null) {
             if (undoJump.kind == PlaybackSegmentKind.Intro) R.string.segments_intro_undo else R.string.segments_credits_undo
         } else segmentCue?.label
@@ -302,6 +305,8 @@ internal fun PlaybackSurface(
 
     fun touchActivity() { activity++ }
     fun showControls(target: DockTarget) {
+        preview.cancel()
+        quickSeekFeedback = null
         focusRequest = target
         controls = true
         touchActivity()
@@ -526,7 +531,6 @@ internal fun PlaybackSurface(
     }
 
     val pausedSegmentPosition = if (state.playing) 0L else state.position
-    val seekingPreview = preview.positionMs != null
     LaunchedEffect(session, marks, canSeek, foreground, state.playing, pausedSegmentPosition, hasNextEpisode,
         seekingPreview, preferences.autoSkipLocalIntro) {
         if (marks == null || (marks.intro?.endMs == null && marks.credits == null) || !canSeek || !foreground) {
@@ -731,16 +735,25 @@ internal fun PlaybackSurface(
         input.restored()
         if (focus.getValue(target).requestFocus()) focusRequest = null
     }
-    LaunchedEffect(session, controls, modalOpen, blocked, windowFocused, resumed, canSeek) {
-        if (!controls || modalOpen || blocked || !windowFocused || !resumed || !canSeek) preview.cancel()
+    LaunchedEffect(session, windowFocused, resumed, canSeek) {
+        if (!windowFocused || !resumed || !canSeek) {
+            preview.cancel()
+            quickSeekFeedback = null
+        }
         if (!windowFocused || !resumed) wakeKey = null
+    }
+    LaunchedEffect(quickSeekFeedback) {
+        if (quickSeekFeedback != null) {
+            delay(1_400)
+            quickSeekFeedback = null
+        }
     }
     val autoHideSeconds = preferences.hideAfterSeconds
     LaunchedEffect(session, autoHideSeconds, controls, state.playing, state.buffering, modalOpen, activity,
-        preview.positionMs, resumed, windowFocused, terminal, blocked, switching, input.activity, input.held, input.touched,
+        seekingPreview, resumed, windowFocused, terminal, blocked, switching, input.activity, input.held, input.touched,
         rateChanging, model.playbackNotice) {
         if (autoHideSeconds > 0 && controls && state.playing && !state.buffering && !modalOpen && !terminal &&
-            !blocked && !switching && !rateChanging && resumed && windowFocused && preview.positionMs == null &&
+            !blocked && !switching && !rateChanging && resumed && windowFocused && !seekingPreview &&
             !input.held && !input.touched && model.playbackNotice == null) {
             delay(autoHideSeconds * 1_000L)
             focusRequest = DockTarget.Picture
@@ -771,16 +784,32 @@ internal fun PlaybackSurface(
     Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { viewportHeight = it.height }.onPreviewKeyEvent { event ->
         if (blocked || state.finishing) return@onPreviewKeyEvent true
         touchActivity()
-        if (wakeKey == event.key) {
-            if (event.type == KeyEventType.KeyUp) wakeKey = null
-            true
-        } else if (!controls && panel == null && (event.confirmation || event.key == Key.DirectionUp)) {
-            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                wakeKey = event.key
-                showControls(if (event.key == Key.DirectionUp && canSeek) DockTarget.Timeline else DockTarget.Play)
+        when {
+            wakeKey == event.key -> {
+                if (event.type == KeyEventType.KeyUp) wakeKey = null
+                true
             }
-            true
-        } else false
+            controls || modalOpen -> false
+            event.confirmation || event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                    wakeKey = event.key
+                    showControls(if (event.key == Key.DirectionUp && canSeek) DockTarget.Timeline else DockTarget.Play)
+                }
+                true
+            }
+            canSeek && resumed && windowFocused -> {
+                val handled = preview.handleRemoteKey(event, state.duration, preferences.seekStepSeconds,
+                    currentPosition = { player.currentPosition }) { position ->
+                    seek(position)
+                    quickSeekFeedback = QuickSeekFeedback(position, event.nativeKeyEvent.eventTime)
+                }
+                if (handled && event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                    quickSeekFeedback = null
+                }
+                handled
+            }
+            else -> false
+        }
     }) {
         // This node is deliberately not keyed by run: one SurfaceView survives re-streams.
         AndroidView(factory = { viewContext ->
@@ -813,6 +842,10 @@ internal fun PlaybackSurface(
         if (!controls && panel == null) {
             Box(Modifier.fillMaxSize().focusRequester(focus.getValue(DockTarget.Picture)).focusable()
                 .pointerInput(session, blocked) { detectTapGestures { if (!blocked) showControls(DockTarget.Play) } })
+            (preview.positionMs ?: quickSeekFeedback?.positionMs)?.let { target ->
+                PlaybackSeekHint(stringResource(R.string.tv_playback_seek_target, clock(target)),
+                    Modifier.align(Alignment.TopCenter).padding(top = 24.dp))
+            }
             if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
                 Modifier.align(Alignment.BottomEnd).padding(end = TvSafe, bottom = 30.dp)
                     .focusProperties { canFocus = false })

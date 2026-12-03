@@ -5,6 +5,7 @@
     <string name="playback_settings_remote">遥控与控制栏</string>
     <string name="playback_settings_timeline">进度条</string>
     <string name="playback_settings_seek">快进 / 快退步长</string>
+    <string name="playback_settings_remote_shortcuts">全屏时短按左右快进或快退，长按预览、松手跳转。按 OK 或下键显示控制栏，上键直达进度条。</string>
     <string name="playback_settings_hide_controls">控制栏自动隐藏</string>
     <string name="playback_settings_never_hide">不自动隐藏</string>
     <string name="playback_settings_seconds">%1$d 秒</string>

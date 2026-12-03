@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -130,6 +131,31 @@ internal class PlaybackSeekPreview {
     }
 }
 
+internal inline fun PlaybackSeekPreview.handleRemoteKey(
+    event: KeyEvent,
+    duration: Long,
+    stepSeconds: Int,
+    currentPosition: () -> Long,
+    onSeek: (Long) -> Unit,
+): Boolean {
+    val forward = when (event.key) {
+        Key.DirectionRight -> true
+        Key.DirectionLeft -> false
+        else -> return false
+    }
+    val native = event.nativeKeyEvent
+    when {
+        native.isCanceled -> cancelRemote()
+        event.type == KeyEventType.KeyDown -> {
+            // Only the initial press latches the playback clock; repeats extend that target.
+            val baseline = if (native.repeatCount == 0) currentPosition() else 0L
+            keyDown(forward, native.repeatCount, native.downTime, baseline, duration, stepSeconds)
+        }
+        event.type == KeyEventType.KeyUp -> keyUp(forward, native.downTime)?.let(onSeek)
+    }
+    return true
+}
+
 @Composable
 internal fun PlaybackTimeline(
     position: Long,
@@ -199,25 +225,7 @@ internal fun PlaybackTimeline(
             } else disabled()
         }
         .onPreviewKeyEvent { event ->
-            val forward = when (event.key) {
-                Key.DirectionRight -> true
-                Key.DirectionLeft -> false
-                else -> return@onPreviewKeyEvent false
-            }
-            if (!focused || !available) {
-                preview.cancelRemote()
-                false
-            } else {
-                val native = event.nativeKeyEvent
-                if (native.isCanceled) preview.cancelRemote()
-                else if (event.type == KeyEventType.KeyDown) {
-                    val baseline = if (native.repeatCount == 0) currentPosition() else position
-                    preview.keyDown(forward, native.repeatCount, native.downTime, baseline, duration, stepSeconds)
-                } else if (event.type == KeyEventType.KeyUp) {
-                    preview.keyUp(forward, native.downTime)?.let(applySeek)
-                }
-                true
-            }
+            focused && available && preview.handleRemoteKey(event, duration, stepSeconds, currentPosition, applySeek)
         }
         .focusable(available), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -298,21 +306,25 @@ internal fun PlaybackTimeline(
             }
             if (targetTime != null) {
                 val previewOffset = if (danmakuHeatmap != null) (-26).dp else (-18).dp
-                Box(
-                    Modifier.align(Alignment.TopCenter)
-                        .offset(y = previewOffset)
-                        .clip(CircleShape)
-                        .background(theme.panelSurface.copy(alpha = 0.92f))
-                        .border(1.dp, primaryColor.copy(alpha = 0.55f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 3.dp),
-                ) {
-                    PlaybackText(targetTime, color = primaryColor, fontSize = 14.sp, maxLines = 1)
-                }
+                PlaybackSeekHint(targetTime, Modifier.align(Alignment.TopCenter).offset(y = previewOffset))
             }
         }
         Box(Modifier.widthIn(min = clockWidth), contentAlignment = Alignment.CenterEnd) {
             PlaybackText(endTime, fontSize = 16.sp)
         }
+    }
+}
+
+@Composable
+internal fun PlaybackSeekHint(text: String, modifier: Modifier = Modifier) {
+    val theme = HeyingTheme.colors
+    Box(
+        modifier.clip(CircleShape)
+            .background(theme.panelSurface.copy(alpha = 0.92f))
+            .border(1.dp, theme.primary.copy(alpha = 0.55f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        PlaybackText(text, color = theme.primary, fontSize = 14.sp, maxLines = 1)
     }
 }
 
