@@ -2,6 +2,10 @@ package com.mccray.heyingtv
 
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -105,6 +109,23 @@ class PlaybackQueueTest {
             }
             assertFalse(published)
         }
+    }
+
+    @Test fun endOfAnEpisodeWaitsForTheAdjacentPageInsteadOfTreatingItAsTheFinalEpisode() = runBlocking {
+        val current = episode("current")
+        val next = episode("next")
+        val queue = MutableStateFlow(PlaybackQueue(listOf(current), loading = true))
+        val successor = async(start = CoroutineStart.UNDISPATCHED) { awaitPlaybackSuccessor(queue, current.id) }
+        assertFalse(successor.isCompleted)
+        queue.value = PlaybackQueue(listOf(current, next), loading = true)
+        assertEquals(next, successor.await())
+    }
+
+    @Test fun aHungOrCompletedQueueCannotPreventExitAfterTheFinalEpisode() = runBlocking {
+        val current = episode("current")
+        val partial = PlaybackQueue(listOf(current), loading = true)
+        assertNull(awaitPlaybackSuccessor(MutableStateFlow(partial), current.id, timeoutMs = 40))
+        assertNull(awaitPlaybackSuccessor(flowOf(partial.copy(loading = false)), current.id))
     }
 
     @Test fun everyReportUsesTheCapturedPlaybackRate() = runBlocking {

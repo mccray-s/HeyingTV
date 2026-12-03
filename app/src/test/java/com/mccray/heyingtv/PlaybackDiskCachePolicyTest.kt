@@ -1,14 +1,19 @@
 package com.mccray.heyingtv
 
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.Cache
+import java.lang.reflect.Proxy
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackDiskCachePolicyTest {
     private val base = "https://private.example/prefix/".toHttpUrl()
 
@@ -82,4 +87,33 @@ class PlaybackDiskCachePolicyTest {
         assertNull(key(version = "another-version"))
         assertNull(key(item = "another-item"))
     }
+
+    @Test fun lowPhysicalSpaceReclaimsAnIdleEntryEvenWhenUnderQuota() {
+        val spans = linkedMapOf("current" to 100L, "next" to 50L, "old" to 80L)
+        var free = 10L
+        val storage = space(spans)
+        assertTrue(reclaimPlaybackCacheSpace(storage, 256, 24, { free }) { key ->
+            if (key == "old") free += checkNotNull(spans.remove(key))
+        })
+        assertEquals(setOf("current", "next"), spans.keys)
+        assertEquals(90L, free)
+    }
+
+    @Test fun storagePressureWithoutAnIdleEntryDoesNotDisplaceLiveWindows() {
+        val spans = linkedMapOf("current" to 100L, "next" to 50L)
+        assertFalse(reclaimPlaybackCacheSpace(space(spans), 256, 24, { 10 }) {
+            // Both keys are currently held by playback.
+        })
+        assertEquals(150L, spans.values.sum())
+    }
+
+    private fun space(spans: Map<String, Long>): Cache = Proxy.newProxyInstance(
+        Cache::class.java.classLoader, arrayOf(Cache::class.java),
+    ) { _, method, _ ->
+        when (method.name) {
+            "getCacheSpace" -> spans.values.sum()
+            "getKeys" -> spans.keys.toSet()
+            else -> error("Unexpected cache operation ${method.name}")
+        }
+    } as Cache
 }

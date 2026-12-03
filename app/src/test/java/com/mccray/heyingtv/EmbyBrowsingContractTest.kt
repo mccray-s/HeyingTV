@@ -652,6 +652,73 @@ class EmbyBrowsingContractTest {
         assertEquals(42_000L, second.startPositionMs)
     }
 
+    @Test fun unknownDefaultStrmDoesNotSilentlyChooseAWarmableAlternateVersion() {
+        val probes = ConcurrentLinkedQueue<String>()
+        withEmby({
+            when (requestUrl?.encodedPath) {
+                "/prefix/Items/next/PlaybackInfo" -> json("""{"PlaySessionId":"next-session","MediaSources":[
+                    {"Id":"default","Protocol":"Http","Container":"strm","IsRemote":true,"SupportsDirectPlay":true},
+                    {"Id":"opaque-alternate","Protocol":"Http","IsRemote":true,"SupportsDirectPlay":true},
+                    {"Id":"alternate","Protocol":"File","Container":"mp4","SupportsDirectPlay":true}
+                ]}""")
+                else -> {
+                    assertEquals("HEAD", method)
+                    probes.add(checkNotNull(requestUrl?.queryParameter("MediaSourceId")))
+                    MockResponse().setHeader("Content-Type", "application/octet-stream")
+                }
+            }
+        }) { client ->
+            val offers = client.offers(EmbyItem("next", "下一集", 0), JSONObject(), forPreload = true)
+            assertEquals("default", offers.first().sourceId)
+            assertNull(offers.first().stream)
+            assertNull(offers.single { it.sourceId == "opaque-alternate" }.stream)
+            assertTrue(checkNotNull(offers.last().stream).preloadEligible)
+            assertEquals(listOf("default"), probes.toList())
+        }
+    }
+
+    @Test fun extensionlessOpaqueDirectStreamsCanWarmAfterConfirmedResponseMime() {
+        for ((mime, hls) in listOf("application/vnd.apple.mpegurl" to true, "video/mp4" to false)) {
+            val probes = ConcurrentLinkedQueue<String>()
+            withEmby({
+                when (requestUrl?.encodedPath) {
+                    "/prefix/Items/next/PlaybackInfo" -> json("""{"PlaySessionId":"next-session","MediaSources":[
+                        {"Id":"default","Protocol":"Http","Container":"strm","IsRemote":true,"SupportsDirectStream":true},
+                        {"Id":"unselected","Protocol":"Http","IsRemote":true,"SupportsDirectPlay":true}
+                    ]}""")
+                    else -> {
+                        assertEquals("HEAD", method)
+                        assertEquals("/prefix/Videos/next/stream", requestUrl?.encodedPath)
+                        assertEquals("true", requestUrl?.queryParameter("Static"))
+                        probes.add(checkNotNull(requestUrl?.queryParameter("MediaSourceId")))
+                        MockResponse().setHeader("Content-Type", mime)
+                    }
+                }
+            }) { client ->
+                val offers = client.offers(EmbyItem("next", "下一集", 0), JSONObject(), forPreload = true)
+                val stream = checkNotNull(offers.first().stream)
+                assertEquals(EmbyMethod.DirectPlay, stream.method)
+                assertEquals(hls, stream.hls)
+                assertTrue(stream.preloadEligible)
+                assertNull(offers.last().stream)
+                assertEquals(listOf("default"), probes.toList())
+            }
+        }
+    }
+
+    @Test fun unconfirmedColdRemoteRetainsRollingDiskEligibilityForExtractorValidation() = withEmby({
+        when (requestUrl?.encodedPath) {
+            "/prefix/Items/next/PlaybackInfo" -> json("""{"PlaySessionId":"next-session","MediaSources":[
+                {"Id":"default","Protocol":"Http","Container":"strm","IsRemote":true,"SupportsDirectPlay":true}
+            ]}""")
+            else -> MockResponse().setHeader("Content-Type", "application/octet-stream")
+        }
+    }) { client ->
+        val stream = checkNotNull(client.offers(EmbyItem("next", "下一集", 0), JSONObject()).single().stream)
+        assertFalse(stream.hls)
+        assertTrue(stream.preloadEligible)
+    }
+
     @Test fun nextEpisodeNegotiationDoesNotEnableRemuxingOrTranscoding() = withEmby({
         assertEquals("/prefix/Items/next/PlaybackInfo", requestUrl?.encodedPath)
         val payload = JSONObject(body.readUtf8())
@@ -663,6 +730,11 @@ class EmbyBrowsingContractTest {
         json("""{"PlaySessionId":"next-session","MediaSources":[
             {"Id":"local","Protocol":"File","Container":"mkv","Path":"/shows/next.mkv","SupportsDirectPlay":true},
             {"Id":"remote","Protocol":"Http","IsRemote":true,"SupportsDirectPlay":true},
+            {"Id":"strm","Protocol":"File","Container":"strm","Path":"/shows/next.strm","SupportsDirectPlay":true},
+            {"Id":"remote-mp4","Protocol":"Http","Container":"mp4","IsRemote":true,"SupportsDirectPlay":true},
+            {"Id":"remote-hls","Protocol":"Http","MimeType":"application/vnd.apple.mpegurl","IsRemote":true,"SupportsDirectPlay":true},
+            {"Id":"unknown-mime","Protocol":"Http","MimeType":"video/unknown","IsRemote":true,"SupportsDirectPlay":true},
+            {"Id":"local-mime","Protocol":"File","MimeType":"video/mp4; codecs=avc1","SupportsDirectPlay":true},
             {"Id":"hls","Protocol":"File","Container":"hls","SupportsDirectPlay":true},
             {"Id":"remux","Protocol":"File","Container":"mp4","SupportsTranscoding":true,
                 "TranscodingUrl":"Videos/next/master.m3u8?VideoCodec=copy"}
@@ -670,7 +742,14 @@ class EmbyBrowsingContractTest {
     }) { client ->
         val offers = client.offers(EmbyItem("next", "下一集", 4_200, EmbyKind.EPISODE).forQueuePlayback(),
             JSONObject(), forPreload = true)
-        assertEquals(listOf("local"), offers.filter { it.stream?.preloadEligible == true }.map { it.sourceId })
+        assertEquals(listOf("local", "remote-mp4", "remote-hls", "local-mime", "hls"),
+            offers.filter { it.stream?.preloadEligible == true }.map { it.sourceId })
+        assertNull(offers.single { it.sourceId == "remote" }.stream)
+        assertNull(offers.single { it.sourceId == "strm" }.stream)
+        assertFalse(checkNotNull(offers.single { it.sourceId == "remote-mp4" }.stream).hls)
+        assertTrue(checkNotNull(offers.single { it.sourceId == "remote-hls" }.stream).hls)
+        assertNull(offers.single { it.sourceId == "unknown-mime" }.stream)
+        assertFalse(checkNotNull(offers.single { it.sourceId == "local-mime" }.stream).hls)
         val direct = checkNotNull(offers.first().stream)
         assertEquals("true", direct.url.queryParameter("Static"))
         assertEquals("next-session", direct.playSessionId)

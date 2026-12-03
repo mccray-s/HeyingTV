@@ -14,6 +14,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
@@ -27,9 +29,14 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.ui.PlayerView
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,6 +48,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class PlaybackReportFailure { Authentication, Network }
 
+/** Main-thread reporting order only. The next decoder need not wait for a past STOP request. */
+internal class PlaybackReportOrder {
+    private var tail: Deferred<Unit>? = null
+    fun enqueue(completion: Deferred<Unit>): Deferred<Unit>? = tail.also { tail = completion }
+}
+
 private data class ReportPosition(
     val position: Long,
     val paused: Boolean,
@@ -49,45 +62,45 @@ private data class ReportPosition(
     val playbackRate: Float,
 )
 
-/** Main-thread, bounded serial drain; only the final report outlives the player. */
+/** Main-thread, bounded serial drain; reporting may outlive the player without delaying its release. */
 private class PlaybackReports(
     private val client: EmbyClient,
     private val stream: EmbyStream,
+    order: PlaybackReportOrder,
     private val failed: (PlaybackReportFailure) -> Unit,
 ) {
     private val scope = CoroutineScope(Job() + Dispatchers.Main.immediate)
+    private val completion = CompletableDeferred<Unit>()
+    private val prior = order.enqueue(completion)
     private val signals = Channel<Unit>(Channel.CONFLATED)
     private var start: ReportPosition? = null
     private var progress: Pair<ReportPosition, String>? = null
     private var terminal: ReportPosition? = null
-    private var completions: MutableList<() -> Unit>? = null
     private var started = false
     private var closed = false
-    private var completed = false
 
     init {
         scope.launch {
             try {
+                prior?.await()
                 for (signal in signals) {
                     start?.let {
                         start = null
                         send(EmbyReportStage.START, it, null)
                     }
+                    while (true) {
+                        val pending = progress ?: break
+                        progress = null
+                        send(EmbyReportStage.PROGRESS, pending.first, pending.second)
+                    }
                     if (closed) {
                         terminal?.let { send(EmbyReportStage.STOP, it, null) }
-                        completed = true
-                        val callbacks = completions
-                        completions = null
-                        callbacks?.forEach { it() }
                         return@launch
-                    }
-                    progress?.let {
-                        progress = null
-                        send(EmbyReportStage.PROGRESS, it.first, it.second)
                     }
                 }
             } finally {
                 signals.close()
+                completion.complete(Unit)
                 scope.cancel()
             }
         }
@@ -106,20 +119,14 @@ private class PlaybackReports(
         signals.trySend(Unit)
     }
 
-    fun stop(position: ReportPosition, after: (() -> Unit)?) {
-        if (completed) {
-            after?.invoke()
-            return
+    fun stop(position: ReportPosition): Deferred<Unit> {
+        if (!closed) {
+            closed = true
+            progress = null
+            terminal = position.takeIf { started }
+            signals.trySend(Unit)
         }
-        if (after != null) {
-            val callbacks = completions ?: mutableListOf<() -> Unit>().also { completions = it }
-            callbacks.add(after)
-        }
-        if (closed) return
-        closed = true
-        progress = null
-        terminal = position.takeIf { started }
-        signals.trySend(Unit)
+        return completion
     }
 
     private suspend fun send(stage: EmbyReportStage, position: ReportPosition, event: String?) {
@@ -149,17 +156,22 @@ internal class PlaybackSession(
     private val diskCache: PlaybackDiskCache,
     private val cacheBytes: Long,
     private val preloaded: WarmEpisodeSource?,
+    reportOrder: PlaybackReportOrder,
     failed: (PlaybackReportFailure) -> Unit,
 ) {
     val diagnostics = PlayerDiagnostics(onAudioInitialized = ::observePlaybackRate)
     val trackState = PlayerTracks(stream)
+    val disk = preloaded?.disk ?: if (preloaded == null && cacheBytes > 0 && stream.preloadEligible && !stream.hls) {
+        PlaybackDiskBuffer(client, stream, diskCache, cacheBytes)
+    } else null
+    private var diskRejected = false
     private val renderers = preloaded?.renderers ?: PlaybackRateRenderers(context.applicationContext)
     val player: ExoPlayer
     val preloadBytes: Long get() = preloaded?.bytesRead ?: 0
     var checkingWarmStart by mutableStateOf(preloaded?.plan?.candidateIntro != null)
         private set
     var view: PlayerView? = null
-    private val reports = PlaybackReports(client, stream, failed)
+    private val reports = PlaybackReports(client, stream, reportOrder, failed)
     private val clock = CoroutineScope(Job() + Dispatchers.Main.immediate)
     private var closed = false
     private var prepared = false
@@ -181,7 +193,7 @@ internal class PlaybackSession(
         // Media library error logs can include authenticated request URIs.
         Log.setLogLevel(Log.LOG_LEVEL_OFF)
         player = (preloaded?.buildPlayer() ?: ExoPlayer.Builder(context.applicationContext, renderers)
-            .setMediaSourceFactory(playbackMediaSourceFactory(client, stream, diskCache, cacheBytes))
+            .setMediaSourceFactory(playbackMediaSourceFactory(client, stream, diskCache, cacheBytes, disk = disk))
             .setUsePlatformDiagnostics(false)
             .build()).apply {
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -198,8 +210,7 @@ internal class PlaybackSession(
         waitingForInitialResume = resumeOnFirstForeground || (play && checkingWarmStart)
         trackState.prepare(player)
         val start = preloaded?.plan?.startPositionMs ?: stream.startPositionMs.coerceAtLeast(0)
-        if (preloaded == null) player.setMediaItem(playbackMediaItem(stream, trackState.mediaSubtitles()), start)
-        else player.setMediaSource(preloaded.handoff(), start)
+        if (preloaded == null) loadSource(start) else player.setMediaSource(preloaded.handoff(), start)
         player.playWhenReady = play && !checkingWarmStart
         player.prepare()
     }
@@ -212,10 +223,48 @@ internal class PlaybackSession(
         )
         checkingWarmStart = false
         if (intro == null) {
-            player.setMediaItem(playbackMediaItem(stream, trackState.mediaSubtitles()), stream.startPositionMs)
+            loadSource(stream.startPositionMs)
             player.prepare()
         }
         return intro
+    }
+
+    fun cacheInfo(next: NextEpisodeWarmth): PlaybackCacheInfo = PlaybackCacheInfo(
+        disk?.window ?: PlaybackDiskWindow(),
+        when {
+            cacheBytes <= 0 -> PlaybackDiskStatus.Off
+            diskRejected -> PlaybackDiskStatus.Unavailable
+            disk == null -> PlaybackDiskStatus.Unsupported
+            !disk.canReserve -> PlaybackDiskStatus.Unavailable
+            else -> PlaybackDiskStatus.Available
+        },
+        if (closed) 0 else player.contentPosition,
+        if (closed) 0 else player.contentBufferedPosition,
+        next,
+    )
+
+    private fun loadSource(start: Long, extractors: ExtractorsFactory? = null) {
+        val media = playbackMediaItem(stream, trackState.mediaSubtitles())
+        val source = playbackMediaSourceFactory(client, stream, diskCache, if (diskRejected) 0 else cacheBytes,
+            extractors = extractors, disk = disk.takeUnless { diskRejected }).createMediaSource(media)
+        player.setMediaSource(source, start)
+    }
+
+    fun recoverDiskWindow(error: PlaybackException): Boolean {
+        if (closed || disk == null || diskRejected) return false
+        if (generateSequence(error as Throwable?) { it.cause }.take(32).none {
+                it is PlaybackRangeChanged || it is Cache.CacheException || it is FileDataSource.FileDataSourceException
+            }) return false
+        diskRejected = true
+        disk.close()
+        val at = if (checkingWarmStart) stream.startPositionMs else player.currentPosition.coerceAtLeast(0)
+        checkingWarmStart = false
+        val extractors = if (triedHdr10BaseLayer) {
+            Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
+        } else null
+        loadSource(at, extractors)
+        player.prepare()
+        return true
     }
 
     /** Called after READY with selected video and after observing the actual tracks. */
@@ -270,12 +319,9 @@ internal class PlaybackSession(
         if (format == null || hdr10FallbackFormat(format) == null) return false
 
         val positionMs = player.currentPosition.coerceAtLeast(0)
-        val media = playbackMediaItem(stream, trackState.mediaSubtitles())
         val extractors = Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
-        val source = playbackMediaSourceFactory(client, stream, diskCache, cacheBytes,
-            extractors = extractors).createMediaSource(media)
         triedHdr10BaseLayer = true
-        player.setMediaSource(source, positionMs)
+        loadSource(positionMs, extractors)
         player.prepare()
         return true
     }
@@ -408,7 +454,7 @@ internal class PlaybackSession(
         if (!closed && reporting) reports.progress(position(), event)
     }
 
-    fun finish(after: ((Long) -> Unit)? = null) {
+    fun finish(): Deferred<Unit> {
         val last = finalPosition ?: position()
         if (!closed) {
             finalPosition = last
@@ -420,9 +466,9 @@ internal class PlaybackSession(
             view?.let { it.keepScreenOn = false; it.player = null }
             view = null
             player.release()
-            preloaded?.close()
+            if (preloaded != null) preloaded.close() else disk?.close()
         }
-        reports.stop(last, after?.let { { it(last.position) } })
+        return reports.stop(last)
     }
 }
 
@@ -433,16 +479,43 @@ internal fun playbackMediaItem(stream: EmbyStream, subtitles: List<MediaItem.Sub
         if (subtitles.isNotEmpty()) setSubtitleConfigurations(subtitles)
     }.build()
 
+/** A changed representation needs a fresh source, not repeated reads from its old window. */
+@UnstableApi
+internal class PlaybackLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (generateSequence(loadErrorInfo.exception as Throwable?) { it.cause }.take(32)
+                .any { it is PlaybackRangeChanged }) C.TIME_UNSET
+        else super.getRetryDelayMsFor(loadErrorInfo)
+}
+
 @UnstableApi
 internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
     diskCache: PlaybackDiskCache, cacheBytes: Long, gate: PreloadReadGate? = null,
     extractors: ExtractorsFactory? = null,
+    disk: PlaybackDiskBuffer? = null,
+    warmBudget: Long = 0,
 ): MediaSource.Factory {
-    val upstream = OkHttpDataSource.Factory(client.mediaClientFor(stream))
-    val source = diskCache.wrap(upstream, stream, cacheBytes)
-    if (gate != null) return ProgressiveMediaSource.Factory(gate.wrap(source))
-        .setContinueLoadingCheckIntervalBytes(256 * 1024)
-    return if (extractors == null) DefaultMediaSourceFactory(source) else DefaultMediaSourceFactory(source, extractors)
+    val source = when {
+        disk == null -> {
+            val upstream = diskCache.ioPriority.playbackNetwork(OkHttpDataSource.Factory(client.mediaClientFor(stream))) {
+                gate == null || gate.promoted
+            }
+            diskCache.wrap(upstream, stream, cacheBytes)
+        }
+        gate != null && warmBudget > 0 -> disk.warmInput(gate, warmBudget)
+        else -> disk.foreground()
+    }
+    val factory = if (disk == null) extractors else PlaybackIndexExtractors(
+        extractors ?: DefaultExtractorsFactory(), disk::seekMap,
+    )
+    return if (gate != null && !stream.hls) {
+        ProgressiveMediaSource.Factory(gate.wrap(source), factory ?: DefaultExtractorsFactory())
+            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+            .setContinueLoadingCheckIntervalBytes(256 * 1024)
+    } else {
+        DefaultMediaSourceFactory(gate?.wrap(source) ?: source, factory ?: DefaultExtractorsFactory())
+            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+    }
 }
 
 @UnstableApi

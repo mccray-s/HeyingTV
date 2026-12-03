@@ -173,6 +173,7 @@ internal fun PlaybackTimeline(
     preview: PlaybackSeekPreview,
     modifier: Modifier = Modifier,
     bufferedPosition: Long,
+    diskBufferedPosition: Long,
     seekStepSeconds: Int,
     showRemainingTime: Boolean,
     marks: PlaybackSegmentMarks?,
@@ -298,7 +299,11 @@ internal fun PlaybackTimeline(
                     drawLine(Color.White.copy(alpha = if (highlight) .32f else .24f), start, end, trackWidth, cap = StrokeCap.Round)
                 }
                 if (bounded && hasCurrent) {
-                    val buffered = bufferedPosition.coerceIn(0, duration)
+                    val buffered = bufferedPosition.coerceIn(current, duration)
+                    val diskEnd = diskBufferedPosition.coerceIn(current, duration)
+                    if (diskEnd > buffered) {
+                        drawLine(primaryColor.copy(alpha = .65f), marker(buffered), marker(diskEnd), trackWidth, cap = StrokeCap.Round)
+                    }
                     if (buffered > current) {
                         val bufferColor = Color.White.copy(alpha = if (integrated) .36f else .65f)
                         drawLine(bufferColor, played, marker(buffered), trackWidth, cap = StrokeCap.Round)

@@ -89,6 +89,8 @@ import com.mccray.heyingtv.PlaybackCheckpoint
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackOptionGroup
 import com.mccray.heyingtv.PlaybackOptions
+import com.mccray.heyingtv.PlaybackReadAheadGate
+import com.mccray.heyingtv.PlaybackReadAheadMode
 import com.mccray.heyingtv.PlaybackReportFailure
 import com.mccray.heyingtv.PlaybackRun
 import com.mccray.heyingtv.PlaybackSegmentCue
@@ -98,8 +100,11 @@ import com.mccray.heyingtv.PlaybackSegmentScope
 import com.mccray.heyingtv.PlaybackSession
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.SubtitleOff
+import com.mccray.heyingtv.awaitPlaybackSuccessor
 import com.mccray.heyingtv.canReadNextEpisode
 import com.mccray.heyingtv.cueAt
+import com.mccray.heyingtv.playbackCreditsLandingMs
+import com.mccray.heyingtv.playbackUsefulEnd
 import com.mccray.heyingtv.segmentKey
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -126,6 +131,8 @@ private class SurfaceState {
     var playing by mutableStateOf(false)
     var intendsToPlay by mutableStateOf(false)
     var buffering by mutableStateOf(true)
+    var reachedEnd by mutableStateOf(false)
+    var awaitingNext by mutableStateOf(false)
     var ended by mutableStateOf(false)
     var finishing by mutableStateOf(false)
     var released by mutableStateOf(false)
@@ -134,6 +141,7 @@ private class SurfaceState {
     var reportingFailed by mutableStateOf(false)
     var position by mutableStateOf(0L)
     var bufferedPosition by mutableLongStateOf(0L)
+    var diskBufferedPosition by mutableLongStateOf(0L)
     var duration by mutableStateOf(0L)
     var seekable by mutableStateOf(false)
     var speedAvailable by mutableStateOf(false)
@@ -144,6 +152,8 @@ private class SurfaceState {
     var videoAspect by mutableFloatStateOf(0f)
     var failureCheckpoint: PlaybackCheckpoint? = null
     var pending: PlaybackCheckpoint? = null
+    var endedBySeek = false
+    var autoNextAttempted = false
     var segmentUndo by mutableStateOf<SegmentJump?>(null)
     var active = true
 }
@@ -192,11 +202,12 @@ internal fun PlaybackSurface(
     var focusedSegmentDock by remember { mutableStateOf(false) }
     val preferences = model.playbackSettings.value
     val preloadScope = rememberCoroutineScope()
+    val reportOrder = remember(client, model) { model.playbackReports(client) }
     val preloader = remember(client) { NextEpisodePreloader(context, client, model.playbackDiskCache, preloadScope) }
     DisposableEffect(preloader) { onDispose { preloader.clear() } }
     val session = remember(client, run.id) {
         PlaybackSession(context, client, run.stream, model.playbackDiskCache, preferences.cacheSize.bytes,
-            preloader.take(run.stream)) { failure ->
+            preloader.take(run.stream), reportOrder) { failure ->
             when (failure) {
                 PlaybackReportFailure.Authentication -> model.playbackAuthenticationFailed(client)
                 PlaybackReportFailure.Network -> if (state.active && model.playback?.id == run.id) state.reportingFailed = true
@@ -246,26 +257,6 @@ internal fun PlaybackSurface(
                 segmentRevision, preferences.autoSkipLocalIntro)
         }
     }
-    val preloadAvailable by rememberUpdatedState(foreground && canAdjustPlayback && state.ready)
-    LaunchedEffect(session, preloadTarget) {
-        val prepare = model::prepareNextEpisode
-        if (preloadTarget == null) {
-            preloader.update(null, false, prepare)
-            return@LaunchedEffect
-        }
-        try {
-            while (!state.released) {
-                val canRead = preloadAvailable && canReadNextEpisode(
-                    preloadSettings.thresholdPercent, player.contentPosition, player.duration,
-                    player.contentBufferedPosition, player.isPlaying, player.playbackParameters.speed,
-                )
-                preloader.update(preloadTarget, canRead, prepare)
-                delay(350)
-            }
-        } finally {
-            preloader.pause()
-        }
-    }
     val queueEnabled = !blocked && !state.finishing && !switching && !rateChanging &&
         !session.checkingWarmStart && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
@@ -281,6 +272,52 @@ internal fun PlaybackSurface(
     val introPass = remember(client, itemId) { PlaybackSegmentPass(PlaybackSegmentCue.SkipIntro) }
     val creditsPass = remember(client, itemId) { PlaybackSegmentPass(PlaybackSegmentCue.SkipCredits) }
     fun segmentPass(kind: PlaybackSegmentKind) = if (kind == PlaybackSegmentKind.Intro) introPass else creditsPass
+    val preloadAvailable by rememberUpdatedState(foreground && canAdjustPlayback && state.ready && !seekingPreview)
+    val canSkipCreditsAhead by rememberUpdatedState(preferences.autoSkipLocalCredits && !modalOpen && !seekingPreview)
+    val creditsAhead by rememberUpdatedState(marks?.credits)
+    LaunchedEffect(session, preloadTarget) {
+        val disk = session.disk
+        if (preloadTarget == null) preloader.update(null, false, 0, model::prepareNextEpisode)
+        if (disk == null && preloadTarget == null) return@LaunchedEffect
+        val diskGate = disk?.let { PlaybackReadAheadGate() }
+        try {
+            while (!state.released) {
+                val position = player.contentPosition
+                val duration = player.duration
+                val speed = player.playbackParameters.speed
+                val mode = when {
+                    !preloadAvailable || player.playbackState != Player.STATE_READY -> PlaybackReadAheadMode.Stopped
+                    player.isPlaying -> PlaybackReadAheadMode.Playing
+                    !player.playWhenReady && player.isCurrentMediaItemSeekable -> PlaybackReadAheadMode.Paused
+                    else -> PlaybackReadAheadMode.Stopped
+                }
+                val playing = mode == PlaybackReadAheadMode.Playing
+                val memory = player.contentBufferedPosition
+                val window = disk?.window
+                val availableUntil = maxOf(memory, window?.endFor(position, memory) ?: 0)
+                val mayLoad = diskGate?.update(position, availableUntil, duration, mode, speed) == true
+                val canRead = preloadTarget != null && canReadNextEpisode(
+                    preloadTarget.settings.thresholdPercent, position, duration, availableUntil, playing, speed,
+                )
+                val freeForNext = preferences.cacheSize.bytes - (window?.bytes ?: 0)
+                preloader.update(preloadTarget, canRead, freeForNext, model::prepareNextEpisode)
+                if (disk != null && mode != PlaybackReadAheadMode.Stopped && duration > 0) {
+                    val autoSkip = creditsPass.shouldSkip(PlaybackSegmentCue.SkipCredits, canSkipCreditsAhead, playing)
+                    val credits = creditsAhead
+                    val landing = playbackCreditsLandingMs(position, availableUntil, duration, credits, autoSkip)
+                    val usefulEnd = playbackUsefulEnd(position, duration, credits, autoSkip, speed)
+                    val stop = if (landing != null && credits != null) minOf(usefulEnd, credits.startMs) else usefulEnd
+                    val reserve = if (canRead) preloader.diskReservation else preloader.warmth.diskBytes
+                    disk.tick(preloadScope, position, memory, duration, stop, landing, reserve,
+                        mayLoad, paused = mode == PlaybackReadAheadMode.Paused)
+                } else disk?.pause()
+                delay(350)
+            }
+        } finally {
+            preloader.pause()
+            disk?.pause()
+        }
+    }
     var segmentCue by remember(segmentKey) { mutableStateOf<PlaybackSegmentCue?>(null) }
     val undoJump = state.segmentUndo
     val hasNextEpisode = next?.playable == true
@@ -389,16 +426,21 @@ internal fun PlaybackSurface(
         }
     }
 
-    fun selectQueueItem(id: String) {
-        if (!queueEnabled) return
-        val checkpoint = session.checkpoint().let { if (state.ended) it.copy(play = true) else it }
+    fun requestQueueItem(id: String, playAfterEnd: Boolean): Boolean {
+        if (!queueEnabled) return false
+        val checkpoint = session.checkpoint().let { if (playAfterEnd) it.copy(play = true) else it }
         val plan = preloader.planFor(run.id, id)
-        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan)) return
+        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan)) return false
         preloader.reserve(plan?.takeIf { model.playbackReplacement?.stream === it.stream })
         if (panel == null) focusRequest = DockTarget.Play
         state.pending = checkpoint
         session.pause()
         touchActivity()
+        return true
+    }
+
+    fun selectQueueItem(id: String) {
+        requestQueueItem(id, playAfterEnd = state.ended)
     }
 
     fun dockModifier(target: DockTarget): Modifier = Modifier
@@ -471,12 +513,10 @@ internal fun PlaybackSurface(
     fun exit() {
         if (state.finishing) return
         state.finishing = true
-        model.cancelPlaybackSwitch(run.id)
+        val position = session.checkpoint().positionMs.takeIf { state.ready && state.seekable && !state.reachedEnd }
         state.released = true
-        session.finish {
-            state.finishing = false
-            if (state.active && model.playback?.id == run.id) model.closePlayback(run.id)
-        }
+        val reports = session.finish()
+        if (state.active) model.closePlayback(run.id, position, reports)
     }
     fun switch(source: String, choice: EmbyTrackChoice) {
         if (!available || switching) return
@@ -516,8 +556,11 @@ internal fun PlaybackSurface(
     fun seekPlayback(position: Long) {
         if (!canSeek) return
         preloader.pause()
+        session.disk?.pause(forSeek = true)
         state.position = position.coerceIn(0, state.duration)
         state.bufferedPosition = state.position
+        state.diskBufferedPosition = 0
+        state.endedBySeek = state.position == state.duration
         player.seekTo(state.position)
         touchActivity()
     }
@@ -620,16 +663,31 @@ internal fun PlaybackSurface(
         }
     }
 
-    fun finishEnded() {
-        if (state.ended || state.released) return
+    suspend fun finishEnded() {
+        if (state.ended || state.released || model.playbackSwitching || model.playbackReplacement != null) return
+        if (!state.autoNextAttempted && state.ready && foreground && !state.endedBySeek &&
+            preloadSettings.thresholdPercent > 0) {
+            val successor = model.playbackQueue.nextAfter(itemId) ?: if (model.playbackQueue.loading) {
+                state.awaitingNext = true
+                try {
+                    awaitPlaybackSuccessor(snapshotFlow { model.playbackQueue }, itemId)
+                } finally {
+                    state.awaitingNext = false
+                }
+            } else null
+            if (state.released || !state.reachedEnd || model.playbackSwitching || model.playbackReplacement != null) return
+            if (successor != null && foreground) {
+                state.autoNextAttempted = true
+                if (requestQueueItem(successor.id, playAfterEnd = true)) return
+            }
+        }
         state.ended = true
         focusRequest = DockTarget.Return
         controls = true
         panel = null
         quickMenu = null
-        state.finishing = true
         state.released = true
-        session.finish { state.finishing = false }
+        session.finish()
     }
 
     val pausedSegmentPosition = if (state.playing) 0L else state.position
@@ -659,7 +717,11 @@ internal fun PlaybackSurface(
             delay(8_000)
             state.segmentUndo = null
         }
-        if (!state.released && !session.checkingWarmStart && player.playbackState == Player.STATE_ENDED) finishEnded()
+    }
+    LaunchedEffect(session, state.reachedEnd, undoJump, session.checkingWarmStart, switching, blocked, foreground) {
+        // Finish outside Media3's event dispatch and use the current queue, not a listener snapshot.
+        if (state.reachedEnd && undoJump == null && !session.checkingWarmStart && !switching && !blocked)
+            finishEnded()
     }
 
     DisposableEffect(session) {
@@ -679,8 +741,11 @@ internal fun PlaybackSurface(
                 if (!valid()) return
                 state.playing = player.isPlaying
                 if (!state.playing) preloader.pause()
+                if (player.playbackState != Player.STATE_READY || player.playWhenReady && !player.isPlaying)
+                    session.disk?.pause()
                 state.intendsToPlay = player.playWhenReady
                 state.buffering = player.playbackState == Player.STATE_BUFFERING
+                state.reachedEnd = player.playbackState == Player.STATE_ENDED
                 state.position = player.currentPosition.coerceAtLeast(0)
                 state.bufferedPosition = player.contentBufferedPosition
                 state.duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
@@ -695,11 +760,12 @@ internal fun PlaybackSurface(
                         introPass.suppress()
                         state.segmentUndo = SegmentJump(PlaybackSegmentKind.Intro, intro.startMs)
                     }
-                    if (foreground && !model.playbackSwitching && model.prompt == null) session.resumeInitially()
                     if (intro == null) return
                 }
                 if (player.playbackState == Player.STATE_READY) {
                     if (player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                        // The first usable source can be a replacement after warm-start recovery.
+                        if (foreground && !model.playbackSwitching && model.prompt == null) session.resumeInitially()
                         if (!state.ready) {
                             state.ready = true
                             session.started()
@@ -716,11 +782,6 @@ internal fun PlaybackSurface(
                         fail(R.string.playback_no_video)
                     }
                 }
-            }
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (!valid() || playbackState != Player.STATE_ENDED) return
-                // Keep the player available briefly if an explicit skip landed at the file end.
-                if (!session.checkingWarmStart && state.segmentUndo == null) finishEnded()
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (valid() && videoSize.height > 0) {
@@ -776,7 +837,7 @@ internal fun PlaybackSurface(
                     state.released = true
                     session.finish()
                     model.playbackAuthenticationFailed(client)
-                } else if (!session.recoverPlaybackRate() && !session.retryWithHdr10BaseLayer(error)) {
+                } else if (!session.recoverDiskWindow(error) && !session.recoverPlaybackRate() && !session.retryWithHdr10BaseLayer(error)) {
                     fail(if (error.errorCode in 4000..4999) R.string.tv_playback_decode_failed else R.string.tv_playback_source_failed,
                         allowFallback = error.errorCode in 2000..5999)
                 }
@@ -810,13 +871,23 @@ internal fun PlaybackSurface(
         if (state.released || state.finishing) return@LaunchedEffect
         if (switching || blocked) {
             if (state.pending == null) state.pending = session.checkpoint()
+            session.disk?.pause()
             session.pause()
         } else state.pending?.let { checkpoint ->
-            if (!checkpoint.play || terminal) state.pending = null
-            else if (foreground) {
-                state.pending = null
-                player.play()
+            when {
+                state.reachedEnd -> state.pending = null
+                !checkpoint.play || terminal -> state.pending = null
+                foreground -> {
+                    state.pending = null
+                    player.play()
+                }
             }
+        }
+    }
+    LaunchedEffect(session, foreground) {
+        if (!foreground) {
+            preloader.pause()
+            session.disk?.pause()
         }
     }
     val replacement = model.playbackReplacement
@@ -824,10 +895,9 @@ internal fun PlaybackSurface(
         if (replacement == null || state.finishing) return@LaunchedEffect
         state.finishing = true
         state.released = true
-        session.finish {
-            if (state.active && model.playback?.id == run.id && model.playbackReplacement?.id == replacement.id)
-                model.commitPlaybackSwitch(run.id, replacement.id)
-        }
+        session.finish()
+        if (state.active && model.playback?.id == run.id && model.playbackReplacement?.id == replacement.id)
+            model.commitPlaybackSwitch(run.id, replacement.id)
     }
     LaunchedEffect(session, controls, modalOpen, terminal, blocked, switching, rateChanging, state.finishing, windowFocused, canSeek,
         focusRequest, input.remoteResumed, playbackButtons, speedEnabled, queueEnabled, captureEnabled, segmentAction != null) {
@@ -886,6 +956,7 @@ internal fun PlaybackSurface(
         while (!state.released && controls && panel == null) {
             state.position = player.currentPosition.coerceAtLeast(0)
             state.bufferedPosition = player.contentBufferedPosition
+            state.diskBufferedPosition = session.disk?.window?.endFor(state.position, state.bufferedPosition) ?: 0
             delay(1_000)
         }
     }
@@ -1052,6 +1123,7 @@ internal fun PlaybackSurface(
                             left = FocusRequester.Cancel
                             right = FocusRequester.Cancel
                         }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
+                        diskBufferedPosition = state.diskBufferedPosition,
                         showRemainingTime = preferences.showRemainingTime,
                         marks = marks,
                         danmakuHeatmap = if (displayDanmaku) danmakuHeatmap else null,
@@ -1237,7 +1309,7 @@ internal fun PlaybackSurface(
                 }
             if (hint != null) PlaybackSeekHint(hint, Modifier.align(Alignment.TopCenter).padding(top = 24.dp), seekThumbnail)
         }
-        if (!terminal && (state.buffering || !state.ready || switching || rateChanging || state.finishing)) {
+        if (!terminal && (state.buffering || !state.ready || switching || rateChanging || state.finishing || state.awaitingNext)) {
             val theme = HeyingTheme.colors
             Row(
                 Modifier.align(Alignment.Center)
@@ -1263,7 +1335,8 @@ internal fun PlaybackSurface(
             model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
             terminal, session, run, host.display,
             onVersion = { choose(PlaybackOptionGroup.VERSION, it) }, onBack = ::closePanel,
-            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue)
+            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue,
+            nextWarmth = { preloader.warmth })
     }
 }
 

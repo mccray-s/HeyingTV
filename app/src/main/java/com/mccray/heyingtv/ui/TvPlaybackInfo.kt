@@ -35,6 +35,8 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.EmbyMethod
 import com.mccray.heyingtv.EmbyStream
+import com.mccray.heyingtv.PlaybackCacheInfo
+import com.mccray.heyingtv.PlaybackDiskStatus
 import com.mccray.heyingtv.PlayerDiagnostics
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.diagnosticToken
@@ -53,6 +55,7 @@ internal fun ColumnScope.PlaybackInfoPanel(
     preloadBytes: Long,
     display: Display?,
     close: () -> Unit,
+    cacheInfo: () -> PlaybackCacheInfo,
 ) {
     val theme = HeyingTheme.colors
     val closeFocus = remember { FocusRequester() }
@@ -64,6 +67,8 @@ internal fun ColumnScope.PlaybackInfoPanel(
         NumberFormat.getNumberInstance().apply { maximumFractionDigits = 3; isGroupingUsed = false }
     }
     var detailsFocused by remember { mutableStateOf(false) }
+    val readCacheInfo by rememberUpdatedState(cacheInfo)
+    var cache by remember(diagnostics) { mutableStateOf(cacheInfo()) }
     val highlighted = detailsFocused && LocalTvInput.current.remote
 
     Row(
@@ -150,6 +155,7 @@ internal fun ColumnScope.PlaybackInfoPanel(
                 stringResource(R.string.playback_info_hdr10_base_layer),
             )
             InfoRow(R.string.playback_info_codec, inputCodec)
+            InfoRow(R.string.playback_info_container, diagnosticToken(input?.containerMimeType))
             InfoRow(R.string.playback_info_resolution, resolution(input?.width ?: 0, input?.height ?: 0))
             InfoRow(R.string.playback_info_frame_rate, frameRate(input?.frameRate?.toDouble(), numbers))
             val signal = when (input?.colorInfo?.colorTransfer) {
@@ -186,6 +192,29 @@ internal fun ColumnScope.PlaybackInfoPanel(
                 stringResource(R.string.tv_playback_preload_megabytes, numbers.format(preloadBytes / 1_048_576.0)),
             )
         }
+        InfoSection(R.string.playback_info_buffer_heading) {
+            fun mib(bytes: Long) = numbers.format(bytes / 1_048_576.0)
+            val memorySeconds = (cache.memoryEndMs - cache.positionMs).coerceAtLeast(0) / 1_000.0
+            InfoRow(R.string.playback_info_buffer_memory, stringResource(R.string.playback_info_buffer_seconds, numbers.format(memorySeconds)))
+            val diskStatus = when (cache.status) {
+                PlaybackDiskStatus.Off -> stringResource(R.string.playback_settings_cache_off)
+                PlaybackDiskStatus.Unsupported -> stringResource(R.string.playback_info_disk_unsupported)
+                PlaybackDiskStatus.Unavailable -> stringResource(R.string.playback_info_disk_unavailable)
+                PlaybackDiskStatus.Available -> stringResource(R.string.tv_playback_preload_megabytes, mib(cache.disk.bytes))
+            }
+            InfoRow(R.string.playback_info_disk_current, diskStatus)
+            val diskEnd = cache.disk.endFor(cache.positionMs, cache.memoryEndMs)
+            if (diskEnd > 0) {
+                val extra = (diskEnd - maxOf(cache.positionMs, cache.memoryEndMs)) / 1_000.0
+                InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_buffer_seconds, numbers.format(extra)))
+            } else if (cache.disk.bytes > 0) {
+                InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_disk_no_timeline))
+            }
+            InfoRow(R.string.playback_info_disk_next,
+                stringResource(R.string.playback_info_disk_next_value, mib(cache.next.diskBytes), stringResource(
+                    if (cache.next.ready) R.string.playback_info_disk_ready else R.string.playback_info_disk_not_ready,
+                )))
+        }
         PlaybackQualityInfo(diagnostics, numbers)
         val context = LocalContext.current
         InfoSection(R.string.tv_playback_device_heading) {
@@ -208,6 +237,7 @@ internal fun ColumnScope.PlaybackInfoPanel(
     LaunchedEffect(diagnostics) {
         while (true) {
             diagnostics.refresh()
+            cache = readCacheInfo()
             delay(1_000)
         }
     }

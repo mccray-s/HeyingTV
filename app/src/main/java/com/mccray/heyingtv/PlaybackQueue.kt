@@ -1,5 +1,9 @@
 package com.mccray.heyingtv
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.withTimeoutOrNull
+
 internal data class PlaybackQueue(
     val items: List<EmbyItem> = emptyList(),
     val loading: Boolean = false,
@@ -9,6 +13,13 @@ internal data class PlaybackQueue(
         val index = items.indexOfFirst { it.id == itemId }
         return if (index < 0) null else items.getOrNull(index + 1)
     }
+}
+
+/** At EOF, a partial queue is not proof that the current episode is last. */
+internal suspend fun awaitPlaybackSuccessor(queue: Flow<PlaybackQueue>, itemId: String,
+    timeoutMs: Long = 4_000,
+): EmbyItem? = withTimeoutOrNull(timeoutMs) {
+    queue.firstOrNull { !it.loading || it.nextAfter(itemId) != null }?.nextAfter(itemId)
 }
 
 /** Queue navigation starts a new episode; an explicit resume is a different action. */

@@ -46,6 +46,7 @@ import androidx.tv.material3.Text
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyItem
 import com.mccray.heyingtv.PlaybackOption
+import com.mccray.heyingtv.NextEpisodeWarmth
 import com.mccray.heyingtv.PlaybackQueue
 import com.mccray.heyingtv.PlaybackRun
 import com.mccray.heyingtv.PlaybackSession
@@ -76,6 +77,7 @@ internal fun PlaybackSidePanel(
     queue: PlaybackQueue,
     onQueueItem: (String) -> Unit,
     onRetryQueue: () -> Unit,
+    nextWarmth: () -> NextEpisodeWarmth,
 ) {
     key(panel) {
         val input = LocalTvInput.current
@@ -138,7 +140,10 @@ internal fun PlaybackSidePanel(
                         PlaybackPanel.Versions -> VersionPanel(versions, busy, notice, terminal, onVersion, dismiss)
                         PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
                             onQueueItem, onRetryQueue, dismiss)
-                        PlaybackPanel.Diagnostics -> PlaybackInfoPanel(session.diagnostics, run.stream, session.preloadBytes, display, dismiss)
+                        PlaybackPanel.Diagnostics -> PlaybackInfoPanel(
+                            session.diagnostics, run.stream, session.preloadBytes, display, dismiss,
+                            cacheInfo = { session.cacheInfo(nextWarmth()) },
+                        )
                     }
                 }
             }

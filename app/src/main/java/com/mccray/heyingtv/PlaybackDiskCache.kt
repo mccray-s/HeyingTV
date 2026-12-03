@@ -1,8 +1,10 @@
 package com.mccray.heyingtv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -16,6 +18,11 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -27,6 +34,13 @@ internal class PlaybackDiskCache private constructor(context: Context) {
     private var cache: SimpleCache? = null
     private var capacity = MaximumBytes
     private var readers = 0
+    private val prefetch = ReentrantLock(true)
+    val ioPriority = PlaybackIoPriority(SystemClock::elapsedRealtime)
+    private val openResources = HashMap<String, Int>()
+    private val memoryInfo by lazy { ActivityManager.MemoryInfo() }
+    private var memoryCheckAt = 0L
+    private val liveWindows = HashSet<String>()
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var provider: StandaloneDatabaseProvider? = null
 
     fun wrap(upstream: DataSource.Factory, stream: EmbyStream, maxBytes: Long): DataSource.Factory {
@@ -36,6 +50,61 @@ internal class PlaybackDiskCache private constructor(context: Context) {
         val videoUri = Uri.parse(stream.url.toString())
         return DataSource.Factory { PlaybackSource(upstream, videoUri, key, limit) }
     }
+
+    fun retainWindow(key: String) {
+        synchronized(lock) { liveWindows.add(key) }
+    }
+
+    fun discardWindow(key: String) {
+        cleanup.launch {
+            writeAhead {
+                synchronized(lock) {
+                    liveWindows.remove(key)
+                    try {
+                        cache?.removeResource(key)
+                    } catch (_: Cache.CacheException) {
+                        // The window key is never reused, including after a restart.
+                    }
+                }
+            }
+        }
+    }
+
+    fun acquireWindow(limit: Long): WindowLease = synchronized(lock) {
+        val storage = obtain(limit.coerceIn(MinimumBytes, MaximumBytes))
+        readers++
+        WindowLease(storage, capacity)
+    }
+
+    inner class WindowLease(val storage: Cache, val limit: Long) : AutoCloseable {
+        override fun close() = synchronized(lock) { readers--; Unit }
+
+        /** Reclaim idle resources before refusing a write, without touching either live window. */
+        fun makeRoom(bytes: Long): Boolean = reclaimPlaybackCacheSpace(storage, limit, bytes,
+            usableBytes = { directory().usableSpace - FreeDiskReserve },
+            discardIdle = { key ->
+                synchronized(lock) {
+                    if (key !in liveWindows && key !in openResources) storage.removeResource(key)
+                }
+            },
+        )
+    }
+
+    /** Called in the speculative writer lane, not on the player or UI thread. */
+    fun hasIdleMemory(): Boolean {
+        val heap = Runtime.getRuntime()
+        if (preloadByteBudget(1, heap.maxMemory(), heap.totalMemory() - heap.freeMemory()) == 0L) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now >= memoryCheckAt) {
+            val manager = application.getSystemService(ActivityManager::class.java) ?: return false
+            manager.getMemoryInfo(memoryInfo)
+            memoryCheckAt = now + 2_000
+        }
+        return !memoryInfo.lowMemory
+    }
+
+    /** One speculative write at a time. Foreground reads never take this lock. */
+    fun <T> writeAhead(block: () -> T): T = prefetch.withLock(block)
 
     suspend fun usageBytes(): Long? = withContext(Dispatchers.IO) {
         synchronized(lock) {
@@ -91,9 +160,15 @@ internal class PlaybackDiskCache private constructor(context: Context) {
         } catch (error: IOException) {
             created.release()
             throw error
+        } catch (error: SQLiteException) {
+            created.release()
+            throw error
         }
         capacity = limit
         cache = created
+        for (key in created.keys) {
+            if (key.startsWith(WindowPrefix) && key !in liveWindows) created.removeResource(key)
+        }
         return created
     }
 
@@ -122,7 +197,11 @@ internal class PlaybackDiskCache private constructor(context: Context) {
                 dataSpec.httpBody != null) return openUpstream(dataSpec)
             val current = synchronized(lock) {
                 try {
-                    obtain(limit).also { readers++; leased = true }
+                    obtain(limit).also {
+                        readers++
+                        openResources[key] = (openResources[key] ?: 0) + 1
+                        leased = true
+                    }
                 } catch (_: IOException) {
                     null
                 } catch (_: SQLiteException) {
@@ -206,6 +285,8 @@ internal class PlaybackDiskCache private constructor(context: Context) {
         private fun releaseLease() {
             if (leased) synchronized(lock) {
                 readers--
+                val remaining = checkNotNull(openResources[key]) - 1
+                if (remaining == 0) openResources.remove(key) else openResources[key] = remaining
                 leased = false
             }
         }
@@ -239,7 +320,23 @@ internal class PlaybackDiskCache private constructor(context: Context) {
         fun get(context: Context): PlaybackDiskCache =
             shared ?: PlaybackDiskCache(context).also { shared = it }
 
-        private const val MinimumBytes = 512L * 1024 * 1024
-        private const val MaximumBytes = 4L * 1024 * 1024 * 1024
+        private const val MinimumBytes = PlaybackCacheSize.StepMiB * 1_048_576L
+        private const val MaximumBytes = PlaybackCacheSize.MaxMiB * 1_048_576L
+        private const val FreeDiskReserve = 64L * 1_048_576L
+        const val WindowPrefix = "episode-window-v1:"
     }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun reclaimPlaybackCacheSpace(storage: Cache, limit: Long, bytes: Long,
+    usableBytes: () -> Long, discardIdle: (String) -> Unit,
+): Boolean {
+    if (bytes > limit) return false
+    fun fits() = storage.cacheSpace <= limit - bytes && usableBytes() >= bytes
+    if (fits()) return true
+    for (key in storage.keys) {
+        discardIdle(key)
+        if (fits()) return true
+    }
+    return false
 }

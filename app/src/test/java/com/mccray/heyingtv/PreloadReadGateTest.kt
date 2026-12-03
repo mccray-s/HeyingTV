@@ -8,6 +8,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -198,6 +199,45 @@ class PreloadReadGateTest {
         }
     }
 
+    @Test fun aForegroundMissCancelsOneSpeculativeBlockAndBrieflyDelaysItsReplacement() {
+        var now = 100L
+        val priority = PlaybackIoPriority { now }
+        var cancelled = 0
+        assertTrue(priority.beginSpeculation { cancelled++ })
+        priority.beginForeground()
+        priority.beginForeground()
+        assertEquals(1, cancelled)
+        priority.endForeground()
+        assertFalse(priority.beginSpeculation { fail("Busy playback admitted speculation") })
+        priority.endForeground()
+        now += 249
+        assertFalse(priority.beginSpeculation { fail("No quiet time yet") })
+        now++
+        assertTrue(priority.beginSpeculation { cancelled++ })
+        priority.endSpeculation()
+        priority.beginForeground()
+        priority.endForeground()
+        assertEquals(1, cancelled)
+    }
+
+    @Test fun aWarmMemoryReaderCannotCompeteWithForegroundButHandoffDoesNotWaitForIdle() {
+        val priority = PlaybackIoPriority { 0L }
+        priority.beginForeground()
+        val gate = PreloadReadGate(2) { priority.idle }
+        gate.setAllowed(true)
+        val worker = Worker { gate.read(DataReader { _, _, length -> length }, ByteArray(4), 0, 4) }
+        try {
+            worker.awaitWaiting(allowTimedWait = true)
+            gate.promote()
+            assertEquals(4, worker.result())
+            assertEquals(0L, gate.bytesRead)
+        } finally {
+            gate.cancel()
+            priority.endForeground()
+            worker.finish()
+        }
+    }
+
     private class Worker<T>(action: () -> T) {
         private val completion = CompletableFuture<T>()
         val thread = Thread {
@@ -213,10 +253,12 @@ class PreloadReadGateTest {
 
         fun result(): T = completion.get(5, TimeUnit.SECONDS)
 
-        fun awaitWaiting() {
+        fun awaitWaiting(allowTimedWait: Boolean = false) {
             // Observe the actual Object.wait barrier, not an arbitrary sleep or scheduling delay.
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (thread.state != Thread.State.WAITING) {
+            while (true) {
+                val state = thread.state
+                if (state == Thread.State.WAITING || allowTimedWait && state == Thread.State.TIMED_WAITING) return
                 if (completion.isDone) {
                     result()
                     fail("Worker completed instead of waiting")

@@ -4,6 +4,7 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -527,7 +528,9 @@ internal class EmbyClient private constructor(
         // Copy is an explicit codec, not AllowVideoStreamCopy (which is only permission).
         val transcode = minimumMethod == EmbyMethod.Transcode
         // Emby publishes the revision on BaseItemDto, not on the PlaybackInfo MediaSourceInfo.
-        val revision = if (diskCacheEnabled && minimumMethod == EmbyMethod.DirectPlay) async { cacheRevision(item.id) } else null
+        val revision = if (diskCacheEnabled && minimumMethod == EmbyMethod.DirectPlay && !forPreload) {
+            async(start = CoroutineStart.LAZY) { cacheRevision(item.id) }
+        } else null
         val body = JSONObject().put("UserId", userId).put("DeviceProfile", profile)
             .put("StartTimeTicks", item.positionMs.coerceIn(0, Long.MAX_VALUE / 10_000) * 10_000)
             .put("IsPlayback", true).put("AutoOpenLiveStream", false)
@@ -561,8 +564,12 @@ internal class EmbyClient private constructor(
             val hls: Boolean
             val container = source.optString("Container").lowercase()
             val remote = source.optBoolean("IsRemote") || container == "strm" ||
+                source.optString("Protocol").let { it.equals("Http", true) || it.equals("Https", true) } ||
                 source.optString("Path").let { it.startsWith("http", true) || it.endsWith(".strm", true) }
             val knownFileContainer = container in progressiveContainers
+            val mime = source.optString("MimeType").substringBefore(';').trim().lowercase()
+            val knownHls = container in setOf("hls", "m3u8") || "mpegurl" in mime
+            val knownProgressive = knownFileContainer || mime in progressiveMimeTypes
             if (minimumMethod == EmbyMethod.DirectPlay &&
                 (source.optBoolean("SupportsDirectPlay") || remote && source.optBoolean("SupportsDirectStream"))) {
                 method = EmbyMethod.DirectPlay
@@ -570,11 +577,20 @@ internal class EmbyClient private constructor(
                 url = endpoint("Videos", item.id, "stream").newBuilder()
                     .addQueryParameter("Static", "true").addQueryParameter("MediaSourceId", id)
                     .addQueryParameter("PlaySessionId", session).addQueryParameter("DeviceId", deviceId).build()
-                val mime = source.optString("MimeType").lowercase()
-                val knownHls = container in setOf("hls", "m3u8") || "mpegurl" in mime
-                val knownProgressive = knownFileContainer || mime.startsWith("video/") && "mpegurl" !in mime
-                // Speculative negotiation must not open an external URL to sniff its format.
-                hls = knownHls || (!forPreload && !knownProgressive && remote && originalMediaClient.probeHls(url) == true)
+                // Only the selected/default ambiguous remote gets a short, header-only check.
+                // Unselected versions retain their rows but must not generate speculative I/O.
+                val probedHls = if (!knownHls && !knownProgressive && remote &&
+                    (!forPreload || sourceId != null || i == 0) &&
+                    !source.optBoolean("IsInfiniteStream") && !source.optBoolean("IsLooping") &&
+                    !source.optBoolean("RequiresOpening") && !source.optBoolean("RequiresClosing") &&
+                    source.stringOrNull("LiveStreamId") == null) {
+                    originalMediaClient.probeHls(url, if (forPreload) 3 else 8)
+                } else null
+                if (forPreload && !knownHls && !knownProgressive && probedHls == null) {
+                    offers.add(EmbyOffer(id, label, null, "此版本需在播放时确认媒体格式"))
+                    continue
+                }
+                hls = knownHls || probedHls == true
             } else {
                 if (forPreload) {
                     offers.add(EmbyOffer(id, label, null, "此版本不能直接播放"))
@@ -630,11 +646,13 @@ internal class EmbyClient private constructor(
             if (selectedSubtitle != null && (method != EmbyMethod.DirectPlay || selectedSubtitle.external) &&
                 !selectedSubtitle.playableAsSidecar) throw EmbyException("此供流方式不能单独加载所选字幕。")
             val cacheKey = if (revision != null && method == EmbyMethod.DirectPlay && !remote && !hls) {
-                playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
+                playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls)
+                    ?: playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
             } else null
-            val preloadEligible = method == EmbyMethod.DirectPlay && !hls && !remote && knownFileContainer &&
-                source.optString("Protocol").equals("File", true) && !source.optBoolean("IsInfiniteStream") &&
-                !source.optBoolean("IsLooping") && source.stringOrNull("LiveStreamId") == null
+            val preloadEligible = method == EmbyMethod.DirectPlay && (knownProgressive || remote || hls) &&
+                !source.optBoolean("IsInfiniteStream") && !source.optBoolean("IsLooping") &&
+                !source.optBoolean("RequiresOpening") && !source.optBoolean("RequiresClosing") &&
+                source.stringOrNull("LiveStreamId") == null
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
                 audioIndex, tracks, choice, cacheKey, preloadEligible, sourceItemId = source.stringOrNull("ItemId"),
@@ -642,7 +660,8 @@ internal class EmbyClient private constructor(
         }
         revision?.cancel()
         if (offers.isEmpty()) throw EmbyException("没有匹配的媒体版本")
-        offers.sortedBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
+        // Don't move an unverified default behind a warmable alternate version.
+        if (forPreload) offers else offers.sortedBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
     }
 
     suspend fun report(stream: EmbyStream, stage: EmbyReportStage, positionMs: Long, paused: Boolean,
@@ -887,25 +906,38 @@ private fun scopedClient(origin: HttpUrl, credentials: Credentials, media: Boole
         chain.proceed(scopedRequest(origin, chain.request(), credentials.token, credentials.identity, media))
     }.build()
 
-private suspend fun OkHttpClient.probeHls(url: HttpUrl): Boolean? = suspendCancellableCoroutine { continuation ->
-    val call = newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
-        .newCall(Request.Builder().url(url).head().build())
-    continuation.invokeOnCancellation { call.cancel() }
-    call.enqueue(object : Callback {
-        override fun onFailure(call: Call, e: IOException) {
-            if (continuation.isActive) {
-                if (e is EmbyMediaAuthenticationException) continuation.resumeWithException(e) else continuation.resume(null)
+private val progressiveMimeTypes = setOf(
+    "video/mp4", "video/x-m4v", "video/quicktime", "video/x-matroska",
+    "video/webm", "video/mp2t", "video/x-msvideo", "video/mpeg",
+)
+
+/** A HEAD confirms only explicit format evidence; a generic successful response proves nothing. */
+private suspend fun OkHttpClient.probeHls(url: HttpUrl, timeoutSeconds: Long = 8): Boolean? =
+    suspendCancellableCoroutine { continuation ->
+        val call = newBuilder().callTimeout(timeoutSeconds, TimeUnit.SECONDS).build()
+            .newCall(Request.Builder().url(url).head().build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) {
+                    if (e is EmbyMediaAuthenticationException) continuation.resumeWithException(e) else continuation.resume(null)
+                }
             }
-        }
-        override fun onResponse(call: Call, response: Response) {
-            val result = response.use {
-                if (!it.isSuccessful) null else "mpegurl" in it.header("Content-Type").orEmpty().lowercase() ||
-                    it.request.url.encodedPath.endsWith(".m3u8", true)
+            override fun onResponse(call: Call, response: Response) {
+                val result = response.use {
+                    val mime = it.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+                    val extension = it.request.url.encodedPath.substringAfterLast('.').lowercase()
+                    when {
+                        !it.isSuccessful -> null
+                        "mpegurl" in mime || extension == "m3u8" -> true
+                        mime in progressiveMimeTypes || extension in progressiveContainers -> false
+                        else -> null
+                    }
+                }
+                if (continuation.isActive) continuation.resume(result)
             }
-            if (continuation.isActive) continuation.resume(result)
-        }
-    })
-}
+        })
+    }
 
 private suspend fun OkHttpClient.copySeekThumbnailArchive(url: HttpUrl, output: OutputStream): Boolean =
     suspendCancellableCoroutine { continuation ->

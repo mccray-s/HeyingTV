@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -121,6 +122,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     val playbackSwitching get() = swap != null
     private var swapJob: Job? = null
     private var resumeRefresh: Job? = null
+    private var reportOrder: Pair<EmbyClient, PlaybackReportOrder>? = null
     private var nextPlaybackId = 1
     private val consentedSources = mutableSetOf<Pair<String, String>>()
 
@@ -652,20 +654,32 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun playbackReports(owner: EmbyClient): PlaybackReportOrder =
+        reportOrder?.takeIf { it.first === owner }?.second
+            ?: PlaybackReportOrder().also { reportOrder = owner to it }
+
     fun playbackAuthenticationFailed(owner: EmbyClient) {
         if (client === owner) expireSession()
     }
 
-    fun closePlayback(runId: Int) {
+    fun closePlayback(runId: Int, positionMs: Long?, reportsDone: Deferred<Unit>) {
         val itemId = playback?.takeIf { it.id == runId }?.stream?.item?.id ?: return
         clearSwap()
         clearPlaybackQueue()
         playback = null
         playbackNotice = null
         consentedSources.clear()
+        if (positionMs != null) {
+            fun update(screen: EmbyRoute) = updateItem(screen, itemId) { it.copy(positionMs = positionMs) }
+            backStack.forEach(::update)
+            update(route)
+        }
         val connected = client ?: return
         resumeRefresh?.cancel()
         resumeRefresh = viewModelScope.launch {
+            // Leave the player immediately; only the authoritative Emby refresh needs the ordered STOP.
+            reportsDone.await()
+            if (client !== connected || playback != null) return@launch
             coroutineScope {
                 val fresh = async {
                     try { connected.details(itemId) }
@@ -1051,6 +1065,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         playback = null
         playbackNotice = null
         consentedSources.clear()
+        reportOrder = null
         resumeRefresh?.cancel()
         resumeRefresh = null
         error = null

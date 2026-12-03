@@ -8,10 +8,11 @@ import java.io.InterruptedIOException
 
 /** A shared, interruptible background-input budget. Only loader workers may call open/read. */
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class PreloadReadGate(private val maxBytes: Long) {
+internal class PreloadReadGate(private val maxBytes: Long, private val networkIdle: (() -> Boolean)? = null) {
     private val monitor = Object()
     private var allowed = false
-    private var promoted = false
+    @Volatile var promoted = false
+        private set
     private var cancelled = false
     private var consumed = 0L
     private var reserved = 0L
@@ -68,6 +69,14 @@ internal class PreloadReadGate(private val maxBytes: Long) {
         }
     }
 
+    /** The foreground interrupted a disk write. Only the warm worker waits. */
+    internal fun awaitRetry() {
+        synchronized(monitor) {
+            checkInterruptedOrCancelled()
+            if (allowed && !promoted) waitForChange(250)
+        }
+    }
+
     /** Kept separate from DataSource so the concurrency contract is JVM-testable without Android. */
     internal fun read(source: DataReader, buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
@@ -101,15 +110,20 @@ internal class PreloadReadGate(private val maxBytes: Long) {
     private fun awaitPermission() {
         while (true) {
             checkInterruptedOrCancelled()
-            if (promoted || (allowed && consumed + reserved < maxBytes)) return
-            try {
-                monitor.wait()
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                throw InterruptedIOException("Preload worker interrupted").apply {
-                    initCause(interrupted)
-                }
-            }
+            if (promoted) return
+            if (allowed && consumed + reserved < maxBytes) {
+                if (networkIdle?.invoke() != false) return
+                waitForChange(250)
+            } else waitForChange()
+        }
+    }
+
+    private fun waitForChange(millis: Long = 0) {
+        try {
+            monitor.wait(millis)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Preload worker interrupted").apply { initCause(interrupted) }
         }
     }
 

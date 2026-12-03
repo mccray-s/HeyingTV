@@ -37,6 +37,8 @@ internal data class PreparedNextEpisode(
         }
 }
 
+internal data class NextEpisodeWarmth(val diskBytes: Long = 0, val ready: Boolean = false)
+
 internal fun canReadNextEpisode(thresholdPercent: Int, positionMs: Long, durationMs: Long,
     bufferedMs: Long, isPlaying: Boolean, speed: Float,
 ): Boolean {
@@ -51,6 +53,16 @@ internal fun preloadByteBudget(requestedBytes: Long, heapLimit: Long, heapUsed: 
     // for those buffers to grow and for the extractor's auxiliary allocations.
     val reserve = maxOf(32 * 1_048_576L, heapLimit / 4)
     return minOf(requestedBytes, (heapLimit - heapUsed.coerceAtLeast(0) - reserve).coerceAtLeast(0) / 2)
+}
+
+/** Only an identified progressive candidate owns shared disk space. */
+internal class NextEpisodeDiskAllocation(private val requiredBytes: Long) {
+    fun reservation(ready: Boolean, committedBytes: Long): Long =
+        if (requiredBytes <= 0) 0 else if (ready) committedBytes.coerceAtLeast(0)
+        else maxOf(requiredBytes, committedBytes)
+
+    fun canRead(freeBytes: Long, ready: Boolean, committedBytes: Long): Boolean =
+        requiredBytes <= 0 || freeBytes >= reservation(ready, committedBytes)
 }
 
 /** Application-thread owner; a prepared source outlives the old playback run only on explicit handoff. */
@@ -68,33 +80,59 @@ internal class NextEpisodePreloader(
     private var attempted = false
     private var allowed = false
     private var reserved = false
+    private var freeDiskBytes = 0L
+    private var allocation: NextEpisodeDiskAllocation? = null
 
-    fun update(next: NextEpisodeTarget?, canRead: Boolean, prepare: suspend (NextEpisodeTarget) -> PreparedNextEpisode?) {
+    val warmth: NextEpisodeWarmth
+        get() = warm?.let { NextEpisodeWarmth(it.disk?.window?.bytes ?: 0, it.ready) } ?: NextEpisodeWarmth()
+
+    val diskReservation: Long
+        get() = warm?.let { allocation?.reservation(it.ready, it.disk?.window?.bytes ?: 0) } ?: 0
+
+    private fun allowWarmReads() {
+        val candidate = warm ?: return
+        candidate.setAllowed(allowed && allocation?.canRead(
+            freeDiskBytes, candidate.ready, candidate.disk?.window?.bytes ?: 0) == true)
+    }
+
+    fun update(next: NextEpisodeTarget?, canRead: Boolean, freeDiskBytes: Long,
+        prepare: suspend (NextEpisodeTarget) -> PreparedNextEpisode?) {
         if (reserved) return
         if (target != next) {
             clear()
             target = next
         }
         allowed = canRead
-        warm?.setAllowed(canRead)
+        this.freeDiskBytes = freeDiskBytes.coerceAtLeast(0)
+        allowWarmReads()
         if (next == null || !canRead || attempted) return
         attempted = true
         job = scope.launch {
             val plan = prepare(next) ?: return@launch
-            if (target != next) return@launch
+            if (target != next || !plan.stream.preloadEligible) return@launch
             val heap = Runtime.getRuntime()
-            val budget = preloadByteBudget(next.settings.maxBytes, heap.maxMemory(), heap.totalMemory() - heap.freeMemory())
-            if (budget == 0L) return@launch
-            val candidate = WarmEpisodeSource(application, client, diskCache, plan, budget)
-            warm = candidate
-            candidate.start(allowed) {
-                if (warm === candidate) {
-                    warm = null
-                    reserved = false
-                    candidate.close()
-                }
+            val budget = preloadByteBudget(NextEpisodeMemoryLimit, heap.maxMemory(), heap.totalMemory() - heap.freeMemory())
+            if (budget > 0) {
+                val diskBudget = playbackNextDiskBudget(next.cacheSize.bytes, NextEpisodeDiskLimit)
+                startWarm(plan, budget, diskBudget.takeUnless { plan.stream.hls } ?: 0)
             }
         }
+    }
+
+    private fun startWarm(plan: PreparedNextEpisode, memoryBudget: Long, diskBudget: Long) {
+        val candidate = WarmEpisodeSource(application, client, diskCache, plan, memoryBudget, diskBudget)
+        warm = candidate
+        allocation = NextEpisodeDiskAllocation(diskBudget)
+        candidate.start(false) {
+            if (warm === candidate && !reserved) {
+                warm = null
+                allocation = null
+                candidate.close()
+                // Sources without verifiable ranges can still warm a small sample queue.
+                if (diskBudget > 0 && target == plan.target) startWarm(plan, memoryBudget, 0)
+            }
+        }
+        allowWarmReads()
     }
 
     fun pause() {
@@ -103,7 +141,7 @@ internal class NextEpisodePreloader(
     }
 
     fun planFor(runId: Int, itemId: String): PreparedNextEpisode? = warm?.plan?.takeIf {
-        !reserved && it.target.runId == runId && it.target.itemId == itemId
+        !reserved && it.stream.preloadEligible && it.target.runId == runId && it.target.itemId == itemId
     }
 
     fun reserve(plan: PreparedNextEpisode?) {
@@ -124,12 +162,14 @@ internal class NextEpisodePreloader(
     fun clear() {
         job?.cancel()
         job = null
+        allocation = null
         warm?.close()
         warm = null
         target = null
         attempted = false
         allowed = false
         reserved = false
+        freeDiskBytes = 0
     }
 }
 
@@ -140,26 +180,30 @@ internal class WarmEpisodeSource(
     diskCache: PlaybackDiskCache,
     val plan: PreparedNextEpisode,
     maxPreloadBytes: Long,
+    val diskBudget: Long,
 ) {
-    private val gate = PreloadReadGate(maxPreloadBytes)
+    private val gate = PreloadReadGate(maxPreloadBytes) { diskCache.ioPriority.idle }
+    val disk = if (!plan.stream.hls && plan.target.cacheSize.bytes > 0) {
+        PlaybackDiskBuffer(client, plan.stream, diskCache, plan.target.cacheSize.bytes, initiallyWarming = true)
+    } else null
     private val media = playbackMediaItem(plan.stream, emptyList())
     val renderers = PlaybackRateRenderers(context)
     private val builder = DefaultPreloadManager.Builder(context) {
-        DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
-            plan.startPositionMs, plan.target.settings.durationMs,
-        )
+        DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(plan.startPositionMs, NextEpisodeStartupMs)
     }.setRenderersFactory(renderers)
-        .setMediaSourceFactory(playbackMediaSourceFactory(client, plan.stream, diskCache, plan.target.cacheSize.bytes, gate))
+        .setMediaSourceFactory(playbackMediaSourceFactory(client, plan.stream, diskCache, 0, gate,
+            disk = disk, warmBudget = diskBudget))
     private val manager = builder.build()
-    private var completed = false
+    var ready = false
+        private set
     val bytesRead: Long get() = gate.bytesRead
 
     fun start(allowed: Boolean, onFailure: () -> Unit) {
         setAllowed(allowed)
         manager.addListener(object : PreloadManagerListener {
             override fun onCompleted(mediaItem: MediaItem) {
-                completed = true
-                gate.setAllowed(false)
+                ready = true
+                setAllowed(false)
             }
             override fun onError(exception: PreloadException) = onFailure()
         })
@@ -167,12 +211,21 @@ internal class WarmEpisodeSource(
         manager.invalidate()
     }
 
-    fun setAllowed(allowed: Boolean) = gate.setAllowed(allowed && !completed)
+    fun setAllowed(allowed: Boolean) {
+        if (allowed && !ready) {
+            disk?.setWarmAllowed(true)
+            gate.setAllowed(true)
+        } else {
+            gate.setAllowed(false)
+            disk?.setWarmAllowed(false)
+        }
+    }
 
     fun buildPlayer(): ExoPlayer = builder.buildExoPlayer(ExoPlayer.Builder(context).setUsePlatformDiagnostics(false))
 
     fun handoff(): MediaSource {
         // The source must remain registered until the player has taken over its media period.
+        disk?.promote()
         gate.promote()
         return checkNotNull(manager.getMediaSource(media))
     }
@@ -180,5 +233,6 @@ internal class WarmEpisodeSource(
     fun close() {
         gate.cancel()
         manager.release()
+        disk?.close()
     }
 }

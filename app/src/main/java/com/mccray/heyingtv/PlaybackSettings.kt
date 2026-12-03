@@ -10,8 +10,9 @@ internal val playbackHideDelays = listOf(3, 5, 8, 10, 0)
 private const val DefaultPreloadThreshold = 80
 private const val PreloadThresholdStep = 5
 internal const val MaxPreloadThreshold = 95
-internal val nextEpisodePreloadDurations = listOf(30, 60, 120, 300)
-internal val nextEpisodePreloadCacheSizes = listOf(32, 64, 128, 256, 512)
+internal const val NextEpisodeDiskLimit = 64L * 1024 * 1024
+internal const val NextEpisodeMemoryLimit = 12L * 1024 * 1024
+internal const val NextEpisodeStartupMs = 1_500L
 
 internal fun stepPreloadThreshold(current: Int, direction: Int): Int =
     if (current == 0) DefaultPreloadThreshold
@@ -19,41 +20,35 @@ internal fun stepPreloadThreshold(current: Int, direction: Int): Int =
 
 private fun Int.isPreloadThreshold(): Boolean = this in 0..MaxPreloadThreshold && this % PreloadThresholdStep == 0
 
-internal data class NextEpisodePreloadPreferences(
-    val thresholdPercent: Int = DefaultPreloadThreshold,
-    val durationSeconds: Int = 30,
-    val cacheMiB: Int = 64,
-) {
-    val durationMs: Long get() = durationSeconds * 1_000L
-    val maxBytes: Long get() = cacheMiB * 1_048_576L
-}
+internal data class NextEpisodePreloadPreferences(val thresholdPercent: Int = DefaultPreloadThreshold)
 
-internal fun NextEpisodePreloadPreferences.normalized(): NextEpisodePreloadPreferences {
-    if (thresholdPercent.isPreloadThreshold() &&
-        durationSeconds in nextEpisodePreloadDurations && cacheMiB in nextEpisodePreloadCacheSizes) return this
-    val defaults = NextEpisodePreloadPreferences()
-    return copy(
-        thresholdPercent = thresholdPercent.takeIf { it.isPreloadThreshold() } ?: defaults.thresholdPercent,
-        durationSeconds = durationSeconds.takeIf { it in nextEpisodePreloadDurations } ?: defaults.durationSeconds,
-        cacheMiB = when (cacheMiB) {
-            16 -> nextEpisodePreloadCacheSizes.first()
-            in nextEpisodePreloadCacheSizes -> cacheMiB
-            else -> defaults.cacheMiB
-        },
-    )
-}
+internal fun NextEpisodePreloadPreferences.normalized(): NextEpisodePreloadPreferences =
+    if (thresholdPercent.isPreloadThreshold()) this else NextEpisodePreloadPreferences()
 
-internal enum class PlaybackCacheSize(val mib: Int) {
-    Off(0), Half(512), One(1024), Two(2048), Four(4096);
-
+@JvmInline
+internal value class PlaybackCacheSize private constructor(val mib: Int) {
+    val index: Int get() = mib / StepMiB
     val bytes: Long get() = mib * 1_048_576L
+
+    companion object {
+        const val StepMiB = 256
+        const val MaxMiB = 4_096
+        const val LastIndex = MaxMiB / StepMiB
+        val Off = PlaybackCacheSize(0)
+        val Default = PlaybackCacheSize(1_024)
+
+        fun fromIndex(index: Int): PlaybackCacheSize = PlaybackCacheSize(index * StepMiB)
+
+        fun fromStored(mib: Int): PlaybackCacheSize =
+            if (mib in 0..MaxMiB && mib % StepMiB == 0) PlaybackCacheSize(mib) else Default
+    }
 }
 
 internal data class PlaybackPreferences(
     val seekStepSeconds: Int = 15,
     val hideAfterSeconds: Int = 5,
     val showRemainingTime: Boolean = false,
-    val cacheSize: PlaybackCacheSize = PlaybackCacheSize.Off,
+    val cacheSize: PlaybackCacheSize = PlaybackCacheSize.Default,
     val nextEpisodePreload: NextEpisodePreloadPreferences = NextEpisodePreloadPreferences(),
     val autoSkipLocalIntro: Boolean = false,
     val autoSkipLocalCredits: Boolean = false,
@@ -68,11 +63,9 @@ internal class PlaybackSettings(context: Context) {
         hideAfterSeconds = prefs.getInt("hide_seconds", defaults.hideAfterSeconds)
             .takeIf { it in playbackHideDelays } ?: defaults.hideAfterSeconds,
         showRemainingTime = prefs.getBoolean("remaining_time", defaults.showRemainingTime),
-        cacheSize = PlaybackCacheSize.entries.firstOrNull { it.mib == prefs.getInt("cache_mib", 0) } ?: defaults.cacheSize,
+        cacheSize = PlaybackCacheSize.fromStored(prefs.getInt("cache_mib", defaults.cacheSize.mib)),
         nextEpisodePreload = NextEpisodePreloadPreferences(
             thresholdPercent = prefs.getInt("next_preload_threshold_percent", defaults.nextEpisodePreload.thresholdPercent),
-            durationSeconds = prefs.getInt("next_preload_duration_seconds", defaults.nextEpisodePreload.durationSeconds),
-            cacheMiB = prefs.getInt("next_preload_cache_mib", defaults.nextEpisodePreload.cacheMiB),
         ).normalized(),
         autoSkipLocalIntro = prefs.getBoolean("auto_skip_local_intro", defaults.autoSkipLocalIntro),
         autoSkipLocalCredits = prefs.getBoolean("auto_skip_local_credits", defaults.autoSkipLocalCredits),
@@ -89,8 +82,7 @@ internal class PlaybackSettings(context: Context) {
             .putBoolean("auto_skip_local_intro", sanitized.autoSkipLocalIntro)
             .putBoolean("auto_skip_local_credits", sanitized.autoSkipLocalCredits)
             .putInt("next_preload_threshold_percent", preload.thresholdPercent)
-            .putInt("next_preload_duration_seconds", preload.durationSeconds)
-            .putInt("next_preload_cache_mib", preload.cacheMiB).apply()
+            .apply()
     }
 
     fun reset() = update(defaults)

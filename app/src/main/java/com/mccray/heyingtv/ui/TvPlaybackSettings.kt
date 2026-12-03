@@ -44,8 +44,6 @@ import com.mccray.heyingtv.PlaybackCacheSize
 import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackSettings
 import com.mccray.heyingtv.R
-import com.mccray.heyingtv.nextEpisodePreloadCacheSizes
-import com.mccray.heyingtv.nextEpisodePreloadDurations
 import com.mccray.heyingtv.playbackHideDelays
 import com.mccray.heyingtv.playbackSeekSteps
 import com.mccray.heyingtv.stepPreloadThreshold
@@ -72,7 +70,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
     val rows = remember(entryFocus) {
-        List(8) { index -> if (index == 0) entryFocus else FocusRequester() }
+        List(6) { index -> if (index == 0) entryFocus else FocusRequester() }
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
@@ -179,46 +177,10 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 modifier = rowFocus(3),
                 accentValue = preloadEnabled,
                 mutedValue = !preloadEnabled,
-                showDivider = true,
             ) { direction ->
                 val current = settings.value
                 settings.update(current.copy(nextEpisodePreload = current.nextEpisodePreload.copy(
                     thresholdPercent = stepPreloadThreshold(current.nextEpisodePreload.thresholdPercent, direction))))
-            }
-            PlaybackChoice(
-                label = R.string.playback_settings_next_preload_duration,
-                value = stringResource(R.string.playback_settings_seconds, preload.durationSeconds),
-                index = nextEpisodePreloadDurations.indexOf(preload.durationSeconds)
-                    .coerceIn(0, nextEpisodePreloadDurations.lastIndex),
-                last = nextEpisodePreloadDurations.lastIndex,
-                modifier = rowFocus(4),
-                mutedValue = !preloadEnabled,
-                showDivider = true,
-            ) { index ->
-                settings.update(
-                    settings.value.copy(
-                        nextEpisodePreload = settings.value.nextEpisodePreload.copy(
-                            durationSeconds = nextEpisodePreloadDurations[index],
-                        )
-                    )
-                )
-            }
-            PlaybackChoice(
-                label = R.string.playback_settings_next_preload_capacity,
-                value = stringResource(R.string.playback_settings_capacity_mb, preload.cacheMiB),
-                index = nextEpisodePreloadCacheSizes.indexOf(preload.cacheMiB)
-                    .coerceIn(0, nextEpisodePreloadCacheSizes.lastIndex),
-                last = nextEpisodePreloadCacheSizes.lastIndex,
-                modifier = rowFocus(5),
-                mutedValue = !preloadEnabled,
-            ) { index ->
-                settings.update(
-                    settings.value.copy(
-                        nextEpisodePreload = settings.value.nextEpisodePreload.copy(
-                            cacheMiB = nextEpisodePreloadCacheSizes[index],
-                        )
-                    )
-                )
             }
             PlaybackSettingsNote(stringResource(R.string.playback_settings_next_preload_note))
         }
@@ -227,22 +189,22 @@ internal fun ColumnScope.PlaybackSettingsContent(
         Column(Modifier.fillMaxWidth()) {
             val size = preferences.cacheSize
             val cacheEnabled = size != PlaybackCacheSize.Off
-            val capacity = when (size) {
-                PlaybackCacheSize.Off -> stringResource(R.string.playback_settings_cache_off)
-                PlaybackCacheSize.Half -> stringResource(R.string.playback_settings_capacity_mb, size.mib)
-                else -> stringResource(R.string.playback_settings_capacity_gb, size.mib / 1024)
+            val capacity = when {
+                !cacheEnabled -> stringResource(R.string.playback_settings_cache_off)
+                size.mib % 1024 == 0 -> stringResource(R.string.playback_settings_capacity_gb, size.mib / 1024)
+                else -> stringResource(R.string.playback_settings_capacity_mb, size.mib)
             }
             SettingsSectionHeader(stringResource(R.string.playback_settings_cache))
             PlaybackChoice(
                 label = R.string.playback_settings_capacity,
                 value = capacity,
-                index = size.ordinal,
-                last = PlaybackCacheSize.entries.lastIndex,
-                modifier = rowFocus(6),
+                index = size.index,
+                last = PlaybackCacheSize.LastIndex,
+                modifier = rowFocus(4),
                 accentValue = cacheEnabled,
                 mutedValue = !cacheEnabled,
             ) { index ->
-                settings.update(settings.value.copy(cacheSize = PlaybackCacheSize.entries[index]))
+                settings.update(settings.value.copy(cacheSize = PlaybackCacheSize.fromIndex(index)))
             }
             Spacer(Modifier.height(10.dp))
             val used = usage
@@ -338,7 +300,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 value = stringResource(if (auto) R.string.playback_settings_local_intro_on else R.string.playback_settings_local_intro_off),
                 index = if (auto) 1 else 0,
                 last = 1,
-                modifier = rowFocus(7),
+                modifier = rowFocus(5),
             ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
         }
         Spacer(Modifier.height(4.dp))
