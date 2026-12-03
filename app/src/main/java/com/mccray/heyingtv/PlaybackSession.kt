@@ -156,6 +156,8 @@ internal class PlaybackSession(
     private val renderers = preloaded?.renderers ?: PlaybackRateRenderers(context.applicationContext)
     val player: ExoPlayer
     val preloadBytes: Long get() = preloaded?.bytesRead ?: 0
+    var checkingWarmStart by mutableStateOf(preloaded?.plan?.candidateIntro != null)
+        private set
     var view: PlayerView? = null
     private val reports = PlaybackReports(client, stream, failed)
     private val clock = CoroutineScope(Job() + Dispatchers.Main.immediate)
@@ -193,13 +195,27 @@ internal class PlaybackSession(
         if (closed || prepared) return
         prepared = true
         diagnostics.begin()
-        waitingForInitialResume = !play && resumeOnFirstForeground
+        waitingForInitialResume = resumeOnFirstForeground || (play && checkingWarmStart)
         trackState.prepare(player)
-        val start = stream.startPositionMs.coerceAtLeast(0)
+        val start = preloaded?.plan?.startPositionMs ?: stream.startPositionMs.coerceAtLeast(0)
         if (preloaded == null) player.setMediaItem(playbackMediaItem(stream, trackState.mediaSubtitles()), start)
         else player.setMediaSource(preloaded.handoff(), start)
-        player.playWhenReady = play
+        player.playWhenReady = play && !checkingWarmStart
         player.prepare()
+    }
+
+    fun confirmWarmStart(segmentRevision: Int, autoSkipIntro: Boolean): PlaybackSegment? {
+        if (!checkingWarmStart) return null
+        val intro = preloaded?.plan?.confirmIntro(
+            player.duration, player.playbackState == Player.STATE_READY && player.isCurrentMediaItemSeekable,
+            segmentRevision, autoSkipIntro,
+        )
+        checkingWarmStart = false
+        if (intro == null) {
+            player.setMediaItem(playbackMediaItem(stream, trackState.mediaSubtitles()), stream.startPositionMs)
+            player.prepare()
+        }
+        return intro
     }
 
     /** Called after READY with selected video and after observing the actual tracks. */
@@ -224,10 +240,12 @@ internal class PlaybackSession(
         rateSwitch?.previousRate ?: player.playbackParameters.speed,
     )
 
-    fun checkpoint(play: Boolean = finalCheckpoint?.play ?: player.playWhenReady): PlaybackCheckpoint {
+    fun checkpoint(
+        play: Boolean = finalCheckpoint?.play ?: (player.playWhenReady || checkingWarmStart && waitingForInitialResume),
+    ): PlaybackCheckpoint {
         finalCheckpoint?.let { return it.copy(play = play) }
         return PlaybackCheckpoint(
-            positionMs = player.currentPosition.coerceAtLeast(0),
+            positionMs = if (checkingWarmStart) stream.startPositionMs else player.currentPosition.coerceAtLeast(0),
             play = play && player.playbackState != Player.STATE_ENDED,
             sourceId = stream.sourceId,
             method = stream.method,
@@ -273,7 +291,7 @@ internal class PlaybackSession(
     }
 
     fun resumeInitially() {
-        if (!closed && waitingForInitialResume) {
+        if (!closed && !checkingWarmStart && waitingForInitialResume) {
             waitingForInitialResume = false
             player.play()
         }

@@ -12,16 +12,16 @@ internal fun PlaybackSegmentMarks.cueAt(positionMs: Long, hasNextEpisode: Boolea
 private fun PlaybackSegment.contains(positionMs: Long): Boolean =
     positionMs >= startMs && endMs?.let { positionMs < it } == true
 
-/** One logical playback of an item, including re-streams and local track changes. */
-internal class PlaybackIntroPass {
+/** One pass of a segment during logical playback, including re-streams and local track changes. */
+internal class PlaybackSegmentPass(private val target: PlaybackSegmentCue) {
     private var suppressed = false
 
     fun shouldSkip(cue: PlaybackSegmentCue?, enabled: Boolean, playing: Boolean): Boolean =
-        !suppressed && enabled && playing && cue == PlaybackSegmentCue.SkipIntro
+        !suppressed && enabled && playing && cue == target
 
-    fun onUserSeek(fromMs: Long, targetMs: Long, intro: PlaybackSegment?) {
-        val end = intro?.endMs ?: return
-        if (intro.contains(targetMs) || (targetMs < fromMs && targetMs < end)) suppress()
+    fun onUserSeek(fromMs: Long, targetMs: Long, segment: PlaybackSegment?) {
+        val end = segment?.endMs ?: return
+        if (segment.contains(targetMs) || (targetMs < fromMs && fromMs >= segment.startMs && targetMs < end)) suppress()
     }
 
     fun suppress() { suppressed = true }

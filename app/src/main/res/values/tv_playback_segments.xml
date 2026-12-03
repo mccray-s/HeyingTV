@@ -28,4 +28,12 @@
     <string name="segments_confirm_delete">再次确认删除</string>
     <string name="segments_delete_confirmation">再次按确认删除此标记；移开焦点可取消。</string>
     <string name="segments_auto_skip_intro">自动跳过片头</string>
+    <string name="segments_auto_skip_credits">自动跳过片尾</string>
+    <string name="segments_scope">标记范围</string>
+    <string name="segments_scope_episode">仅本集</string>
+    <string name="segments_scope_season">本季</string>
+    <string name="segments_scope_series">整部剧</string>
+    <string name="segments_scope_hint">选择接下来要标记或修改的范围。共享标记沿用时间，不识别画面；片尾按距播放结束的时间对齐。</string>
+    <string name="segments_effective_range">当前播放 · %1$s</string>
+    <string name="segments_timeline_range">%1$s %2$s</string>
 </resources>

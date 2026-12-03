@@ -17,9 +17,25 @@ internal data class NextEpisodeTarget(
     val itemId: String,
     val settings: NextEpisodePreloadPreferences,
     val cacheSize: PlaybackCacheSize,
+    val segmentRevision: Int,
+    val autoSkipIntro: Boolean,
 )
 
-internal data class PreparedNextEpisode(val target: NextEpisodeTarget, val stream: EmbyStream, val offers: List<EmbyOffer>)
+internal data class PreparedNextEpisode(
+    val target: NextEpisodeTarget,
+    val stream: EmbyStream,
+    val offers: List<EmbyOffer>,
+    val candidateIntro: PlaybackSegment?,
+) {
+    val startPositionMs get() = candidateIntro?.endMs ?: stream.startPositionMs
+
+    fun confirmIntro(durationMs: Long, seekable: Boolean, segmentRevision: Int, autoSkipIntro: Boolean): PlaybackSegment? =
+        candidateIntro?.takeIf {
+            // The exact frame range and episode override are keyed by duration. A near match isn't sufficient.
+            seekable && autoSkipIntro && segmentRevision == target.segmentRevision &&
+                durationMs == stream.sourceDurationMs
+        }
+}
 
 internal fun canReadNextEpisode(thresholdPercent: Int, positionMs: Long, durationMs: Long,
     bufferedMs: Long, isPlaying: Boolean, speed: Float,
@@ -130,7 +146,7 @@ internal class WarmEpisodeSource(
     val renderers = PlaybackRateRenderers(context)
     private val builder = DefaultPreloadManager.Builder(context) {
         DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(
-            plan.stream.startPositionMs, plan.target.settings.durationMs,
+            plan.startPositionMs, plan.target.settings.durationMs,
         )
     }.setRenderersFactory(renderers)
         .setMediaSourceFactory(playbackMediaSourceFactory(client, plan.stream, diskCache, plan.target.cacheSize.bytes, gate))

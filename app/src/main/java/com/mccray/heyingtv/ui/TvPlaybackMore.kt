@@ -50,6 +50,7 @@ import androidx.tv.material3.Text
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackSegmentMarks
+import com.mccray.heyingtv.PlaybackSegmentScope
 import com.mccray.heyingtv.R
 
 internal const val MoreOptionSegments = "segments"
@@ -58,6 +59,7 @@ internal const val MoreOptionVersions = "versions"
 private sealed interface MorePage {
     data object Root : MorePage
     data object Segments : MorePage
+    data object SegmentScope : MorePage
     data class SegmentDetail(val kind: PlaybackSegmentKind) : MorePage
 }
 
@@ -71,12 +73,18 @@ internal fun PlaybackMorePopover(
     selectedVersion: String?,
     initialFocusId: String?,
     marks: PlaybackSegmentMarks?,
+    effectiveMarks: PlaybackSegmentMarks?,
+    scopes: List<PlaybackSegmentScope>,
+    selectedScope: PlaybackSegmentScope,
+    onSelectScope: (PlaybackSegmentScope) -> Unit,
     durationMs: Long,
     currentPosition: () -> Long,
     saving: Boolean,
     segmentNotice: String?,
     autoSkipLocalIntro: Boolean,
     onToggleAutoSkipIntro: () -> Unit,
+    autoSkipLocalCredits: Boolean,
+    onToggleAutoSkipCredits: () -> Unit,
     onStartSegment: (PlaybackSegmentKind) -> Unit,
     onEndSegment: (PlaybackSegmentKind) -> Unit,
     onDeleteSegment: (PlaybackSegmentKind) -> Unit,
@@ -87,6 +95,7 @@ internal fun PlaybackMorePopover(
     var page by remember { mutableStateOf<MorePage>(MorePage.Root) }
     var rootFocusId by remember(initialFocusId) { mutableStateOf(initialFocusId) }
     var segmentReturnTo by remember { mutableStateOf<PlaybackSegmentKind?>(null) }
+    var returnToScope by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(false) }
     val closeAll by rememberUpdatedState(onDismiss)
 
@@ -99,6 +108,10 @@ internal fun PlaybackMorePopover(
 
     fun stepBack() {
         when (val current = page) {
+            MorePage.SegmentScope -> {
+                returnToScope = true
+                page = MorePage.Segments
+            }
             is MorePage.SegmentDetail -> {
                 onClearSegmentNotice()
                 segmentReturnTo = current.kind
@@ -118,6 +131,7 @@ internal fun PlaybackMorePopover(
         if (!showSegments && page != MorePage.Root) {
             onClearSegmentNotice()
             segmentReturnTo = null
+            returnToScope = false
             if (showVersions) {
                 rootFocusId = MoreOptionVersions
                 page = MorePage.Root
@@ -165,6 +179,7 @@ internal fun PlaybackMorePopover(
                             onClearSegmentNotice()
                             rootFocusId = MoreOptionSegments
                             segmentReturnTo = null
+                            returnToScope = false
                             page = MorePage.Segments
                         }
                         MoreOptionVersions -> {
@@ -175,8 +190,18 @@ internal fun PlaybackMorePopover(
                 },
                 onClose = ::dismissPopup,
             )
-            MorePage.Segments, is MorePage.SegmentDetail -> PlaybackSegmentsMenuContent(
+            MorePage.Segments, MorePage.SegmentScope, is MorePage.SegmentDetail -> PlaybackSegmentsMenuContent(
                 marks = marks,
+                effectiveMarks = effectiveMarks,
+                scopes = scopes,
+                selectedScope = selectedScope,
+                pickingScope = current == MorePage.SegmentScope,
+                returnToScope = returnToScope,
+                onOpenScope = { page = MorePage.SegmentScope },
+                onSelectScope = {
+                    onSelectScope(it)
+                    stepBack()
+                },
                 durationMs = durationMs,
                 currentPosition = currentPosition,
                 detail = (current as? MorePage.SegmentDetail)?.kind,
@@ -185,8 +210,11 @@ internal fun PlaybackMorePopover(
                 notice = segmentNotice,
                 autoSkipLocalIntro = autoSkipLocalIntro,
                 onToggleAutoSkipIntro = onToggleAutoSkipIntro,
+                autoSkipLocalCredits = autoSkipLocalCredits,
+                onToggleAutoSkipCredits = onToggleAutoSkipCredits,
                 onDetail = { kind ->
                     onClearSegmentNotice()
+                    returnToScope = false
                     page = MorePage.SegmentDetail(kind)
                 },
                 onStart = onStartSegment,

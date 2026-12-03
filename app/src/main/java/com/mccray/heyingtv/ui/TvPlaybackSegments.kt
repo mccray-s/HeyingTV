@@ -58,10 +58,20 @@ import androidx.tv.material3.Text
 import com.mccray.heyingtv.PlaybackSegment
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackSegmentMarks
+import com.mccray.heyingtv.PlaybackSegmentScope
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.delay
 
-private enum class SegmentTarget { Back, Primary, Intro, Credits, AutoSkipIntro, Start, End, Delete }
+private enum class SegmentTarget {
+    Back, Primary, Scope, Episode, Season, Series, Intro, Credits, AutoSkipIntro, AutoSkipCredits, Start, End, Delete,
+}
+
+private val PlaybackSegmentScope.target: SegmentTarget
+    get() = when (this) {
+        PlaybackSegmentScope.Episode -> SegmentTarget.Episode
+        PlaybackSegmentScope.Season -> SegmentTarget.Season
+        PlaybackSegmentScope.Series -> SegmentTarget.Series
+    }
 
 private val segmentCheckBoxShape = RoundedCornerShape(4.dp)
 
@@ -69,6 +79,13 @@ private val segmentCheckBoxShape = RoundedCornerShape(4.dp)
 @Composable
 internal fun ColumnScope.PlaybackSegmentsMenuContent(
     marks: PlaybackSegmentMarks?,
+    effectiveMarks: PlaybackSegmentMarks?,
+    scopes: List<PlaybackSegmentScope>,
+    selectedScope: PlaybackSegmentScope,
+    pickingScope: Boolean,
+    returnToScope: Boolean,
+    onOpenScope: () -> Unit,
+    onSelectScope: (PlaybackSegmentScope) -> Unit,
     durationMs: Long,
     currentPosition: () -> Long,
     detail: PlaybackSegmentKind?,
@@ -77,6 +94,8 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
     notice: String?,
     autoSkipLocalIntro: Boolean,
     onToggleAutoSkipIntro: () -> Unit,
+    autoSkipLocalCredits: Boolean,
+    onToggleAutoSkipCredits: () -> Unit,
     onDetail: (PlaybackSegmentKind) -> Unit,
     onStart: (PlaybackSegmentKind) -> Unit,
     onEnd: (PlaybackSegmentKind) -> Unit,
@@ -84,7 +103,7 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
     onBack: () -> Unit,
 ) {
     val theme = HeyingTheme.colors
-    key(detail) {
+    key(detail, pickingScope) {
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         val requesters = remember { SegmentTarget.entries.associateWith { FocusRequester() } }
         var focused by remember { mutableStateOf<SegmentTarget?>(null) }
@@ -93,16 +112,20 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
         var confirmDelete by remember(segment) { mutableStateOf(false) }
         val loaded = marks != null
         val hasStart = segment != null
-        val eligible = remember(detail, loaded, hasStart) {
+        val eligible = remember(detail, loaded, hasStart, pickingScope, scopes) {
             buildList {
                 add(SegmentTarget.Back)
-                if (detail == null) {
+                if (pickingScope) {
+                    scopes.forEach { add(it.target) }
+                } else if (detail == null) {
                     if (loaded) {
                         add(SegmentTarget.Primary)
+                        if (scopes.size > 1) add(SegmentTarget.Scope)
                         add(SegmentTarget.Intro)
                         add(SegmentTarget.Credits)
                     }
                     add(SegmentTarget.AutoSkipIntro)
+                    add(SegmentTarget.AutoSkipCredits)
                 } else if (loaded) {
                     add(SegmentTarget.Start)
                     if (hasStart) {
@@ -148,7 +171,7 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
             modifier = targetModifier(SegmentTarget.Back),
             minHeight = 42.dp,
         ) { lit ->
-            if (detail == null) {
+            if (detail == null && !pickingScope) {
                 Icon(
                     painterResource(R.drawable.ic_playback_segments),
                     contentDescription = null,
@@ -177,13 +200,16 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                     tint = if (lit) theme.primary else theme.onSurface.copy(alpha = 0.88f),
                 )
                 Text(
-                    segmentKindLabel(detail),
+                    if (detail != null) segmentKindLabel(detail) else stringResource(R.string.segments_scope),
                     Modifier.weight(1f),
                     fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (detail != null && scopes.size > 1) {
+                    Text(segmentScopeLabel(selectedScope), color = theme.primary, fontSize = 13.sp)
+                }
             }
         }
 
@@ -197,7 +223,28 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                 .padding(top = 2.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (detail == null) {
+            if (pickingScope) {
+                scopes.forEach { scope ->
+                    val selected = scope == selectedScope
+                    PlaybackSurfaceRow(
+                        onClick = { onSelectScope(scope) },
+                        modifier = targetModifier(scope.target),
+                        selected = selected,
+                        minHeight = 44.dp,
+                    ) { lit ->
+                        Text(
+                            segmentScopeLabel(scope), Modifier.weight(1f), fontSize = 15.sp,
+                            fontWeight = if (lit || selected) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                        if (selected) Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = theme.primary)
+                    }
+                }
+                Text(
+                    stringResource(R.string.segments_scope_hint),
+                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    fontSize = 12.sp, lineHeight = 17.sp, color = theme.muted,
+                )
+            } else if (detail == null) {
                 if (marks == null) {
                     Text(
                         stringResource(R.string.segments_loading),
@@ -260,6 +307,21 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                         }
                     }
 
+                    if (scopes.size > 1) {
+                        PlaybackSurfaceRow(
+                            onClick = onOpenScope,
+                            modifier = targetModifier(SegmentTarget.Scope, onOpenScope),
+                            minHeight = 44.dp,
+                        ) { lit ->
+                            Text(stringResource(R.string.segments_scope), Modifier.weight(1f), fontSize = 15.sp)
+                            Text(segmentScopeLabel(selectedScope), color = theme.primary, fontSize = 13.sp)
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp),
+                                tint = if (lit) theme.primary else theme.muted,
+                            )
+                        }
+                    }
+
                     Spacer(
                         Modifier.fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -269,7 +331,8 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
 
                     PlaybackSegmentKind.entries.forEach { kind ->
                         val currentMark = marks.get(kind)
-                        val marked = currentMark != null
+                        val playbackMark = effectiveMarks?.get(kind)
+                        val marked = currentMark != null || playbackMark != null
                         val target = if (kind == PlaybackSegmentKind.Intro) SegmentTarget.Intro else SegmentTarget.Credits
                         PlaybackSurfaceRow(
                             onClick = { onDetail(kind) },
@@ -285,7 +348,9 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    segmentTimeLabel(currentMark),
+                                    if (currentMark != playbackMark && playbackMark != null)
+                                        stringResource(R.string.segments_effective_range, segmentTimeLabel(playbackMark))
+                                    else segmentTimeLabel(currentMark),
                                     color = if (marked) theme.primary else theme.muted,
                                     fontSize = 12.sp,
                                     maxLines = 1,
@@ -310,42 +375,14 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                         .background(theme.hairline)
                 )
 
-                PlaybackSurfaceRow(
-                    onClick = onToggleAutoSkipIntro,
-                    modifier = targetModifier(SegmentTarget.AutoSkipIntro),
-                    selected = autoSkipLocalIntro,
-                    minHeight = 44.dp,
-                ) { lit ->
-                    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                        if (autoSkipLocalIntro) {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                Modifier.size(18.dp),
-                                tint = theme.primary,
-                            )
-                        } else {
-                            Box(
-                                Modifier
-                                    .size(15.dp)
-                                    .clip(segmentCheckBoxShape)
-                                    .border(
-                                        1.5.dp,
-                                        if (lit) theme.onSurface.copy(alpha = 0.68f) else theme.muted.copy(alpha = 0.48f),
-                                        segmentCheckBoxShape,
-                                    )
-                            )
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.segments_auto_skip_intro),
-                        Modifier.weight(1f),
-                        fontSize = 15.sp,
-                        fontWeight = if (lit || autoSkipLocalIntro) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                SegmentToggle(
+                    R.string.segments_auto_skip_intro, autoSkipLocalIntro, onToggleAutoSkipIntro,
+                    targetModifier(SegmentTarget.AutoSkipIntro),
+                )
+                SegmentToggle(
+                    R.string.segments_auto_skip_credits, autoSkipLocalCredits, onToggleAutoSkipCredits,
+                    targetModifier(SegmentTarget.AutoSkipCredits),
+                )
             } else if (marks == null) {
                 Text(
                     stringResource(R.string.segments_loading),
@@ -495,8 +532,10 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
         LaunchedEffect(windowFocused, eligible) {
             if (!initialized || (focused != null && focused !in eligible)) {
                 val initial = when {
+                    pickingScope -> selectedScope.target
                     !loaded -> SegmentTarget.Back
                     detail != null -> SegmentTarget.Start
+                    returnToScope && scopes.size > 1 -> SegmentTarget.Scope
                     returnTo == PlaybackSegmentKind.Intro -> SegmentTarget.Intro
                     returnTo == PlaybackSegmentKind.Credits -> SegmentTarget.Credits
                     else -> SegmentTarget.Primary
@@ -511,12 +550,41 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
 }
 
 @Composable
-private fun segmentKindLabel(kind: PlaybackSegmentKind): String = stringResource(
+private fun SegmentToggle(label: Int, checked: Boolean, onToggle: () -> Unit, modifier: Modifier) {
+    val theme = HeyingTheme.colors
+    PlaybackSurfaceRow(onClick = onToggle, modifier = modifier, selected = checked, minHeight = 44.dp) { lit ->
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            if (checked) Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = theme.primary)
+            else Box(
+                Modifier.size(15.dp).border(
+                    1.5.dp,
+                    if (lit) theme.onSurface.copy(alpha = 0.68f) else theme.muted.copy(alpha = 0.48f),
+                    segmentCheckBoxShape,
+                )
+            )
+        }
+        Text(
+            stringResource(label), Modifier.weight(1f), fontSize = 15.sp,
+            fontWeight = if (lit || checked) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun segmentScopeLabel(scope: PlaybackSegmentScope): String = stringResource(when (scope) {
+    PlaybackSegmentScope.Episode -> R.string.segments_scope_episode
+    PlaybackSegmentScope.Season -> R.string.segments_scope_season
+    PlaybackSegmentScope.Series -> R.string.segments_scope_series
+})
+
+@Composable
+internal fun segmentKindLabel(kind: PlaybackSegmentKind): String = stringResource(
     if (kind == PlaybackSegmentKind.Intro) R.string.segments_intro else R.string.segments_credits,
 )
 
 @Composable
-private fun segmentTimeLabel(segment: PlaybackSegment?): String = when {
+internal fun segmentTimeLabel(segment: PlaybackSegment?): String = when {
     segment == null -> stringResource(R.string.segments_not_set)
     segment.endMs == null -> stringResource(R.string.segments_start_only, clock(segment.startMs))
     else -> stringResource(R.string.segments_range, clock(segment.startMs), clock(segment.endMs))

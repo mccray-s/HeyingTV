@@ -91,6 +91,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     val appearance = AppearanceSettings(application)
     val danmaku = DanmakuSettings(application)
     val playbackSettings = PlaybackSettings(application)
+    val playbackSegments = PlaybackSegmentStore(application)
     private val libraryPreferences = LibraryBrowsePreferences(application)
     val playbackDiskCache = PlaybackDiskCache.get(application)
     var client by mutableStateOf<EmbyClient?>(null)
@@ -491,6 +492,9 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice()), fallback = false, recover = false, item = start)
         swap = pending
         if (prepared != null && prepared.target.runId == runId && prepared.target.itemId == itemId &&
+            prepared.target.segmentRevision == playbackSegments.revision &&
+            prepared.target.autoSkipIntro == playbackSettings.value.autoSkipLocalIntro &&
+            (prepared.candidateIntro == null || checkpoint.play) &&
             prepared.stream.startPositionMs == start.positionMs && playbackQueue.nextAfter(active.stream.item.id)?.id == itemId) {
             playbackNotice = null
             pending.offers = prepared.offers
@@ -511,9 +515,15 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             return null
         }
         val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible } ?: return null
-        if (client !== connected || playback?.id != target.runId ||
+        val candidateIntro = if (target.autoSkipIntro && stream.sourceDurationMs > 0) {
+            val key = next.segmentKey(connected.danmakuNamespace, stream.sourceId, stream.sourceDurationMs)
+            playbackSegments.load(key).resolve(key.durationMs).preloadIntro(enabled = true)
+                ?.takeIf { requireNotNull(it.endMs) < key.durationMs }
+        } else null
+        if (client !== connected || playback?.id != target.runId || playbackSegments.revision != target.segmentRevision ||
+            playbackSettings.value.autoSkipLocalIntro != target.autoSkipIntro ||
             playbackQueue.nextAfter(active.stream.item.id)?.id != target.itemId) return null
-        return PreparedNextEpisode(target, stream, offers)
+        return PreparedNextEpisode(target, stream, offers, candidateIntro)
     }
 
     fun retryPlaybackQueue() {

@@ -61,6 +61,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mccray.heyingtv.R
+import com.mccray.heyingtv.PlaybackSegmentKind
+import com.mccray.heyingtv.PlaybackSegmentMarks
 
 private val playheadRadius = 5.dp
 private val heatmapTrackWidth = 6.dp
@@ -173,6 +175,7 @@ internal fun PlaybackTimeline(
     bufferedPosition: Long,
     seekStepSeconds: Int,
     showRemainingTime: Boolean,
+    marks: PlaybackSegmentMarks?,
     danmakuHeatmap: FloatArray?,
     showSeekHint: Boolean,
     currentPosition: () -> Long,
@@ -201,6 +204,12 @@ internal fun PlaybackTimeline(
     val primaryColor = theme.primary
     val focusIvory = theme.focusIvory
     val heatmapLayer = remember(danmakuHeatmap) { danmakuHeatmap?.let(::drawDanmakuHeatmap) ?: Modifier }
+    val introDescription = marks?.intro?.let {
+        stringResource(R.string.segments_timeline_range, segmentKindLabel(PlaybackSegmentKind.Intro), segmentTimeLabel(it))
+    }
+    val creditsDescription = marks?.credits?.let {
+        stringResource(R.string.segments_timeline_range, segmentKindLabel(PlaybackSegmentKind.Credits), segmentTimeLabel(it))
+    }
 
     DisposableEffect(preview, available, duration) {
         if (!available) preview.cancel()
@@ -218,6 +227,8 @@ internal fun PlaybackTimeline(
                 append("$time / $total")
                 if (remainingDescription != null) append(" · $remainingDescription")
                 if (targetTime != null) append(" · $targetTime")
+                if (introDescription != null) append(" · $introDescription")
+                if (creditsDescription != null) append(" · $creditsDescription")
             }
             if (available) {
                 if (target != null || hasCurrent) {
@@ -293,6 +304,18 @@ internal fun PlaybackTimeline(
                         drawLine(bufferColor, played, marker(buffered), trackWidth, cap = StrokeCap.Round)
                     }
                     if (current > 0) drawLine(playedColor, start, played, trackWidth, cap = StrokeCap.Round)
+                }
+                if (bounded) {
+                    fun drawMark(positionMs: Long?, color: Color) {
+                        if (positionMs == null) return
+                        val position = marker(positionMs)
+                        drawCircle(Color.Black.copy(alpha = .84f), 4.dp.toPx(), position)
+                        drawCircle(color, 3.dp.toPx(), position)
+                    }
+                    drawMark(marks?.intro?.startMs, focusIvory)
+                    drawMark(marks?.credits?.startMs, primaryColor)
+                }
+                if (bounded && hasCurrent) {
                     if (highlight || target != null) {
                         if (highlight && target == null) {
                             drawCircle(primaryColor.copy(alpha = .30f), 10.dp.toPx(), played)

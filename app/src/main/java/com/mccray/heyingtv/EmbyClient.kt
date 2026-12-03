@@ -73,6 +73,7 @@ internal class EmbyStream(
     internal val diskCacheKey: String? = null,
     internal val preloadEligible: Boolean = false,
     internal val sourceItemId: String? = null,
+    internal val sourceDurationMs: Long = 0,
 )
 
 /** Passwords are only sent during login; session tokens are never added to our URLs or errors. */
@@ -636,7 +637,8 @@ internal class EmbyClient private constructor(
                 !source.optBoolean("IsLooping") && source.stringOrNull("LiveStreamId") == null
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
-                audioIndex, tracks, choice, cacheKey, preloadEligible, sourceItemId = source.stringOrNull("ItemId")), null))
+                audioIndex, tracks, choice, cacheKey, preloadEligible, sourceItemId = source.stringOrNull("ItemId"),
+                sourceDurationMs = source.optLong("RunTimeTicks").coerceAtLeast(0) / 10_000), null))
         }
         revision?.cancel()
         if (offers.isEmpty()) throw EmbyException("没有匹配的媒体版本")
