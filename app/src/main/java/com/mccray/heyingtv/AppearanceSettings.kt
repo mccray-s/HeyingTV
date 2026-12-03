@@ -6,13 +6,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal enum class AppThemePreset(val key: String) {
-    MidnightAzure("midnight_azure"),
-    JadeObsidian("jade_obsidian"),
     CinemaAmber("cinema_amber"),
+    MidnightAzure("midnight_azure"),
+    SilverMonolith("silver_monolith"),
+    MossOlive("moss_olive"),
+    VelvetMerlot("velvet_merlot"),
+    JadeObsidian("jade_obsidian"),
     NebulaViolet("nebula_violet");
 
     companion object {
-        val Default = MidnightAzure
+        val Default = CinemaAmber
         fun fromKey(key: String?): AppThemePreset = entries.firstOrNull { it.key == key } ?: Default
     }
 }

@@ -46,12 +46,12 @@ internal data class TvThemePalette(
 
 internal fun tvThemePalette(preset: AppThemePreset): TvThemePalette = when (preset) {
     AppThemePreset.MidnightAzure -> {
-        val bg = Color(0xFF0D1219)
-        val onBg = Color(0xFFF2F6FA)
-        val surface = Color(0xFF1A2331)
-        val primary = Color(0xFF5CE0D2)
-        val onPrimary = Color(0xFF06211F)
-        val error = Color(0xFFFFB4A8)
+        val bg = Color(0xFF0E1218)
+        val onBg = Color(0xFFEDF1F7)
+        val surface = Color(0xFF1A212C)
+        val primary = Color(0xFF8DB4D8)
+        val onPrimary = Color(0xFF0B1928)
+        val error = Color(0xFFFFB2A8)
         TvThemePalette(
             preset = preset,
             colorScheme = darkColorScheme(
@@ -70,27 +70,174 @@ internal fun tvThemePalette(preset: AppThemePreset): TvThemePalette = when (pres
             primary = primary,
             onPrimary = onPrimary,
             error = error,
-            muted = Color(0xFFAAB8C8),
-            railSurface = Color(0xFF111824),
-            panelSurface = Color(0xFF151E2B),
-            controlSurface = Color(0xFF1D2838),
-            focusFill = Color(0xFF1B2E3D),
-            dangerFill = Color(0xFF341E22),
-            hairline = Color(0xFFE6F0FA).copy(alpha = 0.085f),
-            panelBorder = Color(0xFFE6F0FA).copy(alpha = 0.10f),
-            focusIvory = Color(0xFFF1F5F9),
-            focusInk = Color(0xFF0C1219),
-            focusInkMuted = Color(0xFF3E4E5E),
-            railActiveBar = Color(0xFF0D897D),
-            ambientPrimary = Color(0xFF5CE0D2),
-            ambientStage = Color(0xFF1E354D),
-            scrimTop = Color(0xFF070B11),
-            playbackMenuTint = bg.copy(alpha = 0.85f),
-            badgeCountBg = Color(0xFF1E5F5C),
-            ratingRibbonBg = Color(0xFF2F261D),
-            ratingRibbonText = Color(0xFFFFDE9F),
-            skeletonBase = Color(0xFF16202D),
-            skeletonHighlight = Color(0xFF283A4F),
+            muted = Color(0xFFA7B3C2),
+            railSurface = Color(0xFF121720),
+            panelSurface = Color(0xFF161D28),
+            controlSurface = Color(0xFF1E2735),
+            focusFill = Color(0xFF212F42),
+            dangerFill = Color(0xFF351E22),
+            hairline = Color(0xFFE4ECF7).copy(alpha = 0.085f),
+            panelBorder = Color(0xFFE4ECF7).copy(alpha = 0.105f),
+            focusIvory = Color(0xFFEEF3F8),
+            focusInk = Color(0xFF0D131B),
+            focusInkMuted = Color(0xFF435163),
+            railActiveBar = Color(0xFF4F7AA3),
+            ambientPrimary = Color(0xFF7FA6CC),
+            ambientStage = Color(0xFF1C2D42),
+            scrimTop = Color(0xFF080B10),
+            playbackMenuTint = bg.copy(alpha = 0.86f),
+            badgeCountBg = Color(0xFF284868),
+            ratingRibbonBg = Color(0xFF2E2720),
+            ratingRibbonText = Color(0xFFF6D9A4),
+            skeletonBase = Color(0xFF161E29),
+            skeletonHighlight = Color(0xFF273446),
+        )
+    }
+
+    AppThemePreset.SilverMonolith -> {
+        val bg = Color(0xFF0F1012)
+        val onBg = Color(0xFFF3F4F6)
+        val surface = Color(0xFF1D1F23)
+        val primary = Color(0xFFD2D8E0)
+        val onPrimary = Color(0xFF111316)
+        val error = Color(0xFFFFAEA5)
+        TvThemePalette(
+            preset = preset,
+            colorScheme = darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                background = bg,
+                onBackground = onBg,
+                surface = surface,
+                onSurface = onBg,
+                error = error,
+            ),
+            background = bg,
+            onBackground = onBg,
+            surface = surface,
+            onSurface = onBg,
+            primary = primary,
+            onPrimary = onPrimary,
+            error = error,
+            muted = Color(0xFFB0B5BC),
+            railSurface = Color(0xFF141518),
+            panelSurface = Color(0xFF181A1E),
+            controlSurface = Color(0xFF22252A),
+            focusFill = Color(0xFF292D34),
+            dangerFill = Color(0xFF361E20),
+            hairline = Color(0xFFF2F5FA).copy(alpha = 0.085f),
+            panelBorder = Color(0xFFF2F5FA).copy(alpha = 0.115f),
+            focusIvory = Color(0xFFF4F6F8),
+            focusInk = Color(0xFF0E1013),
+            focusInkMuted = Color(0xFF4A5058),
+            railActiveBar = Color(0xFF8C95A3),
+            ambientPrimary = Color(0xFFC8D0DA),
+            ambientStage = Color(0xFF2A2E35),
+            scrimTop = Color(0xFF08090B),
+            playbackMenuTint = bg.copy(alpha = 0.87f),
+            badgeCountBg = Color(0xFF3C424C),
+            ratingRibbonBg = Color(0xFF2B2822),
+            ratingRibbonText = Color(0xFFF2D9A8),
+            skeletonBase = Color(0xFF181A1E),
+            skeletonHighlight = Color(0xFF2C3038),
+        )
+    }
+
+    AppThemePreset.MossOlive -> {
+        val bg = Color(0xFF0F1310)
+        val onBg = Color(0xFFF1F4EE)
+        val surface = Color(0xFF1C231D)
+        val primary = Color(0xFFA9C286)
+        val onPrimary = Color(0xFF141E0D)
+        val error = Color(0xFFFFB2A4)
+        TvThemePalette(
+            preset = preset,
+            colorScheme = darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                background = bg,
+                onBackground = onBg,
+                surface = surface,
+                onSurface = onBg,
+                error = error,
+            ),
+            background = bg,
+            onBackground = onBg,
+            surface = surface,
+            onSurface = onBg,
+            primary = primary,
+            onPrimary = onPrimary,
+            error = error,
+            muted = Color(0xFFB1BCB0),
+            railSurface = Color(0xFF131814),
+            panelSurface = Color(0xFF171E18),
+            controlSurface = Color(0xFF202921),
+            focusFill = Color(0xFF243125),
+            dangerFill = Color(0xFF351E1E),
+            hairline = Color(0xFFEAF3E6).copy(alpha = 0.085f),
+            panelBorder = Color(0xFFEAF3E6).copy(alpha = 0.105f),
+            focusIvory = Color(0xFFF2F5EE),
+            focusInk = Color(0xFF101510),
+            focusInkMuted = Color(0xFF475447),
+            railActiveBar = Color(0xFF668049),
+            ambientPrimary = Color(0xFFA2BC7E),
+            ambientStage = Color(0xFF243423),
+            scrimTop = Color(0xFF080B08),
+            playbackMenuTint = bg.copy(alpha = 0.86f),
+            badgeCountBg = Color(0xFF3A4F2C),
+            ratingRibbonBg = Color(0xFF322A1B),
+            ratingRibbonText = Color(0xFFF7DD9E),
+            skeletonBase = Color(0xFF171E18),
+            skeletonHighlight = Color(0xFF283529),
+        )
+    }
+
+    AppThemePreset.VelvetMerlot -> {
+        val bg = Color(0xFF140F12)
+        val onBg = Color(0xFFF7F1F3)
+        val surface = Color(0xFF241B20)
+        val primary = Color(0xFFE095A1)
+        val onPrimary = Color(0xFF280D13)
+        val error = Color(0xFFFFB59E)
+        TvThemePalette(
+            preset = preset,
+            colorScheme = darkColorScheme(
+                primary = primary,
+                onPrimary = onPrimary,
+                background = bg,
+                onBackground = onBg,
+                surface = surface,
+                onSurface = onBg,
+                error = error,
+            ),
+            background = bg,
+            onBackground = onBg,
+            surface = surface,
+            onSurface = onBg,
+            primary = primary,
+            onPrimary = onPrimary,
+            error = error,
+            muted = Color(0xFFC5B4BA),
+            railSurface = Color(0xFF191216),
+            panelSurface = Color(0xFF1F171B),
+            controlSurface = Color(0xFF291F24),
+            focusFill = Color(0xFF35222A),
+            dangerFill = Color(0xFF3E1C20),
+            hairline = Color(0xFFFFEAF0).copy(alpha = 0.085f),
+            panelBorder = Color(0xFFFFEAF0).copy(alpha = 0.105f),
+            focusIvory = Color(0xFFF8F2F4),
+            focusInk = Color(0xFF170F13),
+            focusInkMuted = Color(0xFF5C474F),
+            railActiveBar = Color(0xFF9C4B5C),
+            ambientPrimary = Color(0xFFD98795),
+            ambientStage = Color(0xFF3E1F2A),
+            scrimTop = Color(0xFF0B0709),
+            playbackMenuTint = bg.copy(alpha = 0.86f),
+            badgeCountBg = Color(0xFF6B2D3D),
+            ratingRibbonBg = Color(0xFF38261E),
+            ratingRibbonText = Color(0xFFFFDFAA),
+            skeletonBase = Color(0xFF1E161A),
+            skeletonHighlight = Color(0xFF34252C),
         )
     }
 
@@ -243,16 +390,22 @@ internal fun tvThemePalette(preset: AppThemePreset): TvThemePalette = when (pres
 }
 
 internal fun AppThemePreset.titleRes(): Int = when (this) {
-    AppThemePreset.MidnightAzure -> R.string.tv_theme_midnight_azure
-    AppThemePreset.JadeObsidian -> R.string.tv_theme_jade_obsidian
     AppThemePreset.CinemaAmber -> R.string.tv_theme_cinema_amber
+    AppThemePreset.MidnightAzure -> R.string.tv_theme_midnight_azure
+    AppThemePreset.SilverMonolith -> R.string.tv_theme_silver_monolith
+    AppThemePreset.MossOlive -> R.string.tv_theme_moss_olive
+    AppThemePreset.VelvetMerlot -> R.string.tv_theme_velvet_merlot
+    AppThemePreset.JadeObsidian -> R.string.tv_theme_jade_obsidian
     AppThemePreset.NebulaViolet -> R.string.tv_theme_nebula_violet
 }
 
 internal fun AppThemePreset.summaryRes(): Int = when (this) {
-    AppThemePreset.MidnightAzure -> R.string.tv_theme_midnight_azure_summary
-    AppThemePreset.JadeObsidian -> R.string.tv_theme_jade_obsidian_summary
     AppThemePreset.CinemaAmber -> R.string.tv_theme_cinema_amber_summary
+    AppThemePreset.MidnightAzure -> R.string.tv_theme_midnight_azure_summary
+    AppThemePreset.SilverMonolith -> R.string.tv_theme_silver_monolith_summary
+    AppThemePreset.MossOlive -> R.string.tv_theme_moss_olive_summary
+    AppThemePreset.VelvetMerlot -> R.string.tv_theme_velvet_merlot_summary
+    AppThemePreset.JadeObsidian -> R.string.tv_theme_jade_obsidian_summary
     AppThemePreset.NebulaViolet -> R.string.tv_theme_nebula_violet_summary
 }
 
