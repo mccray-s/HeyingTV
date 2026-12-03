@@ -8,6 +8,9 @@ import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.text.SubtitleParser
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.yield
 
 internal data class PlaybackByteWindow(val start: Long, val end: Long)
 
@@ -120,6 +123,14 @@ internal class PlaybackReadAheadGate {
         playingAllowed = hasPosition && mode == PlaybackReadAheadMode.Playing &&
             (availableUntilMs >= durationMs || availableUntilMs > positionMs && availableUntilMs - positionMs >= floorMs)
         return playingAllowed || hasPosition && mode == PlaybackReadAheadMode.Paused
+    }
+}
+
+/** A burst owns no timer or queue. Stop on no progress, cancellation, or sixteen bounded blocks. */
+internal suspend fun pumpPlaybackReadAhead(step: () -> Boolean) {
+    repeat(16) {
+        if (!currentCoroutineContext().isActive || !step()) return
+        yield() // Release the writer lane before another block or cancellation.
     }
 }
 

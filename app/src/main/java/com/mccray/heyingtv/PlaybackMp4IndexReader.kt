@@ -12,6 +12,8 @@ import androidx.media3.extractor.mp4.TrackSampleTable
 
 /** Includes every framing read, not just retained metadata. Shared with the HTTP admission budget. */
 internal const val PlaybackMp4MetadataReadLimit: Long = 8L * 1024 * 1024
+// Includes retained metadata copies, parser/edit tables and the four coverage arrays.
+internal const val PlaybackMp4HeapLimit: Long = 64L * 1024 * 1024
 
 /** Reads metadata only. Transport failures deliberately escape so callers can back off. */
 @OptIn(UnstableApi::class)
@@ -41,6 +43,7 @@ private class PlaybackMp4Reader(
     private var requested = 0L
     private var atomCount = 0
     private var totalSamples = 0L
+    private var metadataBytes = 0L
 
     private data class Header(val type: Int, val size: Long, val headerSize: Int)
 
@@ -85,13 +88,9 @@ private class PlaybackMp4Reader(
         val header = movieHeader ?: return null
         val bodySize = header.size - header.headerSize
         mp4Require(bodySize > 0 && bodySize <= PlaybackMp4MetadataReadLimit - requested)
-        val data = ByteArray(bodySize.toInt())
-        var filled = 0
-        while (filled < data.size) {
-            val count = minOf(256 * 1024, data.size - filled)
-            bytes(moviePosition + header.headerSize + filled, count).copyInto(data, filled)
-            filled += count
-        }
+        // One validated contiguous metadata request: no per-256 KiB temporary arrays/copies.
+        val data = bytes(moviePosition + header.headerSize, bodySize.toInt())
+        metadataBytes = bodySize
         val moov = container(Mp4Box.TYPE_moov, data, 0, data.size, 0)
         mp4Require(moov.getLeafBoxOfType(Mp4Box.TYPE_mvhd) != null)
         val tracks = moov.containerChildren
@@ -134,7 +133,8 @@ private class PlaybackMp4Reader(
     }
 
     private fun bytes(position: Long, count: Int): ByteArray {
-        mp4Require(position >= 0 && count in 1..256 * 1024 && position <= length && count.toLong() <= length - position)
+        mp4Require(position >= 0 && count > 0 && count.toLong() <= PlaybackMp4MetadataReadLimit &&
+            position <= length && count.toLong() <= length - position)
         mp4Require(count.toLong() <= PlaybackMp4MetadataReadLimit - requested)
         requested += count
         return readAt(position, count).also { mp4Require(it.size == count) }
@@ -214,6 +214,8 @@ private class PlaybackMp4Reader(
         // Repeated edits can duplicate the whole sample table; bound that allocation too.
         totalSamples += count * maxOf(1, editCount)
         mp4Require(totalSamples <= MaxSamples)
+        // Bound original + edited tables, parser scratch and coverage before parser allocations.
+        mp4Require(metadataBytes * 3 + totalSamples * 128 + 256 * 1024 <= PlaybackMp4HeapLimit)
         val descriptions = validateDescriptions(leaf(Mp4Box.TYPE_stsd), video)
         val stco = stbl.getLeafBoxOfType(Mp4Box.TYPE_stco)?.data?.data
         val co64 = stbl.getLeafBoxOfType(Mp4Box.TYPE_co64)?.data?.data

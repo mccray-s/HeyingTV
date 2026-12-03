@@ -312,6 +312,7 @@ private fun PlaybackAudioInfo(diagnostics: PlayerDiagnostics) {
 @Composable
 private fun PlaybackQualityInfo(diagnostics: PlayerDiagnostics, numbers: NumberFormat) {
     val theme = HeyingTheme.colors
+    val metrics = diagnostics.startupMetrics()
     InfoSection(R.string.tv_playback_observed_quality) {
         InfoRow(
             R.string.playback_info_first_frame,
@@ -319,6 +320,20 @@ private fun PlaybackQualityInfo(diagnostics: PlayerDiagnostics, numbers: NumberF
                 stringResource(R.string.playback_info_ms, numbers.format(it))
             },
         )
+        if (metrics != null) {
+            @Composable fun timingRow(label: Int, ms: Long?) {
+                if (ms != null) InfoRow(label, stringResource(R.string.playback_info_ms, numbers.format(ms)))
+            }
+            timingRow(R.string.playback_info_play_to_picture, metrics.firstFrameMs)
+            timingRow(R.string.playback_info_episode_gap, metrics.episodeGapMs)
+            timingRow(R.string.playback_info_negotiated, metrics.negotiatedMs)
+            timingRow(R.string.playback_info_probed, metrics.probeMs)
+            timingRow(R.string.playback_info_prepare, metrics.prepareMs)
+            timingRow(R.string.playback_info_media_open, metrics.mediaOpenMs)
+            timingRow(if (metrics.firstByteFromNetwork == true) R.string.playback_info_first_network_bytes
+                else R.string.playback_info_first_local_bytes, metrics.firstByteMs)
+            timingRow(R.string.playback_info_decoder_init, metrics.decoderInitializationMs)
+        }
         InfoRow(
             R.string.playback_info_rebuffer,
             stringResource(R.string.playback_info_rebuffer_value, diagnostics.rebufferCount, numbers.format(diagnostics.rebufferMs)),

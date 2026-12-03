@@ -6,6 +6,8 @@ import com.mccray.heyingtv.parseDanmakuComments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import java.util.concurrent.CancellationException
 import org.junit.Test
 
 class DanmakuHeatmapTest {
@@ -43,6 +45,28 @@ class DanmakuHeatmapTest {
         val atEnd = checkNotNull(buildDanmakuHeatmap(listOf(comment), duration, duration - 1_000))
         assertEquals(0, atStart.peak())
         assertEquals(atEnd.lastIndex, atEnd.peak())
+    }
+
+    @Test fun supersededCurveStopsBeforeScanningTheRemainingComments() {
+        var reads = 0
+        val comments = object : AbstractList<DanmakuComment>() {
+            override val size = 10_000
+            override fun get(index: Int): DanmakuComment {
+                reads++
+                return DanmakuComment(index.toLong(), DanmakuMode.Scroll, 0xFFFFFF, "弹幕")
+            }
+        }
+        val cancellation = CancellationException("Superseded curve")
+        var checkpoints = 0
+        try {
+            buildDanmakuHeatmap(comments, duration, 0) {
+                if (++checkpoints == 2) throw cancellation
+            }
+            fail("A cancelled source must not produce a curve")
+        } catch (failure: CancellationException) {
+            assertTrue(failure === cancellation)
+        }
+        assertTrue("A superseded pass must stop within one batch", reads in 1..256)
     }
     private fun FloatArray.at(time: Long): Float = this[indexAt(time)]
     private fun FloatArray.indexAt(time: Long): Int = (time * size / duration).toInt()

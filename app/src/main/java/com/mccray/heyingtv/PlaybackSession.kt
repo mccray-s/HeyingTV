@@ -1,6 +1,7 @@
 package com.mccray.heyingtv
 
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,7 +15,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -158,9 +162,10 @@ internal class PlaybackSession(
     private val preloaded: WarmEpisodeSource?,
     private val startupIntro: PlaybackStartupIntro?,
     reportOrder: PlaybackReportOrder,
+    private val timing: PlaybackTiming? = null,
     failed: (PlaybackReportFailure) -> Unit,
 ) {
-    val diagnostics = PlayerDiagnostics(onAudioInitialized = ::observePlaybackRate)
+    val diagnostics = PlayerDiagnostics(timing, canShowFrame = { !checkingIntroStart }, onAudioInitialized = ::observePlaybackRate)
     val trackState = PlayerTracks(stream)
     val disk = preloaded?.disk ?: if (preloaded == null && cacheBytes > 0 && stream.preloadEligible && !stream.hls) {
         PlaybackDiskBuffer(client, stream, diskCache, cacheBytes)
@@ -195,7 +200,6 @@ internal class PlaybackSession(
         // Media library error logs can include authenticated request URIs.
         Log.setLogLevel(Log.LOG_LEVEL_OFF)
         player = (preloaded?.buildPlayer() ?: ExoPlayer.Builder(context.applicationContext, renderers)
-            .setMediaSourceFactory(playbackMediaSourceFactory(client, stream, diskCache, cacheBytes, disk = disk))
             .setUsePlatformDiagnostics(false)
             .build()).apply {
                 setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -222,6 +226,7 @@ internal class PlaybackSession(
         if (introStartFallback) {
             if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
                 checkingIntroStart = false
+                diagnostics.markFrameVisibleIfReady()
             }
             return null
         }
@@ -229,7 +234,10 @@ internal class PlaybackSession(
             player.duration, player.playbackState == Player.STATE_READY && player.isCurrentMediaItemSeekable,
             player.currentPosition, segmentRevision, autoSkipIntro, sources,
         )
-        if (intro == null) recoverIntroStart() else checkingIntroStart = false
+        if (intro == null) recoverIntroStart() else {
+            checkingIntroStart = false
+            diagnostics.markFrameVisibleIfReady()
+        }
         return intro
     }
 
@@ -237,6 +245,7 @@ internal class PlaybackSession(
     fun recoverIntroStart(): Boolean {
         if (closed || !checkingIntroStart || introStartFallback) return false
         introStartFallback = true
+        diagnostics.discardHiddenFrame()
         player.playWhenReady = false
         val extractors = if (triedHdr10BaseLayer) {
             Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
@@ -263,7 +272,7 @@ internal class PlaybackSession(
     private fun loadSource(start: Long, extractors: ExtractorsFactory? = null) {
         val media = playbackMediaItem(stream, trackState.mediaSubtitles())
         val source = playbackMediaSourceFactory(client, stream, diskCache, if (diskRejected) 0 else cacheBytes,
-            extractors = extractors, disk = disk.takeUnless { diskRejected }).createMediaSource(media)
+            extractors = extractors, disk = disk.takeUnless { diskRejected }, timing = timing).createMediaSource(media)
         player.setMediaSource(source, start)
     }
 
@@ -512,6 +521,7 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
     extractors: ExtractorsFactory? = null,
     disk: PlaybackDiskBuffer? = null,
     warmBudget: Long = 0,
+    timing: PlaybackTiming? = null,
 ): MediaSource.Factory {
     val source = when {
         disk == null -> {
@@ -523,16 +533,37 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
         gate != null && warmBudget > 0 -> disk.warmInput(gate, warmBudget)
         else -> disk.foreground()
     }
+    val measured = if (timing == null) source else {
+        val listener = StartupMediaTransfer(Uri.parse(stream.url.toString()), timing)
+        DataSource.Factory { source.createDataSource().also { it.addTransferListener(listener) } }
+    }
     val factory = if (disk == null) extractors else PlaybackIndexExtractors(
         extractors ?: DefaultExtractorsFactory(), disk::seekMap,
     )
     return if (gate != null && !stream.hls) {
-        ProgressiveMediaSource.Factory(gate.wrap(source), factory ?: DefaultExtractorsFactory())
+        ProgressiveMediaSource.Factory(gate.wrap(measured), factory ?: DefaultExtractorsFactory())
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
     } else {
-        DefaultMediaSourceFactory(gate?.wrap(source) ?: source, factory ?: DefaultExtractorsFactory())
+        DefaultMediaSourceFactory(gate?.wrap(measured) ?: measured, factory ?: DefaultExtractorsFactory())
             .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+    }
+}
+
+@UnstableApi
+private class StartupMediaTransfer(private val mediaUri: Uri, private val timing: PlaybackTiming) : TransferListener {
+    @Volatile private var observed = false
+
+    override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+        if (!observed && dataSpec.uri == mediaUri) timing.markMediaOpen()
+    }
+    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+    override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
+    override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+        if (!observed && bytesTransferred > 0 && dataSpec.uri == mediaUri) {
+            timing.markFirstByte(isNetwork)
+            observed = true
+        }
     }
 }
 

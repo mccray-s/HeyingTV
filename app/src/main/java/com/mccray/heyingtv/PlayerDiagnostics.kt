@@ -1,7 +1,6 @@
 package com.mccray.heyingtv
 
 import android.content.Context
-import android.media.MediaCodecList
 import android.os.Build
 import android.os.SystemClock
 import android.view.Display
@@ -20,7 +19,11 @@ import androidx.media3.exoplayer.audio.AudioSink
 
 /** Only observed renderer/sink information; never infer physical HDR or receiver output. */
 @UnstableApi
-internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}) : AnalyticsListener {
+internal class PlayerDiagnostics(
+    private val timing: PlaybackTiming? = null,
+    private val canShowFrame: () -> Boolean = { true },
+    private val onAudioInitialized: () -> Unit = {},
+) : AnalyticsListener {
     var video by mutableStateOf<Format?>(null)
         private set
     var audio by mutableStateOf<Format?>(null)
@@ -49,10 +52,22 @@ internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}
     private var seeking = false
     private var audioReconfiguring = false
     private var rendered = false
+    private var framePendingPresentation = false
     private var bufferingSince: Long? = null
     private var completedBufferingMs = 0L
     private var counters: DecoderCounters? = null
     private var completedDrops = 0
+
+    fun startupMetrics(): PlaybackStartupMetrics? = timing?.snapshot()
+
+    fun markFrameVisibleIfReady() {
+        if (framePendingPresentation && canShowFrame()) {
+            framePendingPresentation = false
+            timing?.markFirstFrame()
+        }
+    }
+
+    fun discardHiddenFrame() { framePendingPresentation = false }
 
     fun noteHdr10BaseLayerOutput() { hdr10BaseLayerOutput = true }
 
@@ -74,9 +89,10 @@ internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}
         initializedTimestampMs: Long,
         initializationDurationMs: Long,
     ) {
+        timing?.markDecoderInitialization(initializationDurationMs)
         decoder = diagnosticToken(decoderName)
         hardware = if (Build.VERSION.SDK_INT >= 29) {
-            MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+            playbackCodecInfos
                 .firstOrNull { it.name == decoderName }?.isHardwareAccelerated
         } else null
     }
@@ -101,7 +117,10 @@ internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}
         refresh()
     }
 
-    fun begin() { preparedAt = SystemClock.elapsedRealtime() }
+    fun begin() {
+        preparedAt = SystemClock.elapsedRealtime()
+        timing?.markPrepared()
+    }
 
     override fun onPositionDiscontinuity(
         eventTime: AnalyticsListener.EventTime,
@@ -120,6 +139,8 @@ internal class PlayerDiagnostics(private val onAudioInitialized: () -> Unit = {}
             rendered = true
             firstFrameMs = (renderTimeMs - preparedAt).coerceAtLeast(0)
         }
+        framePendingPresentation = true
+        markFrameVisibleIfReady()
     }
 
     fun beginAudioReconfiguration() {

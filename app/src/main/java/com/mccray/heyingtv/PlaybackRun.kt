@@ -9,20 +9,41 @@ internal data class PlaybackRun(
     val recoveryItem: EmbyItem? = null,
     val recoveryOffers: List<EmbyOffer>? = null,
     val startupIntro: PlaybackStartupIntro? = null,
+    val segmentSeed: PlaybackSegmentSeed? = null,
+    val timing: PlaybackTiming? = null,
 ) {
     val seekThumbnailItemId: String?
         get() {
             if (stream.liveStreamId != null) return null
             val itemId = stream.item.id
             val sourceItemId = stream.sourceItemId
-            if (sourceItemId != null && sourceItemId != itemId &&
-                offers.none { it.sourceId != stream.sourceId && it.stream?.sourceItemId == sourceItemId }) return sourceItemId
+            if (sourceItemId != null && sourceItemId != itemId && offers.none {
+                    it.sourceId != stream.sourceId && (it.sourceItemId == sourceItemId ||
+                        (it.stream == null && it.reason == null && it.sourceItemId == null))
+                }) return sourceItemId
             // The endpoint takes an item ID, not an opaque MediaSourceId. Don't show the default cut for an unknown alternate.
             return itemId.takeIf {
                 stream.sourceId == itemId || offers.singleOrNull()?.sourceId == stream.sourceId
             }
         }
 }
+
+internal data class PlaybackSegmentSeed(
+    val metadata: PlaybackSegmentMetadata,
+    val sources: PlaybackSegmentSourcePreferences,
+    val lookedUpCommunityIds: Boolean,
+    val durationMs: Long,
+    val communityIntro: PlaybackSegmentData? = null,
+) {
+    fun reusableCommunityIntro(currentDurationMs: Long): PlaybackSegmentData? =
+        communityIntro?.takeIf { durationMs == currentDurationMs &&
+            it.status != PlaybackSegmentStatus.Loading && it.status != PlaybackSegmentStatus.Unavailable }
+}
+
+internal data class PlaybackStartupPlan(
+    val intro: PlaybackStartupIntro? = null,
+    val seed: PlaybackSegmentSeed? = null,
+)
 
 /** A version-scoped marker supplies the initial position even when the STRM has no runtime. */
 internal data class PlaybackStartupIntro(

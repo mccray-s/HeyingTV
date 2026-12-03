@@ -14,7 +14,6 @@ import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.mp4.Mp4Extractor
-import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -80,6 +79,13 @@ internal class PlaybackDiskBuffer(
     private var mp4ProbeFailures = 0
     private var nextMp4ProbeAt = 0L
     private var work: Job? = null
+    @Volatile private var demand: Demand? = null
+
+    private data class Demand(
+        val positionMs: Long, val memoryEndMs: Long, val durationMs: Long,
+        val usefulEndMs: Long, val landingMs: Long?, val nextReserve: Long,
+        val mayLoad: Boolean, val paused: Boolean, val updatedAt: Long,
+    )
 
     val window: PlaybackDiskWindow get() = if (closed || !transport.usable) PlaybackDiskWindow() else snapshot
     val canReserve: Boolean get() = !closed && !diskFailed && !prefetchRejected && transport.usable
@@ -111,7 +117,9 @@ internal class PlaybackDiskBuffer(
         active.get()?.cancel()
     }
 
+    @Synchronized
     fun pause(forSeek: Boolean = false) {
+        demand = null
         work?.cancel()
         active.get()?.cancel()
         if (forSeek) snapshot = PlaybackDiskWindow(bytes = snapshot.bytes)
@@ -124,102 +132,134 @@ internal class PlaybackDiskBuffer(
         cache.discardWindow(key)
     }
 
+    @Synchronized
     fun tick(scope: CoroutineScope, positionMs: Long, memoryEndMs: Long, durationMs: Long,
         usefulEndMs: Long, landingMs: Long?, nextReserve: Long, mayLoad: Boolean, paused: Boolean) {
-        if (!mayLoad && work?.isCompleted == false) pause()
-        if (paused && SystemClock.elapsedRealtime() < nextWriteAt) return
+        val now = SystemClock.elapsedRealtime()
+        val previous = demand
+        if (!mayLoad || previous != null && previous.paused != paused) pause()
+        demand = Demand(positionMs, memoryEndMs, durationMs, usefulEndMs, landingMs,
+            nextReserve, mayLoad, paused, now)
         if (closed || diskFailed || !transport.usable || work?.isCompleted == false) return
-        val seekMap = index ?: return
-        val length = transport.length ?: return
+        if (paused && now < nextWriteAt) return
+        if (index == null || transport.length == null) return
         work = scope.launch(Dispatchers.IO) {
             try {
-                cache.writeAhead {
-                    if (!isActive || closed) return@writeAhead
-                    cache.acquireWindow(limit).use { lease ->
-                        val storage = lease.storage
-                        val budget = (lease.limit - nextReserve).coerceAtLeast(0)
-                        val mayWrite = mayLoad && !prefetchRejected && cache.ioPriority.idle &&
-                            SystemClock.elapsedRealtime() >= nextWriteAt && (!paused || cache.hasIdleMemory())
-                        val bytesOnDisk = storage.getCachedBytes(key, 0, C.LENGTH_UNSET.toLong())
-                        val mp4 = if (seekMap is Mp4Extractor) {
-                            mp4Coverage(storage, length, mayWrite && bytesOnDisk > 0) { isActive }
-                        } else null
-                        fun plan(position: Long, frontier: Long, stop: Long, bytes: Long): PlaybackByteWindow? =
-                            mp4?.readAhead(maxOf(position, frontier), stop, bytes)
-                                ?: playbackReadAheadWindow(seekMap, position, frontier, durationMs, stop, length, bytes)
-                        val ordinaryTarget = plan(positionMs, memoryEndMs, usefulEndMs, budget)
-                        val landing = landingMs?.let { ms ->
-                            plan(ms, ms, minOf(durationMs, ms + LandingAheadMs), minOf(budget, LandingBytes))
-                        }
-                        val landingGap = landing?.let { firstGap(storage, it) }
-                        val target = if (landingGap != null) landing else ordinaryTarget
-                        val gap = landingGap ?: ordinaryTarget?.let { firstGap(storage, it) }
-                        val requested = if (mayWrite && target != null && gap != null) {
-                            val count = minOf(Chunk, gap.end - gap.start, budget)
-                            // Small transfers are useful at a hole, a skip landing or the actual tail,
-                            // but not at every moving boundary of a budget-limited window.
-                            val hasTail = usefulEndMs == durationMs && target.end - target.start < budget
-                            if (landingGap != null || gap.start == target.start || gap.end < target.end ||
-                                hasTail || count >= MinRefillBytes) count else 0L
-                        } else 0L
-                        var bytes = bytesOnDisk
-                        val trimTo = budget - requested
-                        if (bytes > trimTo) {
-                            fun seekByte(ms: Long) =
-                                seekMap.getSeekPoints(ms.coerceIn(0, durationMs) * 1_000).first.position.coerceAtLeast(0)
-                            val keepFrom = minOf((seekByte(positionMs) - Chunk).coerceAtLeast(0),
-                                ordinaryTarget?.start ?: Long.MAX_VALUE)
-                            val spans = storage.getCachedSpans(key)
-                            for (span in spans) {
-                                if (!isActive || bytes <= trimTo || span.position + span.length > keepFrom) break
-                                storage.removeSpan(span)
-                                bytes -= span.length
+                // One owned worker, no per-tick queue and no parallel HTTP blocks. Release the
+                // global lane after each block so startup warming and cleanup can make progress.
+                pumpPlaybackReadAhead {
+                    if (!isActive || closed || !transport.usable) return@pumpPlaybackReadAhead false
+                    val current = demand ?: return@pumpPlaybackReadAhead false
+                    val positionMs = current.positionMs
+                    val memoryEndMs = current.memoryEndMs
+                    val durationMs = current.durationMs
+                    val usefulEndMs = current.usefulEndMs
+                    val landingMs = current.landingMs
+                    val nextReserve = current.nextReserve
+                    val paused = current.paused
+                    val seekMap = index ?: return@pumpPlaybackReadAhead false
+                    val length = transport.length ?: return@pumpPlaybackReadAhead false
+                    fun permitted(): Boolean {
+                        val latest = demand ?: return false
+                        return isActive && !closed && latest.mayLoad &&
+                            latest.paused == paused && latest.durationMs == durationMs &&
+                            latest.nextReserve == nextReserve && latest.landingMs == landingMs &&
+                            latest.usefulEndMs == usefulEndMs &&
+                            SystemClock.elapsedRealtime() - latest.updatedAt <= DemandFreshMs
+                    }
+                    var filled = false
+                    cache.writeAhead {
+                        if (!isActive || closed) return@writeAhead
+                        cache.acquireWindow(limit).use { lease ->
+                            val storage = lease.storage
+                            val budget = (lease.limit - nextReserve).coerceAtLeast(0)
+                            val mayWrite = permitted() && !prefetchRejected && cache.ioPriority.idle &&
+                                SystemClock.elapsedRealtime() >= nextWriteAt && (!paused || cache.hasIdleMemory())
+                            val bytesOnDisk = storage.getCachedBytes(key, 0, C.LENGTH_UNSET.toLong())
+                            val mp4 = if (seekMap is Mp4Extractor) {
+                                mp4Coverage(storage, length, mayWrite && bytesOnDisk > 0, ::permitted)
+                            } else null
+                            fun plan(position: Long, frontier: Long, stop: Long, bytes: Long): PlaybackByteWindow? =
+                                mp4?.readAhead(maxOf(position, frontier), stop, bytes)
+                                    ?: playbackReadAheadWindow(seekMap, position, frontier, durationMs, stop, length, bytes)
+                            val ordinaryTarget = plan(positionMs, memoryEndMs, usefulEndMs, budget)
+                            val landing = landingMs?.let { ms ->
+                                plan(ms, ms, minOf(durationMs, ms + LandingAheadMs), minOf(budget, LandingBytes))
                             }
+                            val landingGap = landing?.let { firstGap(storage, it) }
+                            val target = if (landingGap != null) landing else ordinaryTarget
+                            val gap = landingGap ?: ordinaryTarget?.let { firstGap(storage, it) }
+                            val requested = if (mayWrite && target != null && gap != null) {
+                                val count = minOf(Chunk, gap.end - gap.start, budget)
+                                // Small transfers are useful at a hole, a skip landing or the actual tail,
+                                // but not at every moving boundary of a budget-limited window.
+                                val hasTail = usefulEndMs == durationMs && target.end - target.start < budget
+                                if (landingGap != null || gap.start == target.start || gap.end < target.end ||
+                                    hasTail || count >= MinRefillBytes) count else 0L
+                            } else 0L
+                            var bytes = bytesOnDisk
+                            val trimTo = budget - requested
                             if (bytes > trimTo) {
-                                val seam = ordinaryTarget?.start ?: seekByte(maxOf(positionMs, memoryEndMs))
-                                if (landingGap != null && requested > 0 && landing != null) {
-                                    val unused = playbackCreditsEvictionWindow(seam, ordinaryTarget?.end ?: seekByte(usefulEndMs),
-                                        landing, Chunk)
-                                    if (unused != null) for (span in spans.descendingSet()) {
-                                        if (!isActive || bytes <= trimTo || span.position < unused.start) break
-                                        if (span.position + span.length > unused.end) continue
+                                fun seekByte(ms: Long) =
+                                    seekMap.getSeekPoints(ms.coerceIn(0, durationMs) * 1_000).first.position.coerceAtLeast(0)
+                                val keepFrom = minOf((seekByte(positionMs) - Chunk).coerceAtLeast(0),
+                                    ordinaryTarget?.start ?: Long.MAX_VALUE)
+                                val spans = storage.getCachedSpans(key)
+                                for (span in spans) {
+                                    if (!permitted() || bytes <= trimTo || span.position + span.length > keepFrom) break
+                                    storage.removeSpan(span)
+                                    bytes -= span.length
+                                }
+                                if (bytes > trimTo) {
+                                    val seam = ordinaryTarget?.start ?: seekByte(maxOf(positionMs, memoryEndMs))
+                                    if (landingGap != null && requested > 0 && landing != null) {
+                                        val unused = playbackCreditsEvictionWindow(seam, ordinaryTarget?.end ?: seekByte(usefulEndMs),
+                                            landing, Chunk)
+                                        if (unused != null) for (span in spans.descendingSet()) {
+                                            if (!permitted() || bytes <= trimTo || span.position < unused.start) break
+                                            if (span.position + span.length > unused.end) continue
+                                            storage.removeSpan(span)
+                                            bytes -= span.length
+                                        }
+                                    }
+                                    val farFrom = if (requested > 0 && landingGap == null && gap != null) gap.end
+                                        else maxOf(ordinaryTarget?.end ?: seam, landing?.end ?: 0)
+                                    // A full window from before a backward seek must not block the new hole.
+                                    // Give up the farthest data first, not the foreground seam or the skip landing.
+                                    for (span in spans.descendingSet()) {
+                                        val end = span.position + span.length
+                                        if (!permitted() || bytes <= trimTo || end <= farFrom || span.position < seam) break
+                                        if (landing != null && span.position < landing.end && end > landing.start) continue
                                         storage.removeSpan(span)
                                         bytes -= span.length
                                     }
                                 }
-                                val farFrom = if (requested > 0 && landingGap == null && gap != null) gap.end
-                                    else maxOf(ordinaryTarget?.end ?: seam, landing?.end ?: 0)
-                                // A full window from before a backward seek must not block the new hole.
-                                // Give up the farthest data first, not the foreground seam or the skip landing.
-                                for (span in spans.descendingSet()) {
-                                    val end = span.position + span.length
-                                    if (!isActive || bytes <= trimTo || end <= farFrom || span.position < seam) break
-                                    if (landing != null && span.position < landing.end && end > landing.start) continue
-                                    storage.removeSpan(span)
-                                    bytes -= span.length
-                                }
                             }
-                        }
-                        try {
-                            if (isActive && requested > 0 && gap != null && bytes < budget) {
-                                if (!fill(lease, gap.start, minOf(requested, budget - bytes)) { isActive }) {
-                                    nextWriteAt = SystemClock.elapsedRealtime() + RetryDelayMs
+                            try {
+                                if (permitted() && requested > 0 && gap != null && bytes < budget) {
+                                    filled = fill(lease, gap.start, minOf(requested, budget - bytes), ::permitted)
+                                    if (!filled) nextWriteAt = SystemClock.elapsedRealtime() + RetryDelayMs
+                                } else if (paused) {
+                                    nextWriteAt = SystemClock.elapsedRealtime() + IdleRetryMs
                                 }
-                            } else if (paused) {
-                                nextWriteAt = SystemClock.elapsedRealtime() + IdleRetryMs
-                            }
-                        } finally {
-                            if (isActive && transport.usable) {
-                                val frontier = maxOf(positionMs, memoryEndMs)
-                                val cachedLength = { from: Long, count: Long -> storage.getCachedLength(key, from, count) }
-                                val end = (mp4?.bufferedEndMs(frontier, cachedLength)
-                                    ?: playbackDiskEndMs(seekMap, positionMs, memoryEndMs, durationMs, cachedLength))
-                                    .coerceAtMost(durationMs)
-                                snapshot = PlaybackDiskWindow(storage.getCachedBytes(key, 0, C.LENGTH_UNSET.toLong()),
-                                    end.takeIf { it > frontier } ?: 0, positionMs, frontier)
+                            } finally {
+                                val publication = demand
+                                if (isActive && publication != null && transport.usable) {
+                                    val frontier = maxOf(publication.positionMs, publication.memoryEndMs)
+                                    val cachedLength = { from: Long, count: Long -> storage.getCachedLength(key, from, count) }
+                                    val end = (mp4?.bufferedEndMs(frontier, cachedLength)
+                                        ?: playbackDiskEndMs(seekMap, publication.positionMs, publication.memoryEndMs,
+                                            publication.durationMs, cachedLength)).coerceAtMost(publication.durationMs)
+                                    val updated = PlaybackDiskWindow(storage.getCachedBytes(key, 0, C.LENGTH_UNSET.toLong()),
+                                        end.takeIf { it > frontier } ?: 0, publication.positionMs, frontier)
+                                    synchronized(this@PlaybackDiskBuffer) {
+                                        if (isActive && demand === publication && transport.usable) snapshot = updated
+                                    }
+                                }
                             }
                         }
                     }
+                    filled && permitted()
                 }
             } catch (_: WindowPaused) {
                 // Pause/seek only cancels this window's I/O.
@@ -245,6 +285,10 @@ internal class PlaybackDiskBuffer(
     /** Only the ordinary MP4 extractor needs a second look at the bounded metadata, not the video payload. */
     private fun mp4Coverage(storage: Cache, length: Long, mayProbe: Boolean, permitted: () -> Boolean): PlaybackMp4Coverage? {
         if (mp4IndexDone || !mayProbe || SystemClock.elapsedRealtime() < nextMp4ProbeAt) return mp4Proof
+        // Insufficient heap headroom is temporary, not an unsupported MP4 layout.
+        val heap = Runtime.getRuntime()
+        val headroom = heap.maxMemory() - (heap.totalMemory() - heap.freeMemory())
+        if (headroom < PlaybackMp4HeapLimit + 16L * 1024 * 1024) return mp4Proof
         try {
             val tables = speculate(PlaybackMp4MetadataReadLimit, permitted) { calls ->
                 readPlaybackMp4Tables(length) { position, count ->
@@ -256,7 +300,8 @@ internal class PlaybackDiskBuffer(
                             input.open(DataSpec.Builder().setUri(uri).setPosition(position).setLength(count.toLong()).build())
                             var received = 0
                             while (received < count) {
-                                val read = input.read(bytes, received, count - received)
+                                if (!permitted()) throw WindowPaused()
+                                val read = input.read(bytes, received, minOf(count - received, scratch.size))
                                 if (read == C.RESULT_END_OF_INPUT) throw EOFException()
                                 received += read
                             }
@@ -268,7 +313,14 @@ internal class PlaybackDiskBuffer(
                             .header("Range", "bytes=$position-${position + count - 1}").build()
                         calls.newCall(request).execute().use { response ->
                             val body = response.body ?: throw EOFException()
-                            DataInputStream(body.byteStream()).readFully(bytes)
+                            val input = body.byteStream()
+                            var received = 0
+                            while (received < count) {
+                                if (!permitted()) throw WindowPaused()
+                                val read = input.read(bytes, received, minOf(count - received, scratch.size))
+                                if (read == -1) throw EOFException()
+                                received += read
+                            }
                         }
                     }
                     bytes
@@ -501,5 +553,6 @@ internal class PlaybackDiskBuffer(
         const val LandingBytes = Chunk * 2
         const val IdleRetryMs = 1_500L
         const val RetryDelayMs = 4_000L
+        const val DemandFreshMs = 2_500L
     }
 }

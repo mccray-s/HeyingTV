@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.mccray.heyingtv.DanmakuComment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
@@ -19,17 +21,30 @@ internal fun rememberDanmakuHeatmap(source: DanmakuPlaybackState, durationMs: Lo
     val result = remember(source, comments, durationMs, offsetMs) { mutableStateOf<FloatArray?>(null) }
     LaunchedEffect(result) {
         if (comments.isNotEmpty() && durationMs > 0) {
-            result.value = withContext(Dispatchers.Default) { buildDanmakuHeatmap(comments, durationMs, offsetMs) }
+            result.value = withContext(Dispatchers.Default) {
+                val context = currentCoroutineContext()
+                buildDanmakuHeatmap(comments, durationMs, offsetMs) { context.ensureActive() }
+            }
         }
     }
     return result
 }
 
-internal fun buildDanmakuHeatmap(comments: List<DanmakuComment>, durationMs: Long, offsetMs: Long): FloatArray? {
+internal fun buildDanmakuHeatmap(
+    comments: List<DanmakuComment>,
+    durationMs: Long,
+    offsetMs: Long,
+    checkActive: () -> Unit = {},
+): FloatArray? {
     if (comments.isEmpty() || durationMs <= 0) return null
     val counts = IntArray(heatmapBuckets)
     var hasComments = false
-    for (comment in comments) {
+    var scanned = 0
+    val pending = comments.iterator()
+    while (pending.hasNext()) {
+        // Check before reading the next batch, including the first item.
+        if (scanned++ % 256 == 0) checkActive()
+        val comment = pending.next()
         val time = comment.timeMs + offsetMs
         if (time < 0 || time > durationMs) continue
         val index = (time.toDouble() / durationMs * heatmapBuckets).toInt().coerceAtMost(counts.lastIndex)

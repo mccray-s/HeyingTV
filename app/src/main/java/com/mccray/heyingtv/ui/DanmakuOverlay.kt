@@ -143,10 +143,7 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (wakePending) {
-            wakePending = false
-            removeCallbacks(wake)
-        }
+        cancelWakeups()
         if (released || !resumed || !visibleToUser || !style.enabled || alpha == 0) return
         val clipBottom = viewport.visibleBottom(height, bottomInset)
         if (clipBottom <= viewport.top) return
@@ -166,7 +163,8 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
             canvas.drawText(entry.text, x, y, paint)
         }
         canvas.restoreToCount(checkpoint)
-        val next = if (player.isPlaying && isAttachedToWindow) scheduler.nextChangeMs(time) else null
+        val visibleLanes = ceil((clipBottom - viewport.top) / laneHeight).toInt()
+        val next = if (player.isPlaying && isAttachedToWindow) scheduler.nextChangeMs(time, visibleLanes) else null
         if (next == null) {
             cancelWakeups()
             return
@@ -183,7 +181,7 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
     private fun requestMotion() {
         if (motionPending) return
         motionPending = true
-        choreographer.postFrameCallback(motion)
+        choreographer.postFrameCallbackDelayed(motion, motionClock.delayMillis(System.nanoTime()))
     }
 
     private fun cancelWakeups() {

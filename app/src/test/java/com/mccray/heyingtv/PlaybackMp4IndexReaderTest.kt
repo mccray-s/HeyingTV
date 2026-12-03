@@ -33,6 +33,34 @@ class PlaybackMp4IndexReaderTest {
         assertTrue(requested <= PlaybackMp4MetadataReadLimit)
     }
 
+    @Test fun largeValidatedMovieMetadataUsesOneBodyRequestWithoutReadingMediaPayload() {
+        val padding = atom("free", ByteArray(600 * 1024))
+        val preliminary = movie(0)
+        val moovSize = preliminary.size + padding.size
+        val payload = moovSize + 8L
+        val actual = movie(payload)
+        val file = atom("moov", actual.copyOfRange(8, actual.size), padding) + atom("mdat", ByteArray(30))
+        val reads = mutableListOf<Pair<Long, Int>>()
+        val tables = readPlaybackMp4Tables(file.size.toLong()) { offset, count ->
+            reads += offset to count
+            assertTrue(offset + count <= moovSize || offset == moovSize.toLong() && count == 8)
+            file.copyOfRange(offset.toInt(), offset.toInt() + count)
+        }!!
+        assertEquals(payload, tables[0].offsets[0])
+        assertEquals(listOf(0L to 8, moovSize.toLong() to 8, 8L to (moovSize - 8)), reads)
+    }
+
+    @Test fun compactMetadataCannotAuthorizeExcessiveParserAndCoverageHeap() {
+        // Both tables are structurally valid and below the per-track sample-count ceiling.
+        // Their combined parser/edit/coverage allocation, not their tiny stsz, exceeds the cap.
+        val sizes = atom("stsz", ints(0, 1, 300_000))
+        val mapping = atom("stsc", ints(0, 1, 1, 300_000, 1))
+        fun metadata(payload: Long) = movie(payload, sizes = sizes, stsc = mapping, sampleCount = 300_000)
+        val header = metadata(0)
+        val file = metadata(header.size + 8L) + atom("mdat", ByteArray(600_000))
+        assertNull(read(file))
+    }
+
     @Test fun tailMoovSkipsMultiGigabyteMdatWithExtendedHeader() {
         val mdatSize = 5L * 1024 * 1024 * 1024
         val moov = movie(16)
@@ -189,6 +217,7 @@ class PlaybackMp4IndexReaderTest {
         encrypted: Boolean = false,
         audioConfig: ByteArray = byteArrayOf(),
         videoConfig: ByteArray = atom("avcC", byteArrayOf(1, 66, 0, 30, 0xff.toByte(), 0xe0.toByte(), 0)),
+        sampleCount: Int = 3,
     ): ByteArray {
         fun track(video: Boolean): ByteArray {
             val tkhd = ByteBuffer.allocate(84).apply {
@@ -221,7 +250,7 @@ class PlaybackMp4IndexReaderTest {
             val sampleTable = atom("stbl",
                 atom("stsd", ints(0, 1), entry), sizes, stsc,
                 atom("co64", ints(0, 1), longs(payload + if (video) 0 else 15)),
-                atom("stts", ints(0, 1, 3, 1000)), extraSampleLeaf,
+                atom("stts", ints(0, 1, sampleCount, 1000)), extraSampleLeaf,
             )
             return atom("trak", atom("tkhd", tkhd), atom("mdia", atom("mdhd", mdhd),
                 atom("hdlr", ints(0, 0), text(if (video) "vide" else "soun")), atom("minf", sampleTable)))

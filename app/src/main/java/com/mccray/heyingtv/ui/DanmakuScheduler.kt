@@ -24,6 +24,9 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
     private var velocity = 0.1f
     private var gap = 8f
     val active = ArrayList<Entry>(MAX_ACTIVE)
+    // Indices are rebuilt only when admitting a batch, never on animation-only frames.
+    private val laneHeads = IntArray(96)
+    private val laneNext = IntArray(MAX_ACTIVE)
 
     /** LogVar and local imports both supply a bounded, time-sorted list. */
     fun replace(source: List<DanmakuComment>, timeMs: Long) {
@@ -54,7 +57,7 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
             val entry = active[i]
             val mode = entry.comment.mode
             if (entry.endMs <= timeMs || !style.enabled || style.densityPercent <= 0 ||
-                !enabled(mode) || entry.lane !in laneRange(mode)) {
+                !enabled(mode) || !lanePermitted(mode, entry.lane)) {
                 active.removeAt(i)
             } else if (retime) {
                 val textWidth = if (fontChanged) measure(entry.text) else entry.width
@@ -99,12 +102,37 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
         val end = upperBound(sourceTime)
         // Late frames never replay an unbounded backlog. Drop excess candidates before measuring.
         cursor = max(cursor, end - MAX_CANDIDATES)
+        laneHeads.fill(-1)
+        for (index in active.indices) {
+            val lane = active[index].lane
+            laneNext[index] = laneHeads[lane]
+            laneHeads[lane] = index
+        }
         while (cursor < end) {
             val index = cursor++
             val comment = comments[index]
             if (!style.enabled || permittedLanes == 0 || active.size >= MAX_ACTIVE ||
                 !enabled(comment.mode) || (index * 37 % 100) >= style.densityPercent.coerceIn(0, 100)) continue
             val start = comment.timeMs + offsetMs()
+            val bottom = comment.mode == DanmakuMode.Bottom
+            var lane = if (bottom) lanes - 1 else 0
+            val limit = if (bottom) lanes - permittedLanes - 1 else permittedLanes
+            val step = if (bottom) -1 else 1
+            var chosen = -1
+            while (lane != limit) {
+                var previousIndex = laneHeads[lane]
+                while (previousIndex >= 0) {
+                    val previous = active[previousIndex]
+                    if (comment.mode != DanmakuMode.Scroll || previous.comment.mode != DanmakuMode.Scroll ||
+                        x(previous, start) + previous.width + gap > width) break
+                    previousIndex = laneNext[previousIndex]
+                }
+                if (previousIndex < 0) { chosen = lane; break }
+                lane += step
+            }
+            // Lane admission is independent of the incoming width. Dense rejected batches
+            // need neither text truncation nor native font measurement.
+            if (chosen < 0) continue
             val text = comment.text.take(MAX_TEXT)
             if (text.isBlank()) continue
             val textWidth = measure(text)
@@ -112,21 +140,10 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
             val duration = durationMs(comment.mode, textWidth)
             val finish = start + duration
             if (finish <= timeMs) continue
-            val laneRange = laneRange(comment.mode)
-            var chosen = -1
-            for (lane in laneRange) {
-                var free = true
-                for (previous in active) {
-                    if (previous.lane != lane) continue
-                    if (comment.mode != DanmakuMode.Scroll || previous.comment.mode != DanmakuMode.Scroll ||
-                        x(previous, start) + previous.width + gap > width) {
-                        free = false
-                        break
-                    }
-                }
-                if (free) { chosen = lane; break }
-            }
-            if (chosen >= 0) active.add(Entry(comment, text, textWidth, chosen, start, finish))
+            val entryIndex = active.size
+            active.add(Entry(comment, text, textWidth, chosen, start, finish))
+            laneNext[entryIndex] = laneHeads[chosen]
+            laneHeads[chosen] = entryIndex
         }
     }
 
@@ -134,13 +151,13 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
         width - (timeMs - entry.startMs) * velocity
     } else (width - entry.width) / 2f
 
-    /** No frames needed for static text; wake only for its expiry or the next source timestamp. */
-    fun nextChangeMs(timeMs: Long): Long? {
+    /** Occluded scrolling text still expires, but does not require animation frames. */
+    fun nextChangeMs(timeMs: Long, visibleLanes: Int = lanes): Long? {
         if (!style.enabled || permittedLanes == 0 || style.densityPercent <= 0 ||
             (!style.scroll && !style.top && !style.bottom)) return null
         var next = if (cursor < comments.size) comments[cursor].timeMs + offsetMs() else Long.MAX_VALUE
         for (entry in active) {
-            if (entry.comment.mode == DanmakuMode.Scroll) return timeMs
+            if (entry.comment.mode == DanmakuMode.Scroll && entry.lane < visibleLanes) return timeMs
             next = min(next, entry.endMs)
         }
         return next.takeIf { it != Long.MAX_VALUE }
@@ -152,8 +169,9 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
         DanmakuMode.Bottom -> style.bottom
     }
 
-    private fun laneRange(mode: DanmakuMode): IntProgression =
-        if (mode == DanmakuMode.Bottom) lanes - 1 downTo lanes - permittedLanes else 0 until permittedLanes
+    private fun lanePermitted(mode: DanmakuMode, lane: Int): Boolean =
+        if (mode == DanmakuMode.Bottom) lane >= lanes - permittedLanes && lane < lanes
+        else lane >= 0 && lane < permittedLanes
 
     private fun durationMs(mode: DanmakuMode, textWidth: Float): Long =
         if (mode == DanmakuMode.Scroll) ((width + textWidth) / velocity).toLong().coerceAtLeast(1L)
@@ -208,6 +226,10 @@ internal class DanmakuMotionClock {
             frameNanos + frameNanosInterval else deadline + frameNanosInterval
         return true
     }
+
+    /** Delay the callback itself, rather than waking on every display vsync and rejecting it. */
+    fun delayMillis(nowNanos: Long): Long = if (deadline == Long.MIN_VALUE) 0L
+        else ((deadline - nowNanos - 500_000L) / 1_000_000L).coerceAtLeast(0L)
 
     private companion object {
         const val frameNanosInterval = 1_000_000_000L / 30L

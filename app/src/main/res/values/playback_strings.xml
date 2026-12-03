@@ -37,7 +37,16 @@
     <string name="playback_info_output_rate">输出采样率</string>
     <string name="playback_info_encoding">系统编码值</string>
     <string name="playback_info_channel_mask">声道掩码</string>
-    <string name="playback_info_first_frame">起播至首帧</string>
+    <string name="playback_info_first_frame">播放器准备至首帧</string>
+    <string name="playback_info_play_to_picture">请求到可见首帧</string>
+    <string name="playback_info_episode_gap">自然换集空档</string>
+    <string name="playback_info_negotiated">请求到协商完成</string>
+    <string name="playback_info_probed">请求到片源探测完成</string>
+    <string name="playback_info_prepare">请求到开始准备</string>
+    <string name="playback_info_media_open">请求到媒体打开</string>
+    <string name="playback_info_first_network_bytes">请求到首个网络字节</string>
+    <string name="playback_info_first_local_bytes">请求到首个缓存字节</string>
+    <string name="playback_info_decoder_init">解码器初始化耗时</string>
     <string name="playback_info_rebuffer">播放中缓冲</string>
     <string name="playback_info_dropped">丢帧</string>
     <string name="playback_info_rebuffer_note">缓冲统计不计初载、暂停和主动定位。</string>

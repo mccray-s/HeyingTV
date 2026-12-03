@@ -9,6 +9,7 @@ internal data class VideoVersion(
     val label: String,
     val sourceBadges: List<String>,
     val tracks: List<EmbyTrack> = emptyList(),
+    val sourceItemId: String? = null,
 )
 
 internal data class VideoVersions(

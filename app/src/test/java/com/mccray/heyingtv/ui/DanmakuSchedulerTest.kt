@@ -194,4 +194,83 @@ class DanmakuSchedulerTest {
         assertFalse(clock.takeFrame(266_666_667))
         assertTrue(clock.takeFrame(283_333_334))
     }
+
+    @Test fun mixedModesKeepLaneOrderAndReuseExpiredFixedTracks() {
+        val renderer = scheduler(listOf(
+            comment(0, DanmakuMode.Bottom, "底一"),
+            comment(0, DanmakuMode.Bottom, "底二"),
+            comment(0, DanmakuMode.Top, "顶部"),
+            comment(0, text = "滚一"),
+            comment(0, text = "滚二"),
+            comment(0, text = "挤不下"),
+            comment(4_000, DanmakuMode.Bottom, "新底部"),
+        ))
+        renderer.advance(0)
+        assertEquals(listOf(4, 3, 0, 1, 2), renderer.active.map { it.lane })
+        renderer.advance(4_000)
+        assertEquals(listOf("滚一", "滚二", "新底部"), renderer.active.map { it.text })
+        assertEquals(listOf(1, 2, 4), renderer.active.map { it.lane })
+    }
+
+    @Test fun boundedDenseBatchKeepsDensityBasedOnOriginalSourceIndices() {
+        val comments = List(200) { comment(1_000, text = "候选$it") }
+        val renderer = scheduler(comments, height = 2_000f,
+            style = DanmakuStyle(densityPercent = 25, areaPercent = 100))
+        renderer.advance(1_000)
+        val expected = (72 until 200).filter { it * 37 % 100 < 25 }.map { "候选$it" }
+        assertEquals(expected, renderer.active.map { it.text })
+        assertEquals(expected.indices.toList(), renderer.active.map { it.lane })
+    }
+
+    @Test fun invalidFixedWidthsDoNotOccupyTracksAndScrollingTextUsesTruncatedMeasuredWidth() {
+        val renderer = scheduler(listOf(
+            comment(0, DanmakuMode.Top, "宽".repeat(101)),
+            comment(0, DanmakuMode.Top, "合适"),
+            comment(0, text = "长".repeat(600)),
+            comment(1, text = "碰撞"),
+        ), height = 40f)
+        renderer.advance(0)
+        assertEquals(listOf(0, 1), renderer.active.map { it.lane })
+        val scrolling = renderer.active[1]
+        assertEquals("长".repeat(500), scrolling.text)
+        assertEquals(5_000f, scrolling.width, 0f)
+        renderer.advance(1)
+        assertEquals(listOf("合适", "长".repeat(500)), renderer.active.map { it.text })
+    }
+
+    @Test fun occludedScrollStopsAnimationButRevealUsesCurrentMediaTimeAndExpiry() {
+        val renderer = scheduler(listOf(comment(0, DanmakuMode.Top), comment(0)))
+        renderer.advance(0)
+        val scrolling = renderer.active[1]
+        assertEquals(4_000L, renderer.nextChangeMs(0, visibleLanes = 1))
+        assertEquals(4_000L, renderer.nextChangeMs(0, visibleLanes = 0))
+        renderer.advance(5_000)
+        assertSame(scrolling, renderer.active.single())
+        assertEquals(375f, renderer.x(scrolling, 5_000), 0f)
+        assertEquals(5_000L, renderer.nextChangeMs(5_000, visibleLanes = 2))
+        assertEquals(scrolling.endMs, renderer.nextChangeMs(5_000, visibleLanes = 1))
+        renderer.advance(scrolling.endMs)
+        assertTrue(renderer.active.isEmpty())
+        assertNull(renderer.nextChangeMs(scrolling.endMs, visibleLanes = 2))
+    }
+
+    @Test fun occlusionStillWakesForUpcomingSourceComments() {
+        val renderer = scheduler(listOf(comment(0, DanmakuMode.Top), comment(0), comment(2_000)))
+        renderer.advance(0)
+        assertEquals(2_000L, renderer.nextChangeMs(0, visibleLanes = 1))
+        renderer.advance(2_000)
+        assertEquals(listOf(0L, 0L, 2_000L), renderer.active.map { it.comment.timeMs })
+    }
+
+    @Test fun callbackDelaySkipsUnusedDisplayFramesAndDoesNotCatchUpAfterStall() {
+        val clock = DanmakuMotionClock()
+        assertEquals(0L, clock.delayMillis(0))
+        assertTrue(clock.takeFrame(0))
+        assertEquals(32L, clock.delayMillis(0))
+        assertEquals(16L, clock.delayMillis(16_666_667))
+        assertEquals(0L, clock.delayMillis(33_333_334))
+        assertEquals(0L, clock.delayMillis(250_000_000))
+        assertTrue(clock.takeFrame(250_000_000))
+        assertEquals(32L, clock.delayMillis(250_000_000))
+    }
 }

@@ -4,6 +4,11 @@
     <string name="playback_settings_hint">遥控器：上下选择，左右切换选项</string>
     <string name="playback_settings_remote">遥控与控制栏</string>
     <string name="playback_settings_timeline">进度条</string>
+    <string name="playback_settings_display">显示</string>
+    <string name="playback_settings_frame_matching">匹配片源帧率</string>
+    <string name="playback_settings_frame_seamless">仅无缝调整</string>
+    <string name="playback_settings_frame_change_allowed">允许切换刷新率</string>
+    <string name="playback_settings_frame_matching_note">允许在相同分辨率下切换刷新率，部分电视会短暂黑屏。旧版 Android 的 HDR 播放仍仅使用无缝调整。</string>
     <string name="playback_settings_seek">快进 / 快退步长</string>
     <string name="playback_settings_remote_shortcuts">全屏时短按左右快进或快退，长按预览、松手跳转。按 OK 或下键显示控制栏，上键直达进度条。</string>
     <string name="playback_settings_hide_controls">控制栏自动隐藏</string>

@@ -1,6 +1,7 @@
 package com.mccray.heyingtv.ui
 
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.view.ViewGroup
 import android.view.ViewConfiguration
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -144,6 +146,7 @@ private class SurfaceState {
     var intendsToPlay by mutableStateOf(false)
     var buffering by mutableStateOf(true)
     var reachedEnd by mutableStateOf(false)
+    var naturalEndAtMs: Long? = null
     var awaitingNext by mutableStateOf(false)
     var ended by mutableStateOf(false)
     var finishing by mutableStateOf(false)
@@ -219,13 +222,18 @@ internal fun PlaybackSurface(
     DisposableEffect(preloader) { onDispose { preloader.clear() } }
     val session = remember(client, run.id) {
         PlaybackSession(context, client, run.stream, model.playbackDiskCache, preferences.cacheSize.bytes,
-            preloader.take(run.stream), run.startupIntro, reportOrder) { failure ->
+            preloader.take(run.stream), run.startupIntro, reportOrder, run.timing) { failure ->
             when (failure) {
                 PlaybackReportFailure.Authentication -> model.playbackAuthenticationFailed(client)
                 PlaybackReportFailure.Network -> if (state.active && model.playback?.id == run.id) state.reportingFailed = true
             }
         }
     }
+    val tvDevice = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
+    val inputVideoFormat = session.diagnostics.video
+    PlaybackDisplayMatching(window, host.display, preferences.allowDisplayModeSwitch && tvDevice,
+        inputVideoFormat?.frameRate, playbackRate,
+        inputVideoFormat?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION || ColorInfo.isTransferHdr(inputVideoFormat?.colorInfo))
     val player = session.player
     val blocked = model.prompt != null
     val switching = model.playbackSwitching || model.playbackReplacement != null
@@ -275,9 +283,13 @@ internal fun PlaybackSurface(
         !session.checkingIntroStart && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
     val enabledProviders = remember(sourcePreferences) { videoSegmentProviders.filter(sourcePreferences::enabled) }
-    var metadata by remember(run.stream, enabledProviders) { mutableStateOf<PlaybackSegmentMetadata?>(null) }
-    LaunchedEffect(client, run.stream, enabledProviders) {
-        if (run.stream.liveStreamId != null) return@LaunchedEffect
+    val seed = run.segmentSeed?.takeIf {
+        it.sources == sourcePreferences && (it.lookedUpCommunityIds ||
+            enabledProviders.none { source -> source == PlaybackSegmentSource.IntroDb || source == PlaybackSegmentSource.TheIntroDb })
+    }
+    var metadata by remember(run.stream, enabledProviders, seed) { mutableStateOf(seed?.metadata) }
+    LaunchedEffect(client, run.stream, enabledProviders, seed) {
+        if (run.stream.liveStreamId != null || seed != null) return@LaunchedEffect
         val discovery = model.segmentDiscovery
         metadata = withTimeoutOrNull(3_000) { discovery.metadata(client, run.stream, run.offers.size, sourcePreferences) }
             ?: PlaybackSegmentMetadata(run.stream.item, emby = PlaybackSegmentData(status = PlaybackSegmentStatus.Unavailable),
@@ -302,6 +314,12 @@ internal fun PlaybackSurface(
         if (duration <= 0 || run.stream.liveStreamId != null) return@LaunchedEffect
         coroutineScope {
             for (source in enabledProviders) if (source != PlaybackSegmentSource.Emby) launch {
+                val warmedIntro = if (source == PlaybackSegmentSource.TheIntroDb)
+                    seed?.reusableCommunityIntro(duration) else null
+                if (warmedIntro != null) {
+                    providerResults = providerResults + (source to warmedIntro)
+                    return@launch
+                }
                 val data = withTimeoutOrNull(3_000) { model.segmentDiscovery.external(source, current, duration) }
                     ?: PlaybackSegmentData(status = PlaybackSegmentStatus.Unavailable)
                 providerResults = providerResults + (source to data)
@@ -480,11 +498,11 @@ internal fun PlaybackSurface(
         }
     }
 
-    fun requestQueueItem(id: String, playAfterEnd: Boolean): Boolean {
+    fun requestQueueItem(id: String, playAfterEnd: Boolean, previousEndAtMs: Long? = null): Boolean {
         if (!queueEnabled) return false
         val checkpoint = session.checkpoint().let { if (playAfterEnd) it.copy(play = true) else it }
         val plan = preloader.planFor(run.id, id)
-        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan)) return false
+        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan, previousEndAtMs)) return false
         preloader.reserve(plan?.takeIf { model.playbackReplacement?.stream === it.stream })
         if (panel == null) focusRequest = DockTarget.Play
         state.pending = checkpoint
@@ -731,7 +749,7 @@ internal fun PlaybackSurface(
             if (state.released || !state.reachedEnd || model.playbackSwitching || model.playbackReplacement != null) return
             if (successor != null && foreground) {
                 state.autoNextAttempted = true
-                if (requestQueueItem(successor.id, playAfterEnd = true)) return
+                if (requestQueueItem(successor.id, playAfterEnd = true, previousEndAtMs = state.naturalEndAtMs)) return
             }
         }
         state.ended = true
@@ -799,7 +817,11 @@ internal fun PlaybackSurface(
                     session.disk?.pause()
                 state.intendsToPlay = player.playWhenReady
                 state.buffering = player.playbackState == Player.STATE_BUFFERING
-                state.reachedEnd = player.playbackState == Player.STATE_ENDED
+                val reachedEnd = player.playbackState == Player.STATE_ENDED
+                if (reachedEnd && !state.reachedEnd && !state.endedBySeek && !session.checkingIntroStart && state.ready) {
+                    state.naturalEndAtMs = SystemClock.elapsedRealtime()
+                } else if (!reachedEnd) state.naturalEndAtMs = null
+                state.reachedEnd = reachedEnd
                 state.position = player.currentPosition.coerceAtLeast(0)
                 state.bufferedPosition = player.contentBufferedPosition
                 state.duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
@@ -1010,13 +1032,29 @@ internal fun PlaybackSurface(
             hideControls()
         }
     }
-    LaunchedEffect(session, controls, panel) {
-        while (!state.released && controls && panel == null) {
-            state.position = player.currentPosition.coerceAtLeast(0)
-            state.bufferedPosition = player.contentBufferedPosition
-            state.diskBufferedPosition = session.disk?.window?.endFor(state.position, state.bufferedPosition) ?: 0
-            delay(1_000)
+    @Composable
+    fun ProgressDock() {
+        LaunchedEffect(session) {
+            while (!state.released) {
+                val position = player.currentPosition.coerceAtLeast(0)
+                val buffered = player.contentBufferedPosition
+                state.position = position
+                state.bufferedPosition = buffered
+                state.diskBufferedPosition = session.disk?.window?.endFor(position, buffered) ?: 0
+                delay(1_000)
+            }
         }
+        PlaybackTimeline(state.position, state.duration, canSeek, preview,
+            Modifier.fillMaxWidth().focusRequester(focus.getValue(DockTarget.Timeline))
+                .onFocusChanged { if (it.isFocused) focusedSegmentDock = false }.focusProperties {
+                    down = focus.getValue(returnToDock)
+                    up = focus.getValue(if (segmentAction != null) DockTarget.Segment else DockTarget.Info)
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
+                diskBufferedPosition = state.diskBufferedPosition, showRemainingTime = preferences.showRemainingTime,
+                segments = resolved, danmakuHeatmap = if (displayDanmaku) danmakuHeatmap else null,
+                showSeekHint = !touchSeekPreview, currentPosition = { player.currentPosition }, onSeek = ::seek)
     }
     BackHandler(enabled = !blocked) {
         when {
@@ -1174,20 +1212,7 @@ internal fun PlaybackSurface(
                 } else {
                     if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
                         Modifier.align(Alignment.End).then(dockModifier(DockTarget.Segment)))
-                    PlaybackTimeline(state.position, state.duration, canSeek, preview,
-                        Modifier.fillMaxWidth().focusRequester(focus.getValue(DockTarget.Timeline))
-                            .onFocusChanged { if (it.isFocused) focusedSegmentDock = false }.focusProperties {
-                            down = focus.getValue(returnToDock)
-                            up = focus.getValue(if (segmentAction != null) DockTarget.Segment else DockTarget.Info)
-                            left = FocusRequester.Cancel
-                            right = FocusRequester.Cancel
-                        }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
-                        diskBufferedPosition = state.diskBufferedPosition,
-                        showRemainingTime = preferences.showRemainingTime,
-                        segments = resolved,
-                        danmakuHeatmap = if (displayDanmaku) danmakuHeatmap else null,
-                        showSeekHint = !touchSeekPreview,
-                        currentPosition = { player.currentPosition }, onSeek = ::seek)
+                    ProgressDock()
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (previous != null) PlaybackIcon(painterResource(R.drawable.ic_playback_previous),

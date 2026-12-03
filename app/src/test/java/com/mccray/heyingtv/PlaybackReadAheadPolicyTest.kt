@@ -4,6 +4,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.ChunkIndex
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SeekPoint
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +16,50 @@ import org.junit.Test
 @androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackReadAheadPolicyTest {
     private val mib = 1024L * 1024
+
+    @Test fun oneDemandFillsMultipleBlocksWithoutAnotherUiTick() = runBlocking {
+        var cached = 0L
+        val target = 11 * mib
+        var requests = 0
+        pumpPlaybackReadAhead {
+            val count = minOf(4 * mib, target - cached)
+            if (count == 0L) false else {
+                cached += count
+                requests++
+                true
+            }
+        }
+        assertEquals(target, cached)
+        assertEquals(3, requests)
+    }
+
+    @Test fun oneBurstCannotOwnAnUnboundedMovingTarget() = runBlocking {
+        var transferred = 0L
+        pumpPlaybackReadAhead {
+            transferred += 4 * mib
+            true
+        }
+        assertEquals(64 * mib, transferred)
+    }
+
+    @Test fun cancellationStopsTheNextBlockWithoutWaitingForAnotherTick() = runBlocking {
+        var requests = 0
+        val worker = launch {
+            pumpPlaybackReadAhead {
+                requests++
+                cancel()
+                true
+            }
+        }
+        worker.join()
+        assertEquals(1, requests)
+    }
+
+    @Test fun failedOrResourceBlockedTransferIsNotRetriedInsideTheBurst() = runBlocking {
+        var requests = 0
+        pumpPlaybackReadAhead { requests++; false }
+        assertEquals(1, requests)
+    }
 
     @Test fun nextEpisodeSharesTheCapAndNeverExceedsItsRequest() {
         assertEquals(128 * mib, playbackNextDiskBudget(1024 * mib, 512 * mib))

@@ -39,7 +39,10 @@ internal data class EmbyHomeConfiguration(
 )
 internal enum class EmbyMethod { DirectPlay, DirectStream, Transcode }
 internal enum class EmbyReportStage { START, PROGRESS, STOP }
-internal data class EmbyOffer(val sourceId: String, val label: String, val stream: EmbyStream?, val reason: String?)
+internal data class EmbyOffer(
+    val sourceId: String, val label: String, val stream: EmbyStream?, val reason: String?,
+    val sourceItemId: String? = stream?.sourceItemId,
+)
 internal class EmbyException(override val message: String, val status: Int? = null, val invalidJson: Boolean = false) :
     IOException(message)
 internal class EmbyMediaAuthenticationException : IOException("Emby 媒体认证已失效")
@@ -529,6 +532,8 @@ internal class EmbyClient private constructor(
         choice: EmbyTrackChoice = EmbyTrackChoice(),
         diskCacheEnabled: Boolean = false,
         forPreload: Boolean = false,
+        preferredSourceId: String? = null,
+        timing: PlaybackTiming? = null,
     ): List<EmbyOffer> = coroutineScope {
         // Negotiate every version first; subsequent attempts can pin the user's chosen source.
         // Copy is an explicit codec, not AllowVideoStreamCopy (which is only permission).
@@ -548,10 +553,12 @@ internal class EmbyClient private constructor(
         if (sourceId != null) body.put("MediaSourceId", sourceId)
         choice.audioIndex?.let { body.put("AudioStreamIndex", it) }
         val result = post(endpoint("Items", item.id, "PlaybackInfo"), body)
+        timing?.markNegotiated()
         val session = result.stringOrNull("PlaySessionId") ?: throw EmbyException("服务器未返回播放会话")
         val sources = result.optJSONArray("MediaSources") ?: throw EmbyException("服务器未返回媒体版本")
-        if (sources.length() == 0) throw EmbyException("没有可播放的媒体版本")
+        if (sources.length() == 0 && sourceId == null) throw EmbyException("没有可播放的媒体版本")
         val offers = ArrayList<EmbyOffer>(sources.length())
+        val ambiguousSources = HashSet<String>()
         for ((i, entry) in sources.playableSources().withIndex()) {
             val (id, source) = entry
             if (sourceId != null && id != sourceId) continue
@@ -585,20 +592,17 @@ internal class EmbyClient private constructor(
                 url = endpoint("Videos", item.id, "stream").newBuilder()
                     .addQueryParameter("Static", "true").addQueryParameter("MediaSourceId", id)
                     .addQueryParameter("PlaySessionId", session).addQueryParameter("DeviceId", deviceId).build()
-                // Only the selected/default ambiguous remote gets a short, header-only check.
-                // Unselected versions retain their rows but must not generate speculative I/O.
-                val probedHls = if (!knownHls && !knownProgressive && remote &&
-                    (!forPreload || sourceId != null || i == 0) &&
-                    !source.optBoolean("IsInfiniteStream") && !source.optBoolean("IsLooping") &&
+                // Classify only the source selected after method ranking, never every version.
+                val ambiguous = !knownHls && !knownProgressive && remote
+                if (ambiguous && !source.optBoolean("IsInfiniteStream") && !source.optBoolean("IsLooping") &&
                     !source.optBoolean("RequiresOpening") && !source.optBoolean("RequiresClosing") &&
                     source.stringOrNull("LiveStreamId") == null) {
-                    originalMediaClient.probeHls(url, if (forPreload) 3 else 8)
-                } else null
-                if (forPreload && !knownHls && !knownProgressive && probedHls == null) {
+                    ambiguousSources.add(id)
+                } else if (forPreload && !knownHls && !knownProgressive) {
                     offers.add(EmbyOffer(id, label, null, "此版本需在播放时确认媒体格式"))
                     continue
                 }
-                hls = knownHls || probedHls == true
+                hls = knownHls
             } else {
                 if (forPreload) {
                     offers.add(EmbyOffer(id, label, null, "此版本不能直接播放"))
@@ -653,23 +657,47 @@ internal class EmbyClient private constructor(
             val selectedSubtitle = tracks.firstOrNull { it.subtitle && it.index == choice.subtitleIndex }
             if (selectedSubtitle != null && (method != EmbyMethod.DirectPlay || selectedSubtitle.external) &&
                 !selectedSubtitle.playableAsSidecar) throw EmbyException("此供流方式不能单独加载所选字幕。")
-            val cacheKey = if (revision != null && method == EmbyMethod.DirectPlay && !remote && !hls) {
-                playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls)
-                    ?: playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
-            } else null
             val preloadEligible = method == EmbyMethod.DirectPlay && (knownProgressive || remote || hls) &&
                 !source.optBoolean("IsInfiniteStream") && !source.optBoolean("IsLooping") &&
                 !source.optBoolean("RequiresOpening") && !source.optBoolean("RequiresClosing") &&
                 source.stringOrNull("LiveStreamId") == null
+            // The rolling window owns progressive sources; a durable resource key has no reader there.
+            val cacheKey = if (revision != null && !preloadEligible && method == EmbyMethod.DirectPlay && !remote && !hls) {
+                playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls)
+                    ?: playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
+            } else null
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
                 audioIndex, tracks, choice, cacheKey, preloadEligible, sourceItemId = source.stringOrNull("ItemId"),
                 sourceDurationMs = source.optLong("RunTimeTicks").coerceAtLeast(0) / 10_000), null))
         }
         revision?.cancel()
-        if (offers.isEmpty()) throw EmbyException("没有匹配的媒体版本")
-        // Don't move an unverified default behind a warmable alternate version.
-        if (forPreload) offers else offers.sortedBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
+        if (offers.isEmpty()) throw EmbyException(if (sourceId == null) "没有匹配的媒体版本" else "所选媒体版本已不可用。")
+        // Don't move an unverified preload default behind a warmable alternate version.
+        if (!forPreload) offers.sortBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
+        val selected = preferredSourceId?.let { preferred ->
+            offers.firstOrNull { it.sourceId == preferred && it.stream != null }
+        } ?: if (forPreload) offers.first() else offers.firstOrNull { it.stream != null }
+        val selectedStream = selected?.stream
+        val probedHls = if (selectedStream != null && selectedStream.sourceId in ambiguousSources) {
+            originalMediaClient.probeHls(selectedStream.url, if (forPreload) 3 else 8).also {
+                timing?.markProbed()
+            }
+        } else null
+        for ((index, offer) in offers.withIndex()) {
+            if (offer.sourceId !in ambiguousSources) continue
+            if (forPreload && (offer !== selected || probedHls == null)) {
+                offers[index] = offer.copy(stream = null, reason = "此版本需在播放时确认媒体格式")
+                continue
+            }
+            if (offer !== selected || probedHls != true) continue
+            val stream = checkNotNull(offer.stream)
+            offers[index] = offer.copy(stream = EmbyStream(stream.item, stream.method, stream.url, true, stream.sourceVideo,
+                stream.startPositionMs, stream.sourceId, stream.playSessionId, stream.liveStreamId,
+                stream.audioStreamIndex, stream.tracks, stream.choice, stream.diskCacheKey, stream.preloadEligible,
+                stream.sourceItemId, stream.sourceDurationMs))
+        }
+        offers
     }
 
     suspend fun report(stream: EmbyStream, stage: EmbyReportStage, positionMs: Long, paused: Boolean,
@@ -719,6 +747,7 @@ internal class EmbyClient private constructor(
                 id, label,
                 source.sourceBadges(),
                 streams?.objects()?.mapNotNull { it.playbackTrack(itemId, id) }?.toList().orEmpty(),
+                sourceItemId = source.stringOrNull("ItemId"),
             )
         }?.toList().orEmpty()
 

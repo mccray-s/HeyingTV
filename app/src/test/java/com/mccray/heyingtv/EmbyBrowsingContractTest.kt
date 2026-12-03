@@ -630,7 +630,7 @@ class EmbyBrowsingContractTest {
         val sources = """[
             {"Id":"original","Type":"Default","Name":"4K DV P7 - 50 Mbps","Container":"mkv",
              "SupportsDirectPlay":true,"MediaStreams":[{"Type":"Audio","Index":1,"Codec":"aac"}]},
-            {"Id":"alternate","Type":"Grouping","Name":"4K DV P8 - 25 Mbps","Container":"mkv",
+            {"Id":"alternate","ItemId":"alternate-item","Type":"Grouping","Name":"4K DV P8 - 25 Mbps","Container":"mkv",
              "SupportsDirectPlay":true,"MediaStreams":[{"Type":"Audio","Index":2,"Codec":"aac"}]}]"""
         withEmby({
             when (requestUrl?.encodedPath) {
@@ -649,6 +649,7 @@ class EmbyBrowsingContractTest {
             val detail = client.detailPage("item")
             assertEquals(listOf("4K DV P7 - 50 Mbps", "4K DV P8 - 25 Mbps"),
                 detail.videoVersions?.options?.map { it.label })
+            assertEquals("alternate-item", detail.videoVersions?.options?.last()?.sourceItemId)
             val profile = JSONObject()
             assertEquals(listOf("original", "alternate"), client.offers(detail.item, profile).map { it.sourceId })
             val choice = EmbyTrackChoice(audioIndex = 2)
@@ -783,6 +784,81 @@ class EmbyBrowsingContractTest {
         assertEquals("copy", second.url.queryParameter("VideoCodec"))
         assertEquals("2", second.url.queryParameter("AudioStreamIndex"))
         assertEquals(42_000L, second.startPositionMs)
+    }
+
+    @Test fun ordinaryOffersProbeOnlyTheRankedPreferredOrPinnedStrmAndRetainAlternates() {
+        for ((pinned, preferred, expected) in listOf(
+            Triple(null, null, "default"),
+            Triple(null, "preferred", "preferred"),
+            Triple(null, "missing", "default"),
+            Triple("preferred", "default", "preferred"),
+        )) {
+            val probes = ConcurrentLinkedQueue<String>()
+            withEmby({
+                val url = checkNotNull(requestUrl)
+                when (url.encodedPath) {
+                    "/prefix/Items/item/PlaybackInfo" -> {
+                        val payload = JSONObject(body.readUtf8())
+                        assertEquals(pinned, payload.optString("MediaSourceId").takeIf { it.isNotEmpty() })
+                        json("""{"PlaySessionId":"session","MediaSources":[
+                            {"Id":"remux","Container":"mkv","SupportsTranscoding":true,
+                             "TranscodingUrl":"Videos/item/master.m3u8?VideoCodec=h264",
+                             "MediaStreams":[{"Type":"Video","Codec":"h264"}]},
+                            {"Id":"default","Protocol":"Http","Container":"strm","SupportsDirectPlay":true},
+                            {"Id":"preferred","Protocol":"Http","Container":"strm","SupportsDirectPlay":true},
+                            {"Id":"slow","Protocol":"Http","Container":"strm","SupportsDirectPlay":true}
+                        ]}""")
+                    }
+                    else -> {
+                        assertEquals("HEAD", method)
+                        assertEquals("/prefix/Videos/item/stream", url.encodedPath)
+                        assertEquals("true", url.queryParameter("Static"))
+                        assertNull(url.queryParameter("VideoCodec"))
+                        val id = checkNotNull(url.queryParameter("MediaSourceId"))
+                        probes.add(id)
+                        MockResponse().setHeader("Content-Type", "application/vnd.apple.mpegurl").apply {
+                            if (id == "slow") setHeadersDelay(2, java.util.concurrent.TimeUnit.SECONDS)
+                        }
+                    }
+                }
+            }) { client ->
+                val offers = client.offers(EmbyItem("item", "影片", 0),
+                    JSONObject("""{"DirectPlayProfiles":[{"VideoCodec":"h264"}]}"""),
+                    sourceId = pinned, preferredSourceId = preferred)
+                assertEquals(if (pinned != null) listOf(pinned) else listOf("default", "preferred", "slow", "remux"),
+                    offers.map { it.sourceId })
+                val selected = checkNotNull(offers.single { it.sourceId == expected }.stream)
+                assertTrue(selected.hls)
+                assertEquals(EmbyMethod.DirectPlay, selected.method)
+                assertEquals(listOf(expected), probes.toList())
+                if (pinned == null) {
+                    assertTrue(offers.all { it.stream != null })
+                    assertEquals("copy", checkNotNull(offers.last().stream).url.queryParameter("VideoCodec"))
+                }
+            }
+        }
+    }
+
+    @Test fun ordinaryKnownDefaultDoesNotProbeAnUnselectedAmbiguousStrm() {
+        val mediaRequests = ConcurrentLinkedQueue<String>()
+        withEmby({
+            when (requestUrl?.encodedPath) {
+                "/prefix/Items/item/PlaybackInfo" -> json("""{"PlaySessionId":"session","MediaSources":[
+                    {"Id":"default","Container":"mp4","SupportsDirectPlay":true},
+                    {"Id":"slow","Protocol":"Http","Container":"strm","SupportsDirectPlay":true}
+                ]}""")
+                else -> {
+                    mediaRequests.add(method.orEmpty())
+                    MockResponse().setHeader("Content-Type", "application/vnd.apple.mpegurl")
+                        .setHeadersDelay(2, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+        }) { client ->
+            val offers = client.offers(EmbyItem("item", "影片", 0), JSONObject())
+            assertEquals(listOf("default", "slow"), offers.map { it.sourceId })
+            assertFalse(checkNotNull(offers.first().stream).hls)
+            assertTrue(mediaRequests.isEmpty())
+        }
     }
 
     @Test fun unknownDefaultStrmDoesNotSilentlyChooseAWarmableAlternateVersion() {
@@ -928,6 +1004,10 @@ class EmbyBrowsingContractTest {
             assertNull(PlaybackRun(2, unknown, offers).seekThumbnailItemId)
             val previewId = checkNotNull(PlaybackRun(3, selected, offers).seekThumbnailItemId)
             assertEquals("alternate", previewId)
+            val deferred = EmbyOffer("deferred", "其他版本", null, null, sourceItemId = "other-item")
+            assertEquals("alternate", PlaybackRun(4, selected, offers + deferred).seekThumbnailItemId)
+            assertNull(PlaybackRun(5, selected, offers + deferred.copy(sourceItemId = "alternate")).seekThumbnailItemId)
+            assertNull(PlaybackRun(6, selected, offers + deferred.copy(sourceItemId = null)).seekThumbnailItemId)
             val file = kotlin.io.path.createTempFile().toFile()
             try {
                 assertTrue(client.downloadSeekThumbnailArchive(previewId, file))
@@ -944,27 +1024,25 @@ class EmbyBrowsingContractTest {
         }
     }
 
-    @Test fun cacheRevisionAuthorizationFailureIsNotTreatedAsAnUncachedSuccess() {
-        for (status in listOf(401, 500)) {
-            withEmby({
-                when (requestUrl?.encodedPath) {
-                    "/prefix/Users/user/Items/item" -> json("{}", status)
-                    "/prefix/Items/item/PlaybackInfo" -> json("""{"PlaySessionId":"session","MediaSources":[
-                        {"Id":"direct","Container":"mp4","SupportsDirectPlay":true}
-                    ]}""")
-                    else -> json("{}", 404)
-                }
-            }) { client ->
-                val result = runCatching {
-                    client.offers(EmbyItem("item", "影片", 0), JSONObject(), diskCacheEnabled = true)
-                }
-                if (status == 401) assertEquals(401, (result.exceptionOrNull() as? EmbyException)?.status)
-                else {
-                    val stream = checkNotNull(result.getOrThrow().single().stream)
-                    assertEquals(EmbyMethod.DirectPlay, stream.method)
-                    assertNull(stream.diskCacheKey)
-                }
+    @Test fun rollingPlaybackWindowDoesNotWaitOnAnUnusedDurableCacheRevision() {
+        val requests = ConcurrentLinkedQueue<String>()
+        withEmby({
+            val path = checkNotNull(requestUrl).encodedPath
+            requests.add(path)
+            when (path) {
+                "/prefix/Items/item/PlaybackInfo" -> json("""{"PlaySessionId":"session","MediaSources":[
+                    {"Id":"direct","Container":"mp4","Protocol":"File","Path":"movie.mp4","IsRemote":false,
+                     "Size":2048,"RunTimeTicks":600000000,"SupportsDirectPlay":true}
+                ]}""")
+                "/prefix/Users/user/Items/item" -> json("{}", 401)
+                else -> json("{}", 404)
             }
+        }) { client ->
+            val item = EmbyItem("item", "影片", 0)
+            val stream = checkNotNull(client.offers(item, JSONObject(), diskCacheEnabled = true).single().stream)
+            assertTrue(stream.preloadEligible)
+            assertNull(stream.diskCacheKey)
+            assertEquals(listOf("/prefix/Items/item/PlaybackInfo"), requests.toList())
         }
     }
 

@@ -71,7 +71,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
     val rows = remember(entryFocus) {
-        List(6) { index -> if (index == 0) entryFocus else FocusRequester() }
+        List(7) { index -> if (index == 0) entryFocus else FocusRequester() }
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
@@ -166,6 +166,20 @@ internal fun ColumnScope.PlaybackSettingsContent(
             }
         }
 
+        Column(Modifier.fillMaxWidth()) {
+            SettingsSectionHeader(stringResource(R.string.playback_settings_display))
+            val match = preferences.allowDisplayModeSwitch
+            PlaybackChoice(
+                label = R.string.playback_settings_frame_matching,
+                value = stringResource(if (match) R.string.playback_settings_frame_change_allowed
+                    else R.string.playback_settings_frame_seamless),
+                index = if (match) 1 else 0,
+                last = 1,
+                modifier = rowFocus(3),
+            ) { index -> settings.update(settings.value.copy(allowDisplayModeSwitch = index == 1)) }
+            PlaybackSettingsNote(stringResource(R.string.playback_settings_frame_matching_note))
+        }
+
         // Section 3: Next-episode Preload
         Column(Modifier.fillMaxWidth()) {
             val preload = preferences.nextEpisodePreload
@@ -178,7 +192,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 value = thresholdLabel,
                 previous = true,
                 next = preload.thresholdPercent < MaxPreloadThreshold,
-                modifier = rowFocus(3),
+                modifier = rowFocus(4),
                 accentValue = preloadEnabled,
                 mutedValue = !preloadEnabled,
             ) { direction ->
@@ -204,7 +218,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 value = capacity,
                 index = size.index,
                 last = PlaybackCacheSize.LastIndex,
-                modifier = rowFocus(4),
+                modifier = rowFocus(5),
                 accentValue = cacheEnabled,
                 mutedValue = !cacheEnabled,
             ) { index ->
@@ -304,7 +318,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 value = stringResource(if (auto) R.string.playback_settings_local_intro_on else R.string.playback_settings_local_intro_off),
                 index = if (auto) 1 else 0,
                 last = 1,
-                modifier = rowFocus(5),
+                modifier = rowFocus(6),
             ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
         }
         SegmentSourceSettings(settings, sourceFocus, rows.last(), resetFocus)

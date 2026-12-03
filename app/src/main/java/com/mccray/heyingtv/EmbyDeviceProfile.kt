@@ -2,12 +2,17 @@ package com.mccray.heyingtv
 
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal val playbackCodecInfos: Array<MediaCodecInfo> by lazy {
+    MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+}
+
 /** Decoder declarations are not a claim about display HDR output or successful playback. */
 internal fun deviceProfile(): JSONObject {
-    val decoders = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos.filter { !it.isEncoder }
+    val decoders = playbackCodecInfos.filterNot { it.isEncoder }
     fun has(mime: String) = decoders.any { info -> info.supportedTypes.any { it.equals(mime, true) } }
     val videoTypes = linkedMapOf("h264" to "video/avc", "hevc" to "video/hevc", "vp8" to "video/x-vnd.on2.vp8",
         "vp9" to "video/x-vnd.on2.vp9", "av1" to "video/av01", "mpeg2video" to "video/mpeg2",
@@ -17,8 +22,10 @@ internal fun deviceProfile(): JSONObject {
         "flac" to "audio/flac", "opus" to "audio/opus", "vorbis" to "audio/vorbis").filterValues(::has)
     val codecProfiles = JSONArray()
     for ((codec, mime) in videoTypes) {
-        val capabilities = decoders.filter { info -> info.supportedTypes.any { it.equals(mime, true) } }
-            .map { it.getCapabilitiesForType(mime) }
+        val matching = decoders.filter { info -> info.supportedTypes.any { it.equals(mime, true) } }
+        // Do not let a software decoder advertise a larger hardware workload for the same codec.
+        val hardware = if (Build.VERSION.SDK_INT >= 29) matching.filter { it.isHardwareAccelerated } else emptyList()
+        val capabilities = hardware.ifEmpty { matching }.map { it.getCapabilitiesForType(mime) }
         val maxWidth = capabilities.mapNotNull { it.videoCapabilities?.supportedWidths?.upper }.maxOrNull()
         val maxHeight = capabilities.mapNotNull { it.videoCapabilities?.supportedHeights?.upper }.maxOrNull()
         val tenBit = capabilities.any { caps -> caps.profileLevels.any { level ->

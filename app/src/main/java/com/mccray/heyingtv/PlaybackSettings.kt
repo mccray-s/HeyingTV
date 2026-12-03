@@ -53,6 +53,7 @@ internal data class PlaybackPreferences(
     val autoSkipLocalCredits: Boolean = false,
     val segmentSources: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
     val autoNextAtFixedCredits: Boolean = false,
+    val allowDisplayModeSwitch: Boolean = false,
 )
 
 internal class PlaybackSettings(context: Context) {
@@ -72,6 +73,7 @@ internal class PlaybackSettings(context: Context) {
         autoSkipLocalCredits = prefs.getBoolean("auto_skip_local_credits", defaults.autoSkipLocalCredits),
         segmentSources = PlaybackSegmentSourcePreferences(readSegmentOrder("intro"), readSegmentOrder("credits")),
         autoNextAtFixedCredits = prefs.getBoolean("auto_next_at_fixed_credits", false),
+        allowDisplayModeSwitch = prefs.getBoolean("allow_display_mode_switch", defaults.allowDisplayModeSwitch),
     ))
         private set
 
@@ -87,6 +89,7 @@ internal class PlaybackSettings(context: Context) {
             .putBoolean("auto_skip_local_intro", sanitized.autoSkipLocalIntro)
             .putBoolean("auto_skip_local_credits", sanitized.autoSkipLocalCredits)
             .putBoolean("auto_next_at_fixed_credits", sanitized.autoNextAtFixedCredits)
+            .putBoolean("allow_display_mode_switch", sanitized.allowDisplayModeSwitch)
             .putString("segment_intro_order", introOrder.order.joinToString(",") { it.name })
             .putString("segment_credits_order", creditsOrder.order.joinToString(",") { it.name })
             .putStringSet("segment_intro_disabled", introOrder.disabled.mapTo(HashSet()) { it.name })

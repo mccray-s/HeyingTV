@@ -477,7 +477,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private class PlaybackSwap(val run: PlaybackRun, val from: PlaybackCheckpoint,
         val initialPosition: PlaybackCheckpoint, val fallback: Boolean, val recover: Boolean,
         val item: EmbyItem = run.stream.item,
-        var offers: List<EmbyOffer> = run.offers)
+        var offers: List<EmbyOffer> = run.offers,
+        val timing: PlaybackTiming = PlaybackTiming())
 
     fun select(item: EmbyItem, fromBeginning: Boolean = false) {
         val connected = client ?: return
@@ -487,23 +488,20 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val choice = versions?.validTrackChoice() ?: EmbyTrackChoice()
         val trackSource = if (choice == EmbyTrackChoice()) null else versions?.confirmedSource?.id
         val preferred = trackSource ?: versions?.selectedId
+        val timing = PlaybackTiming()
         request {
             val profile = playbackProfile()
             val diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off
-            // Stream indexes belong to one source; keep the other versions available for in-player switching.
-            val pin = trackSource.takeIf { versions?.options?.size == 1 }
-            val offers = connected.offers(requested, profile, sourceId = pin,
-                choice = if (pin == null) EmbyTrackChoice() else choice, diskCacheEnabled = diskCacheEnabled)
-            val base = if (preferred == null) offers.first() else offers.firstOrNull { it.sourceId == preferred }
-                ?: throw EmbyException(VersionUnavailable)
-            val selected = if (trackSource != null && pin == null) {
-                connected.offers(requested, profile, sourceId = trackSource, choice = choice,
-                    diskCacheEnabled = diskCacheEnabled).single()
-            } else base
-            val versionsForSession = if (selected === base) offers else
-                offers.map { if (it.sourceId == selected.sourceId) selected else it }
+            val negotiated = connected.offers(requested, profile, sourceId = preferred, choice = choice,
+                diskCacheEnabled = diskCacheEnabled, timing = timing)
+            val selected = negotiated.first()
+            // The server returns only the pinned version. Other verified IDs are negotiated
+            // only if the viewer actually switches to one of them.
+            val versionsForSession = if (preferred == null || versions == null) negotiated else versions.options.map {
+                if (it.id == preferred) selected else EmbyOffer(it.id, it.label, null, null, it.sourceItemId)
+            }
             if (selected.stream == null) prompt = PlaybackPrompt(requested, selected.sourceId, selected.reason, choice, versionsForSession)
-            else openPlayback(connected, selected.stream, versionsForSession)
+            else openPlayback(connected, selected.stream, versionsForSession, timing)
         }
     }
 
@@ -513,11 +511,12 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val pending = swap
         if (pending == null) {
             request {
+                val timing = PlaybackTiming()
                 prompt = null
                 val result = connected.offers(confirmation.item, playbackProfile(), confirmation.sourceId,
-                    EmbyMethod.Transcode, confirmation.choice).single()
+                    EmbyMethod.Transcode, confirmation.choice, timing = timing).single()
                 val stream = result.stream ?: throw EmbyException(result.reason ?: "Emby 未提供可用的视频转码流。")
-                openPlayback(connected, stream, confirmation.offers)
+                openPlayback(connected, stream, confirmation.offers, timing)
                 consentedSources.add(stream.item.id to stream.sourceId)
             }
         } else {
@@ -538,14 +537,15 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun requestPlaybackItem(runId: Int, checkpoint: PlaybackCheckpoint, itemId: String,
-        prepared: PreparedNextEpisode? = null): Boolean {
+        prepared: PreparedNextEpisode? = null, previousEndAtMs: Long? = null): Boolean {
         val connected = client ?: return false
         val active = playback?.takeIf { it.id == runId } ?: return false
         if (swap != null || prompt != null || active.recovery != null || itemId == active.stream.item.id) return false
         val item = playbackQueue.items.firstOrNull { it.id == itemId && it.playable } ?: return false
         val start = item.forQueuePlayback()
         val pending = PlaybackSwap(active, checkpoint,
-            checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice()), fallback = false, recover = false, item = start)
+            checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice()), fallback = false,
+            recover = false, item = start, timing = PlaybackTiming(previousEndAtMs))
         swap = pending
         if (prepared != null && prepared.target.runId == runId && prepared.target.itemId == itemId &&
             prepared.target.segmentRevision == playbackSegments.revision &&
@@ -555,7 +555,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             prepared.stream.startPositionMs == start.positionMs && playbackQueue.nextAfter(active.stream.item.id)?.id == itemId) {
             playbackNotice = null
             pending.offers = prepared.offers
-            publishReplacement(pending, prepared.stream, prepared.startupIntro)
+            publishReplacement(pending, prepared.stream, PlaybackStartupPlan(prepared.startupIntro, prepared.segmentSeed))
         } else negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, EmbyTrackChoice())
         return true
     }
@@ -572,17 +572,17 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             return null
         }
         val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible } ?: return null
-        val intro = startupIntro(connected, stream, offers.size)
+        val startup = startupPlan(connected, stream, offers.size)
         if (client !== connected || playback?.id != target.runId || playbackSegments.revision != target.segmentRevision ||
             playbackSettings.value.autoSkipLocalIntro != target.autoSkipIntro ||
             playbackSettings.value.segmentSources != target.segmentSources ||
             playbackQueue.nextAfter(active.stream.item.id)?.id != target.itemId) return null
-        return PreparedNextEpisode(target, stream, offers, intro)
+        return PreparedNextEpisode(target, stream, offers, startup.intro, startup.seed)
     }
 
-    private suspend fun startupIntro(client: EmbyClient, stream: EmbyStream, sourceCount: Int): PlaybackStartupIntro? {
+    private suspend fun startupPlan(client: EmbyClient, stream: EmbyStream, sourceCount: Int): PlaybackStartupPlan {
         val settings = playbackSettings.value
-        if (!settings.autoSkipLocalIntro || stream.liveStreamId != null) return null
+        if (!settings.autoSkipLocalIntro || stream.liveStreamId != null) return PlaybackStartupPlan()
         val revision = playbackSegments.revision
         val position = stream.startPositionMs.coerceAtLeast(0)
         val duration = stream.sourceDurationMs
@@ -596,7 +596,9 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             item.segmentKey(client.danmakuNamespace, stream.sourceId, durationMs = 0, reportedDurationMs = duration))
         val local = rules(stream.item)
         // A viewer-confirmed episode/season/series rule needs no cloud lookup or advertised duration.
-        savedStartupIntros(local, sources)?.let { return plan(it.startupRange(position, allowLocalOpening = true), 0) }
+        savedStartupIntros(local, sources)?.let {
+            return PlaybackStartupPlan(plan(it.startupRange(position, allowLocalOpening = true), 0))
+        }
 
         // Version-scoped chapters and local marks don't need the length of the underlying file.
         // TheIntroDB requires duration to distinguish cuts; IntroDB is manual-only.
@@ -605,8 +607,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val loading = PlaybackSegmentData(status = PlaybackSegmentStatus.Loading)
         if (sources.enabled(PlaybackSegmentSource.Emby)) providers[PlaybackSegmentSource.Emby] = loading
         if (useCommunity) providers[PlaybackSegmentSource.TheIntroDb] = loading
-        return withTimeoutOrNull(1_500L) {
+        var seed: PlaybackSegmentSeed? = null
+        val intro = withTimeoutOrNull(1_500L) {
             val metadata = segmentDiscovery.metadata(client, stream, sourceCount, sources, lookupCommunityIds = useCommunity)
+            if (!metadata.unavailable) seed = PlaybackSegmentSeed(metadata, sources, useCommunity, duration)
             val resolvedLocal = if (metadata.item == stream.item) local else rules(metadata.item)
             savedStartupIntros(resolvedLocal, sources)?.let {
                 return@withTimeoutOrNull plan(it.startupRange(position, allowLocalOpening = true), 0)
@@ -617,8 +621,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             if (!useCommunity) return@withTimeoutOrNull null
             providers[PlaybackSegmentSource.TheIntroDb] =
                 segmentDiscovery.external(PlaybackSegmentSource.TheIntroDb, metadata, duration)
+            seed = seed?.copy(communityIntro = providers[PlaybackSegmentSource.TheIntroDb])
             plan(resolveStartupIntro(position, duration, resolvedLocal, providers, sources), duration)
         }
+        return PlaybackStartupPlan(intro, seed)
     }
 
     fun retryPlaybackQueue() {
@@ -694,21 +700,22 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             try {
                 val profile = playbackProfile()
                 val offers = connected.offers(item, profile, sourceId, method, choice,
-                    diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off)
+                    diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off, timing = pending.timing)
                 if (sourceId == null) pending.offers = offers
                 var offer = if (sourceId == null) offers.first() else offers.single()
                 val consent = item.id to offer.sourceId
                 if (offer.stream == null && method != EmbyMethod.Transcode && consent in consentedSources) {
-                    offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice).single()
+                    offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice, timing = pending.timing).single()
                 }
                 if (swap !== pending || client !== connected) return@launch
                 val stream = offer.stream
                 if (stream != null) {
                     if (stream.method == EmbyMethod.Transcode) consentedSources.add(consent)
-                    val intro = if (item.id != pending.run.stream.item.id && pending.initialPosition.play) {
-                        startupIntro(connected, stream, pending.offers.size)
-                    } else null
-                    if (swap === pending && client === connected) publishReplacement(pending, stream, intro)
+                    pending.offers = pending.offers.map { if (it.sourceId == offer.sourceId) offer else it }
+                    val startup = if (item.id != pending.run.stream.item.id && pending.initialPosition.play) {
+                        startupPlan(connected, stream, pending.offers.size)
+                    } else PlaybackStartupPlan()
+                    if (swap === pending && client === connected) publishReplacement(pending, stream, startup)
                 } else if (method == EmbyMethod.Transcode || consent in consentedSources) {
                     throw EmbyException(offer.reason ?: "Emby 未提供可用的视频转码流。")
                 } else {
@@ -723,11 +730,12 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun publishReplacement(pending: PlaybackSwap, stream: EmbyStream, intro: PlaybackStartupIntro?) {
+    private fun publishReplacement(pending: PlaybackSwap, stream: EmbyStream, startup: PlaybackStartupPlan) {
         val recovery = pending.run.recovery ?: pending.from.takeUnless { pending.fallback || pending.recover }
         playbackReplacement = PlaybackRun(nextPlaybackId++, stream, pending.offers, pending.initialPosition.play,
             recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
-            if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers, startupIntro = intro)
+            if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers,
+            startupIntro = startup.intro, segmentSeed = startup.seed, timing = pending.timing)
     }
 
     fun cancelPlaybackSwitch(runId: Int) {
@@ -838,15 +846,17 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private suspend fun openPlayback(connected: EmbyClient, stream: EmbyStream, offers: List<EmbyOffer>) {
-        val intro = startupIntro(connected, stream, offers.size)
+    private suspend fun openPlayback(connected: EmbyClient, stream: EmbyStream, offers: List<EmbyOffer>,
+        timing: PlaybackTiming) {
+        val startup = startupPlan(connected, stream, offers.size)
         if (client !== connected) return
         prompt = null
         error = null
         playbackNotice = null
         consentedSources.clear()
         resumeRefresh?.cancel()
-        playback = PlaybackRun(nextPlaybackId++, stream, offers, startupIntro = intro)
+        playback = PlaybackRun(nextPlaybackId++, stream, offers, startupIntro = startup.intro,
+            segmentSeed = startup.seed, timing = timing)
         loadQueue(stream.item)
     }
 
