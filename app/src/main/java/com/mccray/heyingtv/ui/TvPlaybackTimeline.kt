@@ -64,7 +64,6 @@ import com.mccray.heyingtv.R
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.PlaybackSegment
-import com.mccray.heyingtv.PlaybackSegmentStatus
 
 private val playheadRadius = 5.dp
 private val heatmapTrackWidth = 6.dp
@@ -294,42 +293,51 @@ internal fun PlaybackTimeline(
                     else -> 3.dp.toPx()
                 }
                 val playedColor = if (integrated) Color.White else primaryColor
+                val introRanges = segments.intro?.candidate?.segments.orEmpty()
+                val creditsRanges = segments.credits?.candidate?.segments.orEmpty()
+                val hasSegmentBand = bounded && (introRanges.any { it.endMs != null } || creditsRanges.any { it.endMs != null })
                 if (!integrated) {
                     drawLine(Color.Black.copy(alpha = .75f), start, end, trackWidth + 3.dp.toPx(), cap = StrokeCap.Round)
                     drawLine(Color.White.copy(alpha = if (highlight) .32f else .24f), start, end, trackWidth, cap = StrokeCap.Round)
                 }
+                if (hasSegmentBand) {
+                    fun drawBands(ranges: List<PlaybackSegment>, color: Color) {
+                        val tint = color.copy(alpha = .38f)
+                        for (range in ranges) {
+                            val finish = range.endMs ?: continue
+                            val from = marker(range.startMs.coerceIn(0, duration))
+                            val to = marker(finish.coerceIn(0, duration))
+                            if (to.x > from.x) drawLine(tint, from, to, trackWidth, cap = StrokeCap.Butt)
+                        }
+                    }
+                    drawBands(introRanges, introMarkColor)
+                    drawBands(creditsRanges, creditsMarkColor)
+                }
                 if (bounded && hasCurrent) {
+                    val progressWidth = if (hasSegmentBand) trackWidth * .5f else trackWidth
                     val buffered = bufferedPosition.coerceIn(current, duration)
                     val diskEnd = diskBufferedPosition.coerceIn(current, duration)
                     if (diskEnd > buffered) {
-                        drawLine(primaryColor.copy(alpha = .65f), marker(buffered), marker(diskEnd), trackWidth, cap = StrokeCap.Round)
+                        drawLine(primaryColor.copy(alpha = .65f), marker(buffered), marker(diskEnd), progressWidth, cap = StrokeCap.Round)
                     }
                     if (buffered > current) {
                         val bufferColor = Color.White.copy(alpha = if (integrated) .36f else .65f)
-                        drawLine(bufferColor, played, marker(buffered), trackWidth, cap = StrokeCap.Round)
+                        drawLine(bufferColor, played, marker(buffered), progressWidth, cap = StrokeCap.Round)
                     }
-                    if (current > 0) drawLine(playedColor, start, played, trackWidth, cap = StrokeCap.Round)
+                    if (current > 0) drawLine(playedColor, start, played, progressWidth, cap = StrokeCap.Round)
                 }
                 if (bounded) {
-                    fun drawMarks(ranges: List<PlaybackSegment>, color: Color, y: Float) {
-                        val edge = Color.Black.copy(alpha = .84f)
+                    val edge = Color.Black.copy(alpha = .84f)
+                    fun drawPoints(ranges: List<PlaybackSegment>, color: Color) {
                         for (range in ranges) {
-                            val from = Offset(marker(range.startMs).x, y)
-                            val finish = range.endMs
-                            if (finish == null) {
-                                drawCircle(edge, 4.dp.toPx(), from)
-                                drawCircle(color, 2.5.dp.toPx(), from)
-                            } else {
-                                val to = Offset(marker(finish).x, y)
-                                drawLine(edge, from, to, 5.dp.toPx(), StrokeCap.Round)
-                                drawLine(color, from, to, 2.5.dp.toPx(), StrokeCap.Round)
-                            }
+                            if (range.endMs != null) continue
+                            val point = marker(range.startMs.coerceIn(0, duration))
+                            drawCircle(edge, 3.dp.toPx(), point)
+                            drawCircle(color, 2.dp.toPx(), point)
                         }
                     }
-                    val rail = center.y + trackWidth / 2 + 8.dp.toPx()
-                    drawMarks(segments.intro?.candidate?.segments.orEmpty(), introMarkColor, rail)
-                    drawMarks(segments.credits?.candidate?.segments.orEmpty(), creditsMarkColor,
-                        if (segments.creditsStatus == PlaybackSegmentStatus.Conflict) rail + 6.dp.toPx() else rail)
+                    drawPoints(introRanges, introMarkColor)
+                    drawPoints(creditsRanges, creditsMarkColor)
                 }
                 if (bounded && hasCurrent) {
                     if (highlight || target != null) {
