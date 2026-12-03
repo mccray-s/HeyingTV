@@ -54,6 +54,9 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -285,7 +288,7 @@ internal fun PlaybackSurface(
     val showMore = showVersions || showSegments
     val showRetry = state.failure != null && state.failure != R.string.tv_playback_authentication
     val retryEnabled = showRetry && !switching && !blocked && !state.finishing
-    val playbackButtons = remember(canAdjustPlayback, previous != null, next != null, showMore, retryEnabled) {
+    val playbackButtons = remember(canAdjustPlayback, previous != null, next != null, showMore, speedEnabled, retryEnabled) {
         buildList {
             if (canAdjustPlayback) {
                 if (previous != null) add(DockTarget.Previous)
@@ -295,10 +298,10 @@ internal fun PlaybackSurface(
                 add(DockTarget.Danmaku)
                 add(DockTarget.Audio)
                 if (showMore) add(DockTarget.More)
+                if (speedEnabled) add(DockTarget.Speed)
             } else if (retryEnabled) {
                 add(DockTarget.Retry)
             }
-            add(DockTarget.Info)
         }
     }
     val returnToDock = lastButton.takeIf { it in playbackButtons }
@@ -307,8 +310,7 @@ internal fun PlaybackSurface(
             retryEnabled -> DockTarget.Retry
             else -> DockTarget.Info
         }
-    val upperAction = if (speedEnabled) DockTarget.Speed else DockTarget.Return
-    val topOfRail = DockTarget.Queue.takeIf { queueEnabled }
+    val topOfRail = if (queueEnabled) DockTarget.Queue else DockTarget.Capture.takeIf { captureEnabled }
     val bottomOfRail = if (captureEnabled) DockTarget.Capture else topOfRail
     val observed = state.ready && state.observedTracks
     val options by remember(session, run.offers) {
@@ -407,8 +409,8 @@ internal fun PlaybackSurface(
             val index = playbackButtons.indexOf(target)
             if (index >= 0) {
                 // The rightmost dock action sits below the rail, not below the timeline's center.
-                val above = if (target == DockTarget.Info) bottomOfRail else null
-                up = focus.getValue(above ?: if (canSeek) DockTarget.Timeline else upperAction)
+                val above = bottomOfRail.takeIf { index == playbackButtons.lastIndex && target != DockTarget.Retry }
+                up = focus.getValue(above ?: if (canSeek) DockTarget.Timeline else DockTarget.Info)
                 left = playbackButtons.getOrNull(index - 1)?.let(focus::getValue) ?: FocusRequester.Cancel
                 right = playbackButtons.getOrNull(index + 1)?.let(focus::getValue)
                     ?: topOfRail?.let(focus::getValue) ?: FocusRequester.Cancel
@@ -416,23 +418,25 @@ internal fun PlaybackSurface(
             }
             when (target) {
                 DockTarget.Segment -> {
-                    up = focus.getValue(upperAction)
+                    up = focus.getValue(DockTarget.Info)
                     down = focus.getValue(DockTarget.Timeline)
                     left = FocusRequester.Cancel
                     right = FocusRequester.Cancel
                 }
-                DockTarget.Speed, DockTarget.Return -> {
-                    val below = if (target == DockTarget.Speed) topOfRail else null
-                    down = focus.getValue(below ?: if (canSeek) DockTarget.Timeline else returnToDock)
-                    left = if (target == DockTarget.Speed) focus.getValue(DockTarget.Return) else FocusRequester.Cancel
-                    right = if (target == DockTarget.Return && speedEnabled) focus.getValue(DockTarget.Speed) else FocusRequester.Cancel
+                DockTarget.Info, DockTarget.Return -> {
+                    val below = if (target == DockTarget.Info) topOfRail else null
+                    val fallback = if (canSeek) DockTarget.Timeline else returnToDock
+                    down = (below ?: fallback).takeUnless { it == target }?.let(focus::getValue) ?: FocusRequester.Cancel
+                    left = if (target == DockTarget.Info) focus.getValue(DockTarget.Return) else FocusRequester.Cancel
+                    right = if (target == DockTarget.Return) focus.getValue(DockTarget.Info) else FocusRequester.Cancel
                     up = FocusRequester.Cancel
                 }
                 DockTarget.Queue, DockTarget.Capture -> {
                     left = focus.getValue(returnToDock)
                     right = FocusRequester.Cancel
-                    up = focus.getValue(if (target == DockTarget.Capture && queueEnabled) DockTarget.Queue else upperAction)
-                    down = focus.getValue(if (target == DockTarget.Queue && captureEnabled) DockTarget.Capture else DockTarget.Info)
+                    up = focus.getValue(if (target == DockTarget.Capture && queueEnabled) DockTarget.Queue else DockTarget.Info)
+                    down = focus.getValue(if (target == DockTarget.Queue && captureEnabled) DockTarget.Capture
+                        else playbackButtons.lastOrNull() ?: DockTarget.Info)
                 }
                 else -> Unit
             }
@@ -814,7 +818,7 @@ internal fun PlaybackSurface(
             requested == DockTarget.Return -> DockTarget.Return
             requested == DockTarget.Queue && queueEnabled -> DockTarget.Queue
             requested == DockTarget.Capture && captureEnabled -> DockTarget.Capture
-            requested == DockTarget.Speed && speedEnabled -> DockTarget.Speed
+            requested == DockTarget.Info -> DockTarget.Info
             requested == DockTarget.Timeline && canSeek -> DockTarget.Timeline
             requested == DockTarget.Segment && segmentAction != null -> DockTarget.Segment
             requested in playbackButtons -> requested
@@ -973,21 +977,9 @@ internal fun PlaybackSurface(
                     enabled = !blocked && !state.finishing)
                 PlaybackText(if (episode == null) title else "$title · $episode", Modifier.weight(1f),
                     fontSize = 20.sp, lineHeight = 25.sp, maxLines = 1)
-                if (!terminal) Box {
-                    val speedTitle = stringResource(R.string.tv_playback_speed)
-                    PlaybackIcon(painterResource(R.drawable.ic_playback_speed),
-                        playbackTrackDescription(speedTitle, rateLabel(playbackRate)), { openQuickMenu(QuickMenu.Speed) },
-                        dockModifier(DockTarget.Speed), enabled = speedEnabled, selected = (playbackRate != 1f).takeIf { it })
-                    if (quickMenu == QuickMenu.Speed && !blocked) {
-                        val rates = remember(playbackRate) {
-                            playbackRates.map { rate -> PlaybackOption(rate.toString(), rateLabel(rate), selected = playbackRate == rate) }
-                        }
-                        PlaybackPopover(speedTitle, rates, preferAbove = false, preferredWidth = 224.dp,
-                            busy = !speedEnabled,
-                            notice = if (state.speedRejected) stringResource(R.string.tv_playback_speed_unavailable) else null,
-                            onSelect = ::selectSpeed, onDismiss = { closeQuickMenu(QuickMenu.Speed) })
-                    }
-                }
+                PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
+                    stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
+                    dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
             }
             Column(Modifier.align(Alignment.CenterEnd).padding(end = TvSafe),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1019,17 +1011,11 @@ internal fun PlaybackSurface(
                 if (state.reportingFailed) PlaybackText(stringResource(R.string.playback_report_failed))
                 model.playbackNotice?.let { PlaybackText(it, color = theme.error) }
                 if (terminal) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (showRetry) {
-                            PlaybackIcon(rememberVectorPainter(Icons.Default.Refresh), stringResource(R.string.tv_playback_retry), {
-                                val checkpoint = run.recovery ?: state.failureCheckpoint ?: session.checkpoint()
-                                model.retryPlaybackSource(run.id, checkpoint)
-                            }, dockModifier(DockTarget.Retry), enabled = retryEnabled)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
-                            stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
-                            dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
+                    if (showRetry) {
+                        PlaybackIcon(rememberVectorPainter(Icons.Default.Refresh), stringResource(R.string.tv_playback_retry), {
+                            val checkpoint = run.recovery ?: state.failureCheckpoint ?: session.checkpoint()
+                            model.retryPlaybackSource(run.id, checkpoint)
+                        }, dockModifier(DockTarget.Retry), enabled = retryEnabled)
                     }
                 } else {
                     if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
@@ -1038,7 +1024,7 @@ internal fun PlaybackSurface(
                         Modifier.fillMaxWidth().focusRequester(focus.getValue(DockTarget.Timeline))
                             .onFocusChanged { if (it.isFocused) focusedSegmentDock = false }.focusProperties {
                             down = focus.getValue(returnToDock)
-                            up = focus.getValue(if (segmentAction != null) DockTarget.Segment else upperAction)
+                            up = focus.getValue(if (segmentAction != null) DockTarget.Segment else DockTarget.Info)
                             left = FocusRequester.Cancel
                             right = FocusRequester.Cancel
                         }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
@@ -1182,9 +1168,23 @@ internal fun PlaybackSurface(
                                 )
                             }
                         }
-                        PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
-                            stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
-                            dockModifier(DockTarget.Info), enabled = !blocked && !state.finishing)
+                        Box {
+                            val speedTitle = stringResource(R.string.tv_playback_speed)
+                            val rate = rateLabel(playbackRate)
+                            PlaybackRateButton(
+                                rate, playbackTrackDescription(speedTitle, rate), { openQuickMenu(QuickMenu.Speed) },
+                                dockModifier(DockTarget.Speed), enabled = speedEnabled, active = playbackRate != 1f,
+                            )
+                            if (quickMenu == QuickMenu.Speed && !blocked) {
+                                val rates = remember(playbackRate) {
+                                    playbackRates.map { value -> PlaybackOption(value.toString(), rateLabel(value), selected = playbackRate == value) }
+                                }
+                                PlaybackPopover(speedTitle, rates, preferredWidth = 224.dp,
+                                    busy = !speedEnabled,
+                                    notice = if (state.speedRejected) stringResource(R.string.tv_playback_speed_unavailable) else null,
+                                    onSelect = ::selectSpeed, onDismiss = { closeQuickMenu(QuickMenu.Speed) })
+                            }
+                        }
                     }
                 }
             }
@@ -1237,6 +1237,26 @@ internal fun PlaybackIcon(
     painter: Painter, label: String, onClick: () -> Unit,
     modifier: Modifier = Modifier, enabled: Boolean = true, selected: Boolean? = null,
 ) {
+    PlaybackRoundButton(onClick, modifier, enabled, selected) { tint, highlighted ->
+        if (!highlighted) Icon(painter, contentDescription = null, Modifier.size(26.dp).offset(y = 1.dp),
+            tint = Color.Black.copy(alpha = .75f))
+        Icon(painter, contentDescription = label, Modifier.size(26.dp), tint = tint)
+    }
+}
+
+@Composable
+private fun PlaybackRateButton(rate: String, label: String, onClick: () -> Unit, modifier: Modifier, enabled: Boolean, active: Boolean) {
+    PlaybackRoundButton(onClick, modifier.semantics { contentDescription = label }, enabled, active.takeIf { it }) { tint, _ ->
+        Text(rate, Modifier.clearAndSetSemantics {}, color = tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"), maxLines = 1)
+    }
+}
+
+@Composable
+private fun PlaybackRoundButton(
+    onClick: () -> Unit, modifier: Modifier, enabled: Boolean, selected: Boolean?,
+    content: @Composable (tint: Color, highlighted: Boolean) -> Unit,
+) {
     val theme = HeyingTheme.colors
     var focused by remember { mutableStateOf(false) }
     val highlighted = focused && LocalTvInput.current.remote
@@ -1251,10 +1271,7 @@ internal fun PlaybackIcon(
                 .then(if (!highlighted) Modifier.border(1.dp, restingBorder, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            if (!highlighted) Icon(painter, contentDescription = null, Modifier.size(26.dp).offset(y = 1.dp),
-                tint = Color.Black.copy(alpha = .75f))
-            Icon(painter, contentDescription = label, Modifier.size(26.dp),
-                tint = if (highlighted) theme.focusInk else LocalContentColor.current)
+            content(if (highlighted) theme.focusInk else LocalContentColor.current, highlighted)
         }
     }
 }
