@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -112,14 +115,16 @@ private val versionAnchor = control(Hero, "version")
 private val audioAnchor = control(Hero, "audio")
 private val subtitleAnchor = control(Hero, "subtitle")
 private val favoriteAnchor = control(Hero, "favorite")
-private val moreAnchor = control(Hero, "play-more")
+private val watchedAnchor = control(Hero, "watched")
+private val restartAnchor = control(Hero, "restart")
 private val episodeRetry = control(Episodes, "retry")
 private val episodeMore = control(Episodes, "more")
 private val episodeRangeAnchor = control(Episodes, "range")
 private val detailRetry = control(Hero, "retry")
 private val DetailActionShape = RoundedCornerShape(11.dp)
-private enum class DetailMenu { More, Version, Audio, Subtitle }
+private enum class DetailMenu { Version, Audio, Subtitle }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: EmbyViewModel,
     canFocus: Boolean, onBack: () -> Unit) = BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -137,8 +142,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
     var openMenu by remember { mutableStateOf<DetailMenu?>(null) }
     var menuTarget by remember { mutableStateOf<String?>(null) }
     var menuSource by remember { mutableStateOf<VideoVersions?>(null) }
-    val menuValid = menuTarget == target?.id && (openMenu == DetailMenu.More || menuSource == source)
-    val moreMenu = openMenu == DetailMenu.More && menuValid && resumeAt != null
+    val menuValid = menuTarget == target?.id && menuSource == source
     val versionMenu = openMenu == DetailMenu.Version && menuValid && versions != null
     val audioMenu = openMenu == DetailMenu.Audio && menuValid && audioOptions.isNotEmpty()
     val subtitleMenu = openMenu == DetailMenu.Subtitle && menuValid && subtitleOptions.isNotEmpty()
@@ -146,7 +150,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
     var rangePicker by remember(data.seasonId) { mutableStateOf(false) }
     var pendingRange by remember(data.seasonId) { mutableStateOf<Int?>(null) }
     val rangeMenuTotal = rangeTotal.takeIf { rangePicker }
-    val menuOpen = moreMenu || versionMenu || audioMenu || subtitleMenu || rangeMenuTotal != null
+    val menuOpen = versionMenu || audioMenu || subtitleMenu || rangeMenuTotal != null
     var menuReturn by remember { mutableStateOf<FocusAnchor?>(null) }
     val focus = rememberTvFocus {
         if (!menuOpen && menuReturn == null && pendingRange == null) route.focusAnchor = it
@@ -200,7 +204,6 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
         val opened = openMenu ?: return@LaunchedEffect
         if (!menuOpen) closeMenu(
             if (menuTarget != target?.id) safe(latest) else when (opened) {
-                DetailMenu.More -> moreAnchor
                 DetailMenu.Version -> versionAnchor
                 DetailMenu.Audio -> audioAnchor
                 DetailMenu.Subtitle -> subtitleAnchor
@@ -223,7 +226,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
             target == null || requested == versionAnchor && versions == null -> safe(latest)
             requested == audioAnchor && audioOptions.isEmpty() -> safe(latest)
             requested == subtitleAnchor && subtitleOptions.isEmpty() -> safe(latest)
-            requested == moreAnchor && resumeAt == null -> safe(latest)
+            requested == restartAnchor && resumeAt == null -> safe(latest)
             else -> requested
         }
         // The popup is a separate window. Wait for this window to take focus before restoring.
@@ -234,6 +237,14 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
         }
         route.focusAnchor = anchor
         menuReturn = null
+    }
+    LaunchedEffect(target?.id, resumeAt, controlsEnabled, windowFocused) {
+        val saved = route.focusAnchor
+        if (saved != restartAnchor && saved != watchedAnchor) return@LaunchedEffect
+        if (target != null && (saved != restartAnchor || resumeAt != null)) return@LaunchedEffect
+        val anchor = safe(latest)
+        route.focusAnchor = anchor
+        if (controlsEnabled && windowFocused && input.remote) focus.request(anchor)
     }
     LaunchedEffect(pendingRange, data.episodeRangeStart, data.episodesInitial, controlsEnabled, windowFocused) {
         if (pendingRange == null || !controlsEnabled || !windowFocused) return@LaunchedEffect
@@ -293,7 +304,8 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                     versionAnchor -> if (versions != null) saved else safe(latest)
                     audioAnchor -> if (audioOptions.isNotEmpty()) saved else safe(latest)
                     subtitleAnchor -> if (subtitleOptions.isNotEmpty()) saved else safe(latest)
-                    moreAnchor -> if (resumeAt != null) saved else safe(latest)
+                    restartAnchor -> if (resumeAt != null) saved else safe(latest)
+                    watchedAnchor -> if (target != null) saved else safe(latest)
                     playAnchor -> safe(latest)
                     detailRetry -> if (latest.detailError != null) saved else safe(latest)
                     favoriteAnchor -> saved
@@ -312,6 +324,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
     }
 
     val heroHeight = (maxHeight * .86f).coerceIn(400.dp, 590.dp)
+    val heroWidthFraction = if (maxWidth < 720.dp) 1f else .78f
     val heroHorizontal = remember(theme.background) {
         Brush.horizontalGradient(
             0f to theme.background.copy(alpha = 0.96f),
@@ -362,7 +375,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
 
                     Column(
                         Modifier.align(Alignment.BottomStart)
-                            .fillMaxWidth(.68f)
+                            .fillMaxWidth(heroWidthFraction)
                             .widthIn(max = 640.dp)
                             .padding(start = TvSafe, end = 24.dp, bottom = 26.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -494,11 +507,11 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                             }
                         }
 
-                        // 6. Primary Action Bar
-                        Row(
-                            Modifier.padding(top = 4.dp),
+                        // Actions wrap on narrow viewports; focus tips never participate in measurement.
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             if (target != null) {
                                 DetailPlayButton(target, resumeAt, upper(modifier(playAnchor))) {
@@ -515,23 +528,37 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                                         .background(theme.skeletonHighlight.copy(alpha = 0.55f))
                                 )
                             }
-                            DetailFavoriteButton(
-                                saved = item.favorite,
+                            if (target != null) {
+                                val watchedLabel = stringResource(
+                                    if (target.played) R.string.tv_detail_mark_unwatched else R.string.tv_detail_mark_watched,
+                                )
+                                DetailIconAction(
+                                    label = watchedLabel,
+                                    busyLabel = stringResource(R.string.tv_detail_updating_watched),
+                                    selected = target.played,
+                                    busy = data.playedBusy,
+                                    modifier = upper(modifier(watchedAnchor)),
+                                    onClick = { activate(watchedAnchor, model::togglePlayed) },
+                                ) {
+                                    Icon(painterResource(R.drawable.ic_detail_watched), null, Modifier.size(24.dp))
+                                }
+                            }
+                            val favoriteLabel = stringResource(
+                                if (item.favorite) R.string.tv_detail_unfavorite else R.string.tv_detail_favorite,
+                            )
+                            DetailIconAction(
+                                label = favoriteLabel,
+                                busyLabel = stringResource(R.string.tv_detail_saving),
+                                selected = item.favorite,
                                 busy = data.favoriteBusy,
                                 modifier = upper(modifier(favoriteAnchor)),
                                 onClick = { activate(favoriteAnchor, model::toggleFavorite) },
-                            )
-                            if (target != null && resumeAt != null) Box {
-                                DetailPlaybackMore(upper(modifier(moreAnchor))) {
-                                    showMenu(DetailMenu.More, moreAnchor)
-                                }
-                                if (moreMenu) DetailOptionsPopup(
-                                    listOf(stringResource(R.string.tv_detail_play_beginning)),
-                                    close = { closeMenu(moreAnchor) }, width = 224.dp,
-                                ) {
-                                    closeMenu(moreAnchor)
-                                    model.select(target, fromBeginning = true)
-                                }
+                            ) {
+                                Icon(if (item.favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    null, Modifier.size(23.dp))
+                            }
+                            if (target != null && resumeAt != null) DetailRestartButton(upper(modifier(restartAnchor))) {
+                                activate(restartAnchor) { model.select(target, fromBeginning = true) }
                             }
                         }
                         if (versions != null || audioOptions.isNotEmpty() || subtitleOptions.isNotEmpty()) {
@@ -583,6 +610,7 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                         }
 
                         data.favoriteError?.let { Text(it, color = theme.error, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        data.playedError?.let { Text(it, color = theme.error, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         model.error?.let { Text(it, color = theme.error, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                         data.detailError?.let {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -952,12 +980,19 @@ private fun DetailPlayButton(item: EmbyItem, resumeAt: Long?, modifier: Modifier
 }
 
 @Composable
-private fun DetailPlaybackMore(modifier: Modifier, onClick: () -> Unit) {
+private fun DetailRestartButton(modifier: Modifier, onClick: () -> Unit) {
     val theme = HeyingTheme.colors
-    TvTarget(onClick, modifier.size(50.dp).clip(DetailActionShape),
+    TvTarget(onClick, modifier.clip(DetailActionShape),
         scaleOnFocus = false, containerColor = theme.controlSurface) {
-        Box(Modifier.fillMaxSize().border(1.dp, theme.panelBorder, DetailActionShape), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_playback_more), stringResource(R.string.tv_detail_play_more), Modifier.size(24.dp))
+        Row(
+            Modifier.heightIn(min = 50.dp).border(1.dp, theme.panelBorder, DetailActionShape)
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_detail_restart), null, Modifier.size(22.dp))
+            Text(stringResource(R.string.tv_detail_play_beginning), fontSize = 15.sp,
+                fontWeight = FontWeight.Medium, maxLines = 1)
         }
     }
 }
@@ -990,39 +1025,62 @@ private fun DetailSourceButton(title: String, choice: String, modifier: Modifier
 }
 
 @Composable
-private fun DetailFavoriteButton(saved: Boolean, busy: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun DetailIconAction(
+    label: String, busyLabel: String, selected: Boolean, busy: Boolean, modifier: Modifier,
+    onClick: () -> Unit, icon: @Composable () -> Unit,
+) {
     val theme = HeyingTheme.colors
-    val label = stringResource(
-        when {
-            busy -> R.string.tv_detail_saving
-            saved -> R.string.tv_detail_saved
-            else -> R.string.tv_detail_favorite
-        }
-    )
-    TvTarget(
-        onClick = onClick,
-        modifier = modifier.clip(DetailActionShape),
-        selected = saved,
-        scaleOnFocus = false,
-        containerColor = if (saved) theme.primary.copy(alpha = 0.14f) else theme.controlSurface,
-    ) {
-        Row(
-            Modifier.heightIn(min = 50.dp)
-                .border(
-                    1.dp,
-                    if (saved) LocalContentColor.current.copy(alpha = 0.35f) else theme.panelBorder,
-                    RoundedCornerShape(9.dp),
-                )
-                .padding(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val input = LocalTvInput.current
+    var focused by remember { mutableStateOf(false) }
+    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val placement = remember(gap) { DetailTipPlacement(gap) }
+    Box {
+        TvTarget(
+            onClick = { if (!busy) onClick() },
+            modifier = modifier.size(50.dp).onFocusChanged { focused = it.isFocused }
+                .clip(DetailActionShape).semantics {
+                    contentDescription = label
+                    if (busy) stateDescription = busyLabel
+                },
+            selected = selected,
+            scaleOnFocus = false,
+            containerColor = if (selected) theme.primary.copy(alpha = 0.14f) else theme.controlSurface,
         ) {
-            Icon(
-                if (saved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = null,
-                Modifier.size(19.dp),
-            )
-            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(
+                Modifier.fillMaxSize().border(
+                    1.dp,
+                    if (selected) LocalContentColor.current.copy(alpha = 0.35f) else theme.panelBorder,
+                    DetailActionShape,
+                ),
+                contentAlignment = Alignment.Center,
+            ) { icon() }
         }
+        if (focused && input.remote) Popup(
+            popupPositionProvider = placement,
+            properties = PopupProperties(focusable = false),
+        ) {
+            Text(
+                if (busy) busyLabel else label,
+                Modifier.widthIn(max = 240.dp).clip(DetailActionShape)
+                    .background(theme.panelSurface).border(1.dp, theme.panelBorder, DetailActionShape)
+                    .padding(horizontal = 12.dp, vertical = 8.dp).clearAndSetSemantics {},
+                color = theme.onSurface, fontSize = 14.sp, maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private class DetailTipPlacement(private val gap: Int) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+    ): IntOffset {
+        val x = anchorBounds.left + (anchorBounds.width - popupContentSize.width) / 2
+        val above = anchorBounds.top - gap - popupContentSize.height
+        val y = if (above >= 0) above else anchorBounds.bottom + gap
+        return IntOffset(
+            x.coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+            y.coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0)),
+        )
     }
 }

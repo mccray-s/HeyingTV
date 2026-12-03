@@ -248,6 +248,15 @@ internal class EmbyClient private constructor(
         return details(id).favorite
     }
 
+    suspend fun setPlayed(id: String, played: Boolean): EmbyPlayedState {
+        val url = endpoint("Users", userId, "PlayedItems", id)
+        val result = if (played) post(url, JSONObject())
+            else apiClient.json(Request.Builder().url(url).delete().build())
+        return result.playedState()
+            ?: get(endpoint("Users", userId, "Items", id)).optJSONObject("UserData")?.playedState()
+            ?: throw EmbyException("Emby 未返回完整的观看状态，请重试。")
+    }
+
     suspend fun browse(
         start: Int,
         limit: Int,
@@ -1184,6 +1193,12 @@ private fun JSONArray.playableSources(): Sequence<Pair<String, JSONObject>> = ob
     }.mapNotNull { source -> source.stringOrNull("Id")?.let { it to source } }.distinctBy { it.first }
 
 private val playbackCapabilityKeys = listOf("SupportsDirectPlay", "SupportsDirectStream", "SupportsTranscoding")
+
+private fun JSONObject.playedState(): EmbyPlayedState? {
+    val played = opt("Played") as? Boolean ?: return null
+    val ticks = opt("PlaybackPositionTicks") as? Number ?: return null
+    return EmbyPlayedState(played, ticks.toLong().coerceAtLeast(0) / 10_000)
+}
 
 private fun JSONObject.toEmbyItem(overrideKind: EmbyKind? = null): EmbyItem {
     val id = stringOrNull("Id") ?: throw EmbyException("Emby 返回的条目没有标识")

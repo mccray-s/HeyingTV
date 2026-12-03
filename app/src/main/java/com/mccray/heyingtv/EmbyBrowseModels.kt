@@ -159,6 +159,10 @@ internal data class BrowsePage(
 
 internal const val EpisodeRangeSize = 30
 
+internal data class EmbyPlayedState(val played: Boolean, val positionMs: Long) {
+    fun applyTo(item: EmbyItem): EmbyItem = item.copy(played = played, positionMs = positionMs)
+}
+
 internal data class DetailPage(
     val item: EmbyItem,
     val seasons: List<EmbyItem> = emptyList(),
@@ -168,6 +172,8 @@ internal data class DetailPage(
     val similar: List<EmbyItem> = emptyList(),
     val favoriteBusy: Boolean = false,
     val favoriteError: String? = null,
+    val playedBusy: Boolean = false,
+    val playedError: String? = null,
     val episodesPageError: String? = null,
     val officialRating: String? = null,
     val videoVersions: VideoVersions? = null,
@@ -198,8 +204,25 @@ internal data class DetailPage(
     fun withEpisodeSelected(id: String): DetailPage {
         if (item.kind != EmbyKind.SERIES || selectedEpisode?.id == id) return this
         val episode = episodes.firstOrNull { it.id == id && it.isPlayableVideo() } ?: return this
-        return copy(selectedEpisode = episode, videoVersions = null)
+        return copy(selectedEpisode = episode, videoVersions = null, playedError = null)
     }
+
+    fun withPlayedState(id: String, state: EmbyPlayedState): DetailPage {
+        fun EmbyItem.updated() = if (this.id == id) state.applyTo(this) else this
+        val target = selectedEpisode ?: playItem?.takeIf { !item.isPlayableVideo() && it.id == id }
+        return copy(item = item.updated(), episodes = episodes.map { it.updated() },
+            similar = similar.map { it.updated() }, selectedEpisode = target?.updated())
+    }
+}
+
+internal fun EmbyHomeSection.withPlayedState(id: String, state: EmbyPlayedState): EmbyHomeSection {
+    val index = items.indexOfFirst { it.id == id }
+    if (index < 0) return this
+    val updated = state.applyTo(items[index])
+    return copy(items = items.toMutableList().apply {
+        if (kind == EmbySectionKind.CONTINUE && updated.resumePositionMs == null) removeAt(index)
+        else this[index] = updated
+    })
 }
 
 internal fun EmbyItem.isPlayableVideo(): Boolean =

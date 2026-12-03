@@ -72,6 +72,7 @@ internal sealed class EmbyRoute(val key: Int) {
         var seasonsRequest: Job? = null
         var similarRequest: Job? = null
         var favoriteRequest: Job? = null
+        var playedRequest: Job? = null
         var versionRequest: Job? = null
     }
 
@@ -407,6 +408,38 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 if (!handleAuthentication(connected, failure)) current.page = current.page.copy(favoriteError = failure.safeNetworkMessage())
             } finally {
                 current.page = current.page.copy(favoriteBusy = false)
+            }
+        }
+    }
+
+    fun togglePlayed() {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Details ?: return
+        val item = current.page.playItem ?: return
+        if (current.page.playedBusy) return
+        current.page = current.page.copy(playedBusy = true, playedError = null)
+        current.playedRequest = viewModelScope.launch {
+            try {
+                val state = connected.setPlayed(item.id, !item.played)
+                if (client !== connected) return@launch
+                fun update(screen: EmbyRoute) {
+                    when (screen) {
+                        is EmbyRoute.Home -> screen.data = screen.data.copy(
+                            sections = screen.data.sections.map { it.withPlayedState(item.id, state) })
+                        is EmbyRoute.Details -> screen.page = screen.page.withPlayedState(item.id, state)
+                        else -> updateItem(screen, item.id, state::applyTo)
+                    }
+                }
+                backStack.forEach(::update)
+                update(route)
+                if (current.page.playItem?.id == item.id && state.played == item.played)
+                    current.page = current.page.copy(playedError = "Emby 未更新观看状态。")
+            } catch (failure: IOException) {
+                if (!handleAuthentication(connected, failure) && client === connected &&
+                    current.page.playItem?.id == item.id)
+                    current.page = current.page.copy(playedError = failure.safeNetworkMessage())
+            } finally {
+                current.page = current.page.copy(playedBusy = false)
             }
         }
     }
@@ -931,6 +964,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val id = details.entry.id
         if (details.detailRequest?.isActive != true) {
             details.page = details.page.copy(detailError = null)
+            val itemAtRequest = details.page.item
             details.detailRequest = viewModelScope.launch {
                 try {
                     val info = connected.detailPage(id)
@@ -945,8 +979,16 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                                 selected.copy(trackChoice = sameItem.trackChoice)
                             } else selected
                         }
-                    val item = if (details.page.favoriteBusy) info.item.copy(favorite = details.page.item.favorite) else info.item
-                    details.page = details.page.copy(item = item, cast = info.cast, officialRating = info.officialRating,
+                    val current = details.page
+                    val watchedChanged = current.item.played != itemAtRequest.played ||
+                        current.item.positionMs != itemAtRequest.positionMs
+                    val favoriteChanged = current.favoriteBusy || current.item.favorite != itemAtRequest.favorite
+                    val item = if (watchedChanged || favoriteChanged) info.item.copy(
+                        favorite = if (favoriteChanged) current.item.favorite else info.item.favorite,
+                        played = if (watchedChanged) current.item.played else info.item.played,
+                        positionMs = if (watchedChanged) current.item.positionMs else info.item.positionMs,
+                    ) else info.item
+                    details.page = current.copy(item = item, cast = info.cast, officialRating = info.officialRating,
                         videoVersions = versions ?: old)
                     discoverVersions(connected, details)
                 } catch (failure: IOException) {
@@ -1022,7 +1064,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         details.versionRequest?.cancel()
         details.versionRequest = null
         details.page = details.page.copy(seasonId = seasonId, selectedEpisode = null, videoVersions = null,
-            episodeTotalCount = null)
+            episodeTotalCount = null, playedError = null)
         loadEpisodeRange(connected, details, 0)
     }
 
@@ -1056,7 +1098,9 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                         loadEpisodeRange(connected, details, 0)
                         return@launch
                     }
-                    val updated = previous.copy(episodes = result.items, episodesInitial = LoadPhase.Ready,
+                    val episodes = if (append && page.episodes !== previous.episodes)
+                        appendDistinct(previous.episodes, result.items) else result.items
+                    val updated = previous.copy(episodes = episodes, episodesInitial = LoadPhase.Ready,
                         episodeTotalCount = total)
                     val hasMore = result.hasMore && (updated.episodeRangeCount <= 1 ||
                         result.cursor.start - updated.episodeRangeStart < EpisodeRangeSize)
@@ -1064,7 +1108,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                     details.page = updated.copy(
                         episodesAppend = if (hasMore) AppendPhase.Idle else AppendPhase.End,
                         selectedEpisode = if (selected == null) updated.playItem
-                        else result.items.firstOrNull { it.id == selected.id } ?: selected)
+                        else episodes.firstOrNull { it.id == selected.id } ?: selected)
                     discoverVersions(connected, details)
                 }
             } catch (failure: IOException) {
@@ -1130,6 +1174,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 screen.seasonsRequest?.cancel()
                 screen.similarRequest?.cancel()
                 screen.favoriteRequest?.cancel()
+                screen.playedRequest?.cancel()
                 screen.versionRequest?.cancel()
             }
             is EmbyRoute.Settings -> Unit

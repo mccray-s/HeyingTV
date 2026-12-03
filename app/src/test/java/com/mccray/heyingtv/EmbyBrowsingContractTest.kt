@@ -30,6 +30,11 @@ class EmbyBrowsingContractTest {
         assertEquals(27_000L, selected.episodes.first().positionMs)
         assertEquals(second, selected.copy(episodes = selected.episodes + first.copy(id = "later")).playItem)
         assertEquals(second, selected.withEpisodeSelected(missing.id).playItem)
+        val marked = selected.withPlayedState(second.id, EmbyPlayedState(true, 0))
+        assertEquals(second.id, marked.playItem?.id)
+        assertTrue(checkNotNull(marked.playItem).played)
+        assertEquals(first, marked.episodes.first())
+        assertEquals(series, marked.item)
     }
 
     @Test fun jumpingToLastEpisodeRangeDoesNotChangeTheSelectedPlayTarget() {
@@ -605,6 +610,117 @@ class EmbyBrowsingContractTest {
         assertTrue(client.setFavorite("item", true))
         assertFalse(client.setFavorite("item", false))
         assertEquals("related", client.similar("item").single().id)
+    }
+
+    @Test fun playedRequestsUseTheSelectedEpisodeAndPreserveConfirmedServerProgress() {
+        val requests = ConcurrentLinkedQueue<String>()
+        withEmby({
+            requests.add("$method ${requestUrl?.encodedPath}")
+            when (requestUrl?.encodedPath) {
+                "/prefix/Users/user/PlayedItems/episode" -> when (method) {
+                    "POST" -> json("""{"Played":true,"PlaybackPositionTicks":230000000}""")
+                    "DELETE" -> json("""{"Played":false,"PlaybackPositionTicks":120000000}""")
+                    else -> json("{}", 405)
+                }
+                else -> json("{}", 404)
+            }
+        }) { client ->
+            val series = EmbyItem("series", "动画", 0, EmbyKind.SERIES, favorite = true)
+            val episode = EmbyItem("episode", "第一集", 5_000, EmbyKind.EPISODE, durationMs = 60_000)
+            val next = episode.copy(id = "next", positionMs = 0)
+            val original = DetailPage(series, episodes = listOf(episode, next))
+            val marked = original.withPlayedState(episode.id, client.setPlayed(checkNotNull(original.playItem).id, true))
+            assertEquals(series, marked.item)
+            assertEquals(episode.id, marked.playItem?.id)
+            assertTrue(checkNotNull(marked.playItem).played)
+            assertEquals(23_000L, marked.playItem?.positionMs)
+            assertEquals(next, marked.episodes.last())
+            val unmarked = marked.withPlayedState(episode.id, client.setPlayed(checkNotNull(marked.playItem).id, false))
+            assertFalse(checkNotNull(unmarked.playItem).played)
+            assertEquals(12_000L, unmarked.playItem?.resumePositionMs)
+            assertEquals(listOf("POST /prefix/Users/user/PlayedItems/episode",
+                "DELETE /prefix/Users/user/PlayedItems/episode"), requests.toList())
+        }
+    }
+
+    @Test fun playedStateUsesServerValuesEvenWhenTheyOpposeTheRequestOrResetProgress() = withEmby({
+        when (requestUrl?.encodedPath) {
+            "/prefix/Users/user/PlayedItems/movie" -> json(
+                """{"Played":${method != "POST"},"PlaybackPositionTicks":0}""")
+            "/prefix/Users/user/PlayedItems/video" -> json("""{"Played":true,"PlaybackPositionTicks":0}""")
+            else -> json("{}", 404)
+        }
+    }) { client ->
+        val movie = EmbyItem("movie", "电影", 19_000, EmbyKind.MOVIE)
+        val refused = DetailPage(movie).withPlayedState(movie.id, client.setPlayed(movie.id, true))
+        assertFalse(refused.item.played)
+        assertEquals(0L, refused.item.positionMs)
+        val stillPlayed = client.setPlayed(movie.id, false)
+        assertTrue(stillPlayed.played)
+        assertEquals(0L, stillPlayed.positionMs)
+        val video = EmbyItem("video", "独立视频", 6_000, EmbyKind.VIDEO)
+        val marked = DetailPage(video).withPlayedState(video.id, client.setPlayed(video.id, true))
+        assertTrue(marked.item.played)
+        assertEquals(video.id, marked.playItem?.id)
+        assertNull(marked.playItem?.resumePositionMs)
+    }
+
+    @Test fun incompletePlayedResponsesAndNoContentRefetchCanonicalUserData() {
+        val requests = ConcurrentLinkedQueue<String>()
+        withEmby({
+            requests.add("$method ${requestUrl?.encodedPath}")
+            when (requestUrl?.encodedPath) {
+                "/prefix/Users/user/PlayedItems/no-content" -> MockResponse().setResponseCode(204)
+                "/prefix/Users/user/PlayedItems/no-position" -> json("""{"Played":true}""")
+                "/prefix/Users/user/PlayedItems/no-played" -> json("""{"PlaybackPositionTicks":0}""")
+                "/prefix/Users/user/Items/no-content",
+                "/prefix/Users/user/Items/no-position",
+                "/prefix/Users/user/Items/no-played" -> json(
+                    """{"Id":"${requestUrl?.pathSegments?.last()}","Type":"Movie",
+                        "UserData":{"Played":false,"PlaybackPositionTicks":170000000}}""")
+                else -> json("{}", 404)
+            }
+        }) { client ->
+            for (id in listOf("no-content", "no-position", "no-played")) {
+                assertEquals(EmbyPlayedState(false, 17_000), client.setPlayed(id, id != "no-content"))
+            }
+            assertEquals(listOf(
+                "DELETE /prefix/Users/user/PlayedItems/no-content", "GET /prefix/Users/user/Items/no-content",
+                "POST /prefix/Users/user/PlayedItems/no-position", "GET /prefix/Users/user/Items/no-position",
+                "POST /prefix/Users/user/PlayedItems/no-played", "GET /prefix/Users/user/Items/no-played"),
+                requests.toList())
+        }
+    }
+
+    @Test fun missingAuthoritativePlayedFieldsAreNotSynthesizedAndAuthenticationErrorsPropagate() = withEmby({
+        when (requestUrl?.encodedPath) {
+            "/prefix/Users/user/PlayedItems/missing" -> json("{}")
+            "/prefix/Users/user/Items/missing" -> json("""{"Id":"missing","Type":"Movie","UserData":{"Played":true}}""")
+            "/prefix/Users/user/PlayedItems/expired" -> json("{}", 401)
+            else -> json("{}", 404)
+        }
+    }) { client ->
+        assertThrows(EmbyException::class.java) { runBlocking { client.setPlayed("missing", true) } }
+        val expired = assertThrows(EmbyException::class.java) { runBlocking { client.setPlayed("expired", false) } }
+        assertEquals(401, expired.status)
+    }
+
+    @Test fun confirmedPlayedStateOnlyRemovesInvalidResumeCardsAndKeepsSectionPagination() {
+        val episode = EmbyItem("episode", "第一集", 12_000, EmbyKind.EPISODE, durationMs = 60_000)
+        val other = episode.copy(id = "other")
+        val section = EmbyHomeSection("resume", "继续观看", EmbySectionKind.CONTINUE,
+            items = listOf(episode, other), hasMore = true, loaded = true, totalCount = 40)
+        val resumed = section.withPlayedState(episode.id, EmbyPlayedState(false, 8_000))
+        assertEquals(8_000L, resumed.items.first().resumePositionMs)
+        for (state in listOf(EmbyPlayedState(true, 12_000), EmbyPlayedState(false, 0),
+            EmbyPlayedState(false, 60_000))) {
+            assertEquals(section.copy(items = listOf(other)), section.withPlayedState(episode.id, state))
+        }
+        val posters = section.copy(kind = EmbySectionKind.POSTERS)
+        val marked = posters.withPlayedState(episode.id, EmbyPlayedState(true, 0))
+        assertEquals(listOf(episode.id, other.id), marked.items.map { it.id })
+        assertTrue(marked.items.first().played)
+        assertEquals(other, marked.items.last())
     }
 
     @Test fun videoVersionDiscoveryIgnoresDuplicatesAndUnavailableSources() = withEmby({
