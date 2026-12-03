@@ -1,10 +1,13 @@
 package com.mccray.heyingtv.ui
 
 import android.content.ActivityNotFoundException
+import android.os.SystemClock
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +50,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -106,6 +110,7 @@ private val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 private data class SegmentJump(val kind: PlaybackSegmentKind, val positionMs: Long)
 private data class QuickSeekFeedback(val positionMs: Long, val eventTime: Long)
+private data class PictureFeedback(val label: Int, val percent: Int? = null)
 
 private val PlaybackSegmentCue.label: Int get() = when (this) {
     PlaybackSegmentCue.SkipIntro -> R.string.segments_skip_intro
@@ -149,6 +154,13 @@ internal fun PlaybackSurface(
     val context = LocalContext.current
     val captionLayout = remember { PlaybackCaptionLayout() }
     val captionGap = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val window = LocalActivity.current?.window
+    val viewport = LocalWindowInfo.current.containerSize
+    val padTouch = viewport.width > viewport.height &&
+        viewport.height >= with(LocalDensity.current) { 600.dp.roundToPx() }
+    val pictureLevels = if (padTouch) remember(context, window) { PlaybackPictureLevels(context, window) } else null
+    DisposableEffect(pictureLevels) { onDispose { pictureLevels?.restoreBrightness() } }
+    val doubleTapSlop = if (padTouch) remember(context) { ViewConfiguration.get(context).scaledDoubleTapSlop } else 0
     var dockTop by remember { mutableStateOf<Int?>(null) }
     var viewportHeight by remember { mutableIntStateOf(0) }
     val input = LocalTvInput.current
@@ -168,6 +180,8 @@ internal fun PlaybackSurface(
     val preview = remember(run.id) { PlaybackSeekPreview() }
     val seekingPreview by remember(preview) { derivedStateOf { preview.positionMs != null } }
     var quickSeekFeedback by remember(run.id) { mutableStateOf<QuickSeekFeedback?>(null) }
+    var pictureFeedback by remember(run.id) { mutableStateOf<PictureFeedback?>(null) }
+    var adjustingLevel by remember(run.id) { mutableStateOf(false) }
     var wakeKey by remember { mutableStateOf<Key?>(null) }
     val focus = remember { DockTarget.entries.associateWith { FocusRequester() } }
     var focusRequest by remember { mutableStateOf<DockTarget?>(DockTarget.Picture) }
@@ -194,6 +208,10 @@ internal fun PlaybackSurface(
     val available = !blocked && !state.finishing && !state.released
     val canAdjustPlayback = available && !terminal && !switching && !rateChanging
     val canSeek = state.seekable && state.duration > 0 && canAdjustPlayback && !modalOpen
+    val touchSeekPreview = padTouch && !input.remote
+    val seekThumbnail = if (padTouch) {
+        rememberPlaybackSeekThumbnail(client, run, preview, canSeek && resumed && windowFocused)
+    } else null
     val speedEnabled = state.ready && state.speedAvailable && canAdjustPlayback
     val queue = model.playbackQueue
     val itemId = run.stream.item.id
@@ -307,8 +325,21 @@ internal fun PlaybackSurface(
     fun showControls(target: DockTarget) {
         preview.cancel()
         quickSeekFeedback = null
+        pictureFeedback = null
         focusRequest = target
         controls = true
+        touchActivity()
+    }
+
+    fun hideControls() {
+        focusRequest = DockTarget.Picture
+        controls = false
+        touchActivity()
+    }
+
+    fun togglePlayback() {
+        if (!canAdjustPlayback) return
+        if (player.playWhenReady) session.pause() else if (foreground) player.play()
         touchActivity()
     }
 
@@ -488,6 +519,64 @@ internal fun PlaybackSurface(
         else introPass.onUserSeek(player.currentPosition, position, marks.intro)
         state.segmentUndo = null
         seekPlayback(position)
+    }
+
+    fun commitQuickSeek(position: Long, eventTime: Long) {
+        if (!canSeek) return
+        val target = position.coerceIn(0, state.duration)
+        seek(target)
+        pictureFeedback = null
+        quickSeekFeedback = QuickSeekFeedback(target, eventTime)
+    }
+
+    fun pictureDoubleTap(zone: PictureTapZone) {
+        if (zone == PictureTapZone.Center) {
+            if (!canAdjustPlayback) return
+            val wasPlaying = player.playWhenReady
+            togglePlayback()
+            quickSeekFeedback = null
+            pictureFeedback = PictureFeedback(if (wasPlaying) R.string.tv_playback_pause else R.string.tv_playback_play)
+        } else if (canSeek) {
+            val position = player.currentPosition.coerceIn(0, state.duration)
+            val step = preferences.seekStepSeconds * 1_000L * if (zone == PictureTapZone.Left) -1 else 1
+            commitQuickSeek(position + step.coerceIn(-position, state.duration - position), SystemClock.uptimeMillis())
+        }
+    }
+
+    fun beginPictureDrag(kind: PictureDragKind): PictureDrag? {
+        if (kind == PictureDragKind.Seek) {
+            if (!canSeek) return null
+            val duration = state.duration
+            val from = player.currentPosition.coerceIn(0, duration)
+            val gesture = preview.touchDown(from, duration)
+            quickSeekFeedback = null
+            pictureFeedback = null
+            return object : PictureDrag {
+                override fun move(fraction: Float) = preview.touchMove(gesture, pictureSeekTarget(from, duration, fraction))
+                override fun finish(commit: Boolean) {
+                    if (commit) preview.touchUp(gesture)?.let { commitQuickSeek(it, SystemClock.uptimeMillis()) }
+                    else preview.touchCancel(gesture)
+                }
+            }
+        }
+
+        val brightness = kind == PictureDragKind.Brightness
+        val adjust = (if (brightness) pictureLevels?.startBrightness() else pictureLevels?.startVolume()) ?: return null
+        val label = if (brightness) R.string.tv_playback_touch_brightness else R.string.tv_playback_touch_volume
+        adjustingLevel = true
+        quickSeekFeedback = null
+        pictureFeedback = null
+        return object : PictureDrag {
+            override fun move(fraction: Float) {
+                val percent = adjust(fraction) ?: return
+                if (pictureFeedback?.percent != percent) pictureFeedback = PictureFeedback(label, percent)
+            }
+
+            override fun finish(commit: Boolean) {
+                adjustingLevel = false
+                if (!commit) pictureFeedback = null
+            }
+        }
     }
 
     fun skipSegment(kind: PlaybackSegmentKind) {
@@ -748,6 +837,12 @@ internal fun PlaybackSurface(
             quickSeekFeedback = null
         }
     }
+    LaunchedEffect(pictureFeedback, adjustingLevel) {
+        if (pictureFeedback != null && !adjustingLevel) {
+            delay(1_400)
+            pictureFeedback = null
+        }
+    }
     val autoHideSeconds = preferences.hideAfterSeconds
     LaunchedEffect(session, autoHideSeconds, controls, state.playing, state.buffering, modalOpen, activity,
         seekingPreview, resumed, windowFocused, terminal, blocked, switching, input.activity, input.held, input.touched,
@@ -756,8 +851,7 @@ internal fun PlaybackSurface(
             !blocked && !switching && !rateChanging && resumed && windowFocused && !seekingPreview &&
             !input.held && !input.touched && model.playbackNotice == null) {
             delay(autoHideSeconds * 1_000L)
-            focusRequest = DockTarget.Picture
-            controls = false
+            hideControls()
         }
     }
     LaunchedEffect(session, controls, panel) {
@@ -772,11 +866,7 @@ internal fun PlaybackSurface(
             preview.cancel() -> touchActivity()
             quickMenu != null -> quickMenu?.let(::closeQuickMenu)
             panel != null -> closePanel()
-            controls && !terminal -> {
-                focusRequest = DockTarget.Picture
-                controls = false
-                touchActivity()
-            }
+            controls && !terminal -> hideControls()
             else -> exit()
         }
     }
@@ -800,8 +890,7 @@ internal fun PlaybackSurface(
             canSeek && resumed && windowFocused -> {
                 val handled = preview.handleRemoteKey(event, state.duration, preferences.seekStepSeconds,
                     currentPosition = { player.currentPosition }) { position ->
-                    seek(position)
-                    quickSeekFeedback = QuickSeekFeedback(position, event.nativeKeyEvent.eventTime)
+                    commitQuickSeek(position, event.nativeKeyEvent.eventTime)
                 }
                 if (handled && event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                     quickSeekFeedback = null
@@ -839,13 +928,24 @@ internal fun PlaybackSurface(
             val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
             DanmakuOverlay(player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, Modifier.fillMaxSize())
         }
+        if (panel == null && (!controls || padTouch && !modalOpen)) {
+            val picture = Modifier.fillMaxSize().then(
+                if (controls) Modifier else Modifier.focusRequester(focus.getValue(DockTarget.Picture)).focusable(),
+            )
+            val gestures = if (padTouch && available && !terminal && !modalOpen && resumed && windowFocused) {
+                picture.playbackPictureGestures(
+                    playbackId = run.id,
+                    doubleTapSlop = doubleTapSlop,
+                    onTap = { if (controls) hideControls() else showControls(DockTarget.Play) },
+                    onDoubleTap = { pictureDoubleTap(it) },
+                    onDrag = { beginPictureDrag(it) },
+                )
+            } else if (!controls && !blocked) {
+                picture.pointerInput(session) { detectTapGestures { showControls(DockTarget.Play) } }
+            } else picture
+            Box(gestures)
+        }
         if (!controls && panel == null) {
-            Box(Modifier.fillMaxSize().focusRequester(focus.getValue(DockTarget.Picture)).focusable()
-                .pointerInput(session, blocked) { detectTapGestures { if (!blocked) showControls(DockTarget.Play) } })
-            (preview.positionMs ?: quickSeekFeedback?.positionMs)?.let { target ->
-                PlaybackSeekHint(stringResource(R.string.tv_playback_seek_target, clock(target)),
-                    Modifier.align(Alignment.TopCenter).padding(top = 24.dp))
-            }
             if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
                 Modifier.align(Alignment.BottomEnd).padding(end = TvSafe, bottom = 30.dp)
                     .focusProperties { canFocus = false })
@@ -944,6 +1044,7 @@ internal fun PlaybackSurface(
                         }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
                         showRemainingTime = preferences.showRemainingTime,
                         danmakuHeatmap = if (displayDanmaku) danmakuHeatmap else null,
+                        showSeekHint = !touchSeekPreview,
                         currentPosition = { player.currentPosition }, onSeek = ::seek)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -954,10 +1055,7 @@ internal fun PlaybackSurface(
                             else rememberVectorPainter(Icons.Default.PlayArrow)
                         PlaybackIcon(transport, stringResource(
                             if (state.intendsToPlay) R.string.tv_playback_pause else R.string.tv_playback_play,
-                        ), {
-                            if (player.playWhenReady) session.pause() else if (foreground) player.play()
-                            touchActivity()
-                        }, dockModifier(DockTarget.Play), enabled = canAdjustPlayback)
+                        ), ::togglePlayback, dockModifier(DockTarget.Play), enabled = canAdjustPlayback)
                         if (next != null) PlaybackIcon(painterResource(R.drawable.ic_playback_next),
                             stringResource(R.string.tv_playback_next), { selectQueueItem(next.id) },
                             dockModifier(DockTarget.Next), enabled = canAdjustPlayback)
@@ -1090,6 +1188,15 @@ internal fun PlaybackSurface(
                     }
                 }
             }
+        }
+        if (!modalOpen && !blocked) {
+            val target = (if (!controls || touchSeekPreview) preview.positionMs else null) ?: quickSeekFeedback?.positionMs
+            val hint = if (target != null) stringResource(R.string.tv_playback_seek_target, clock(target))
+                else pictureFeedback?.let { feedback ->
+                    if (feedback.percent == null) stringResource(feedback.label)
+                    else stringResource(feedback.label, feedback.percent)
+                }
+            if (hint != null) PlaybackSeekHint(hint, Modifier.align(Alignment.TopCenter).padding(top = 24.dp), seekThumbnail)
         }
         if (!terminal && (state.buffering || !state.ready || switching || rateChanging || state.finishing)) {
             val theme = HeyingTheme.colors

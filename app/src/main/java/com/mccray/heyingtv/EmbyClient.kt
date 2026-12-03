@@ -1,12 +1,16 @@
 package com.mccray.heyingtv
 
+import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
@@ -68,6 +72,7 @@ internal class EmbyStream(
     internal val choice: EmbyTrackChoice,
     internal val diskCacheKey: String? = null,
     internal val preloadEligible: Boolean = false,
+    internal val sourceItemId: String? = null,
 )
 
 /** Passwords are only sent during login; session tokens are never added to our URLs or errors. */
@@ -430,6 +435,12 @@ internal class EmbyClient private constructor(
 
     internal val artworkClient = apiClient
 
+    suspend fun downloadSeekThumbnailArchive(itemId: String, destination: File): Boolean = withContext(Dispatchers.IO) {
+        val url = endpoint("Videos", itemId, "index.bif").newBuilder()
+            .addQueryParameter("Width", "320").build()
+        destination.outputStream().use { apiClient.copySeekThumbnailArchive(url, it) }
+    }
+
     suspend fun folderArtwork(folderId: String): EmbyArtworkRef? {
         synchronized(folderArtworkCache) {
             if (folderArtworkCache.containsKey(folderId)) return folderArtworkCache[folderId]
@@ -625,7 +636,7 @@ internal class EmbyClient private constructor(
                 !source.optBoolean("IsLooping") && source.stringOrNull("LiveStreamId") == null
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
-                audioIndex, tracks, choice, cacheKey, preloadEligible), null))
+                audioIndex, tracks, choice, cacheKey, preloadEligible, sourceItemId = source.stringOrNull("ItemId")), null))
         }
         revision?.cancel()
         if (offers.isEmpty()) throw EmbyException("没有匹配的媒体版本")
@@ -892,6 +903,44 @@ private suspend fun OkHttpClient.probeHls(url: HttpUrl): Boolean? = suspendCance
             if (continuation.isActive) continuation.resume(result)
         }
     })
+}
+
+private suspend fun OkHttpClient.copySeekThumbnailArchive(url: HttpUrl, output: OutputStream): Boolean =
+    suspendCancellableCoroutine { continuation ->
+        val call = newCall(Request.Builder().url(url).build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resume(false)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val copied = try {
+                    response.use { it.copySeekThumbnailArchive(output) { continuation.isActive } }
+                } catch (_: IOException) {
+                    false
+                }
+                if (continuation.isActive) continuation.resume(copied)
+            }
+        })
+    }
+
+private inline fun Response.copySeekThumbnailArchive(output: OutputStream, active: () -> Boolean): Boolean {
+    val body = body?.takeIf { isSuccessful && it.contentLength() <= MaxSeekThumbnailArchiveBytes } ?: return false
+    val source = body.source()
+    val header = source.readByteArray(8L)
+    if (!isBifHeader(header) || !active()) return false
+    output.write(header)
+    val buffer = ByteArray(32 * 1_024)
+    var count = header.size.toLong()
+    while (active()) {
+        val read = source.read(buffer)
+        if (read == -1) return true
+        count += read
+        if (count > MaxSeekThumbnailArchiveBytes) return false
+        output.write(buffer, 0, read)
+    }
+    return false
 }
 
 private suspend fun OkHttpClient.json(request: Request): JSONObject = decode(request, "{}", ::JSONObject)

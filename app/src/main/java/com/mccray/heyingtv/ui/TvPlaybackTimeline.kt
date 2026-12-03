@@ -1,21 +1,26 @@
 package com.mccray.heyingtv.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +35,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -42,6 +48,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -167,6 +174,7 @@ internal fun PlaybackTimeline(
     seekStepSeconds: Int,
     showRemainingTime: Boolean,
     danmakuHeatmap: FloatArray?,
+    showSeekHint: Boolean,
     currentPosition: () -> Long,
     onSeek: (Long) -> Unit,
 ) {
@@ -304,7 +312,7 @@ internal fun PlaybackTimeline(
                     drawCircle(primaryColor, 3.dp.toPx(), thumb)
                 }
             }
-            if (targetTime != null) {
+            if (showSeekHint && targetTime != null) {
                 val previewOffset = if (danmakuHeatmap != null) (-26).dp else (-18).dp
                 PlaybackSeekHint(targetTime, Modifier.align(Alignment.TopCenter).offset(y = previewOffset))
             }
@@ -316,8 +324,27 @@ internal fun PlaybackTimeline(
 }
 
 @Composable
-internal fun PlaybackSeekHint(text: String, modifier: Modifier = Modifier) {
+internal fun PlaybackSeekHint(text: String, modifier: Modifier = Modifier, thumbnail: ImageBitmap? = null) {
     val theme = HeyingTheme.colors
+    if (thumbnail != null) {
+        val shape = RoundedCornerShape(12.dp)
+        Column(
+            modifier.width(224.dp).clip(shape)
+                .background(theme.panelSurface)
+                .border(1.dp, theme.panelBorder, shape),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Image(
+                bitmap = thumbnail,
+                contentDescription = stringResource(R.string.tv_playback_seek_thumbnail),
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black),
+                contentScale = ContentScale.Fit,
+            )
+            PlaybackText(text, Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                color = theme.primary, fontSize = 15.sp, maxLines = 1)
+        }
+        return
+    }
     Box(
         modifier.clip(CircleShape)
             .background(theme.panelSurface.copy(alpha = 0.92f))

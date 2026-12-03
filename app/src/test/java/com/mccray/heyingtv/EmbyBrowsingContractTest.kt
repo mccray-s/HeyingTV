@@ -693,6 +693,45 @@ class EmbyBrowsingContractTest {
         assertEquals(EmbySourceVideo("hevc", 3840, 2160, 23.976024, "HDR · HDR10", "smpte2084", 10), source)
     }
 
+    @Test fun indexBifUsesTheSelectedVersionsItemIdAndScopedEmbyCredentials() {
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        withEmby({
+            requests.add(this)
+            when (requestUrl?.encodedPath) {
+                "/prefix/Items/movie/PlaybackInfo" -> json("""{"PlaySessionId":"session","MediaSources":[
+                    {"Id":"movie","Container":"mkv","SupportsDirectPlay":true},
+                    {"Id":"opaque","ItemId":"alternate","Container":"mkv","SupportsDirectPlay":true},
+                    {"Id":"unidentified","Container":"mkv","SupportsDirectPlay":true}
+                ]}""")
+                "/prefix/Videos/alternate/index.bif" -> MockResponse().setBody(okio.Buffer().write(testSeekBif()))
+                "/prefix/Videos/invalid/index.bif" -> json("<html>Not an archive</html>")
+                else -> json("{}", 404)
+            }
+        }) { client ->
+            val offers = client.offers(EmbyItem("movie", "影片", 0), JSONObject())
+            val selected = checkNotNull(offers.single { it.sourceId == "opaque" }.stream)
+            val unknown = checkNotNull(offers.single { it.sourceId == "unidentified" }.stream)
+            val original = checkNotNull(offers.single { it.sourceId == "movie" }.stream)
+            assertEquals("movie", PlaybackRun(1, original, offers).seekThumbnailItemId)
+            assertNull(PlaybackRun(2, unknown, offers).seekThumbnailItemId)
+            val previewId = checkNotNull(PlaybackRun(3, selected, offers).seekThumbnailItemId)
+            assertEquals("alternate", previewId)
+            val file = kotlin.io.path.createTempFile().toFile()
+            try {
+                assertTrue(client.downloadSeekThumbnailArchive(previewId, file))
+                assertEquals(1, checkNotNull(SeekThumbnailIndex.read(file)).frameAt(10_000))
+                assertFalse(client.downloadSeekThumbnailArchive("missing", file))
+                assertFalse(client.downloadSeekThumbnailArchive("invalid", file))
+                val request = requests.single { it.requestUrl?.encodedPath == "/prefix/Videos/alternate/index.bif" }
+                assertEquals("320", request.requestUrl?.queryParameter("Width"))
+                assertEquals("test-session", request.getHeader("X-Emby-Token"))
+                assertEquals(setOf("Width"), request.requestUrl?.queryParameterNames)
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
     @Test fun cacheRevisionAuthorizationFailureIsNotTreatedAsAnUncachedSuccess() {
         for (status in listOf(401, 500)) {
             withEmby({
