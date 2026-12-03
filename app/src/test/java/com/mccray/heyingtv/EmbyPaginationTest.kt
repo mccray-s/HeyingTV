@@ -74,5 +74,25 @@ class EmbyPaginationTest {
         }
     }
 
+    @Test fun rangeSwitchStartsAtTheTargetOffsetAndCannotAppendIntoTheNextRange() = runBlocking {
+        val scope = PageScope(7, "season")
+        val ledger = PageLedger()
+        ledger.reset(scope)
+        val initial = checkNotNull(ledger.begin(scope))
+        ledger.reset(scope, start = 150)
+        val jump = checkNotNull(ledger.begin(scope))
+        val starts = mutableListOf<Int>()
+        val result = nextVisiblePage(emptyList(), jump.cursor, endExclusive = 180) { start ->
+            starts.add(start)
+            if (start == 150) EmbyPage(emptyList(), hasMore = true, consumed = 10)
+            else EmbyPage(listOf(item("161")), hasMore = true, consumed = 20)
+        }
+        assertEquals(listOf(150, 160), starts)
+        assertEquals(listOf("161"), result.items.map { it.id })
+        assertFalse(result.hasMore)
+        assertFalse(ledger.commit(initial, result))
+        assertTrue(ledger.commit(jump, result))
+    }
+
     private fun item(id: String) = EmbyItem(id, id, 0)
 }

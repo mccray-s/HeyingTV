@@ -13,9 +13,9 @@ internal class PageLedger {
     private var cursor = PageCursor()
     private var active: PageRequest? = null
 
-    fun reset(scope: PageScope) {
+    fun reset(scope: PageScope, start: Int = 0) {
         this.scope = scope
-        cursor = PageCursor()
+        cursor = PageCursor(start)
         active = null
     }
 
@@ -44,7 +44,7 @@ internal data class PageResult(
 
 /** A failed multi-page scan commits nothing. The next explicit retry starts at the same raw offset. */
 internal suspend fun nextVisiblePage(
-    previous: List<EmbyItem>, origin: PageCursor,
+    previous: List<EmbyItem>, origin: PageCursor, endExclusive: Int = Int.MAX_VALUE,
     fetch: suspend (start: Int) -> EmbyPage,
 ): PageResult {
     var cursor = origin
@@ -54,7 +54,7 @@ internal suspend fun nextVisiblePage(
         val page = fetch(cursor.start)
         val repeated = page.rawIds.isNotEmpty() && cursor.rawIds == page.rawIds && page.rawTotalUnknown
         val nextStart = cursor.start.toLong() + page.consumed
-        val hasMore = page.hasMore && page.consumed > 0 && !repeated && nextStart <= Int.MAX_VALUE
+        val hasMore = page.hasMore && page.consumed > 0 && !repeated && nextStart < endExclusive
         cursor = PageCursor(nextStart.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), page.rawIds)
         filtered = filtered || page.items.size < page.consumed
         val additions = page.items.filter { ids.add(it.id) }

@@ -48,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -59,6 +60,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -67,6 +70,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -85,11 +89,16 @@ import com.mccray.heyingtv.DetailPage
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyItem
 import com.mccray.heyingtv.EmbyKind
+import com.mccray.heyingtv.EpisodeRangeSize
 import com.mccray.heyingtv.EmbyRoute
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.LoadPhase
+import com.mccray.heyingtv.PlaybackOption
+import com.mccray.heyingtv.PlaybackOptionGroup
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.VideoVersions
+import com.mccray.heyingtv.isPlayableVideo
+import com.mccray.heyingtv.resumePositionMs
 import kotlinx.coroutines.launch
 
 private const val Hero = "details:hero"
@@ -100,11 +109,16 @@ private const val Similar = "details:similar"
 private val backAnchor = control(Hero, "back")
 private val playAnchor = control(Hero, "play")
 private val versionAnchor = control(Hero, "version")
+private val audioAnchor = control(Hero, "audio")
+private val subtitleAnchor = control(Hero, "subtitle")
 private val favoriteAnchor = control(Hero, "favorite")
+private val moreAnchor = control(Hero, "play-more")
 private val episodeRetry = control(Episodes, "retry")
 private val episodeMore = control(Episodes, "more")
+private val episodeRangeAnchor = control(Episodes, "range")
 private val detailRetry = control(Hero, "retry")
 private val DetailActionShape = RoundedCornerShape(11.dp)
+private enum class DetailMenu { More, Version, Audio, Subtitle }
 
 @Composable
 internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: EmbyViewModel,
@@ -113,13 +127,34 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
     val data = route.page
     val item = data.item
     val target = data.playItem
-    val versions = data.videoVersions?.takeIf { it.itemId == target?.id && it.options.size >= 2 }
-    var menuItem by rememberSaveable { mutableStateOf<String?>(null) }
-    val menu = menuItem != null && menuItem == versions?.itemId
-    val focus = rememberTvFocus { route.focusAnchor = it }
+    val source = data.videoVersions?.takeIf { it.itemId == target?.id }
+    val versions = source?.takeIf { it.options.size >= 2 }
+    val trackOptions = remember(source) { source?.detailTrackOptions() }
+    val audioOptions = trackOptions?.audio.orEmpty()
+    val subtitleOptions = trackOptions?.subtitles.orEmpty()
+    val rangeLabel = stringResource(R.string.tv_detail_range)
+    val resumeAt = target?.resumePositionMs
+    var openMenu by remember { mutableStateOf<DetailMenu?>(null) }
+    var menuTarget by remember { mutableStateOf<String?>(null) }
+    var menuSource by remember { mutableStateOf<VideoVersions?>(null) }
+    val menuValid = menuTarget == target?.id && (openMenu == DetailMenu.More || menuSource == source)
+    val moreMenu = openMenu == DetailMenu.More && menuValid && resumeAt != null
+    val versionMenu = openMenu == DetailMenu.Version && menuValid && versions != null
+    val audioMenu = openMenu == DetailMenu.Audio && menuValid && audioOptions.isNotEmpty()
+    val subtitleMenu = openMenu == DetailMenu.Subtitle && menuValid && subtitleOptions.isNotEmpty()
+    val rangeTotal = data.episodeTotalCount?.takeIf { data.episodeRangeCount > 1 }
+    var rangePicker by remember(data.seasonId) { mutableStateOf(false) }
+    var pendingRange by remember(data.seasonId) { mutableStateOf<Int?>(null) }
+    val rangeMenuTotal = rangeTotal.takeIf { rangePicker }
+    val menuOpen = moreMenu || versionMenu || audioMenu || subtitleMenu || rangeMenuTotal != null
+    var menuReturn by remember { mutableStateOf<FocusAnchor?>(null) }
+    val focus = rememberTvFocus {
+        if (!menuOpen && menuReturn == null && pendingRange == null) route.focusAnchor = it
+    }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val list = rememberLazyListState()
     val seasons = rememberLazyListState()
-    val episodes = key(data.seasonId) { rememberLazyListState() }
+    val episodes = key(data.seasonId, data.episodeRangeStart) { rememberLazyListState() }
     val similar = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val input = LocalTvInput.current
@@ -137,15 +172,40 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
     val latest by rememberUpdatedState(data)
     val latestSections by rememberUpdatedState(sections)
     val currentEpisodes by rememberUpdatedState(episodes)
-    val controlsEnabled = canFocus && !menu
+    val controlsEnabled = canFocus && !menuOpen
 
     fun safe(data: DetailPage) = if (data.playItem == null) favoriteAnchor else playAnchor
     fun activate(anchor: FocusAnchor, action: () -> Unit) { route.focusAnchor = anchor; action() }
+    fun showMenu(menu: DetailMenu, anchor: FocusAnchor) {
+        activate(anchor) {
+            menuTarget = target?.id
+            menuSource = source
+            openMenu = menu
+        }
+    }
+    fun closeMenu(anchor: FocusAnchor) {
+        route.focusAnchor = anchor
+        menuReturn = anchor.takeIf { input.remote }
+        openMenu = null
+    }
     @Composable fun modifier(anchor: FocusAnchor) = Modifier.anchor(focus, anchor).focusProperties { this.canFocus = controlsEnabled }
-    fun upper(modifier: Modifier) = modifier.upTo { focus.requester(backAnchor)?.requestFocus() ?: false }
+    fun keepHeroVisible(modifier: Modifier) = modifier.onFocusChanged {
+        if (it.isFocused && input.remote && (list.firstVisibleItemIndex != 0 || list.firstVisibleItemScrollOffset != 0)) {
+            scope.launch { list.scrollToItem(0) }
+        }
+    }
+    fun upper(modifier: Modifier) = keepHeroVisible(modifier).upTo { focus.requester(backAnchor)?.requestFocus() ?: false }
 
-    LaunchedEffect(menuItem, versions?.itemId) {
-        if (menuItem != null && !menu) { route.focusAnchor = safe(latest); menuItem = null }
+    LaunchedEffect(openMenu, menuOpen) {
+        val opened = openMenu ?: return@LaunchedEffect
+        if (!menuOpen) closeMenu(
+            if (menuTarget != target?.id) safe(latest) else when (opened) {
+                DetailMenu.More -> moreAnchor
+                DetailMenu.Version -> versionAnchor
+                DetailMenu.Audio -> audioAnchor
+                DetailMenu.Subtitle -> subtitleAnchor
+            }
+        )
     }
     LaunchedEffect(target?.id, canFocus) {
         if (initialPlay && target != null) {
@@ -153,7 +213,53 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
             if (canFocus && input.remote && input.activity == entryActivity) focus.request(playAnchor)
         }
     }
-    RestoreTvFocus(focus, controlsEnabled, route.key to menuItem) {
+    LaunchedEffect(menuReturn, controlsEnabled, windowFocused, target?.id, versions != null,
+        audioOptions.isNotEmpty(), subtitleOptions.isNotEmpty(), resumeAt != null, rangeTotal != null) {
+        val requested = menuReturn ?: return@LaunchedEffect
+        if (!controlsEnabled || !windowFocused) return@LaunchedEffect
+        val anchor = when {
+            requested == episodeRangeAnchor && rangeTotal != null -> episodeRangeAnchor
+            requested == episodeRangeAnchor -> safe(latest)
+            target == null || requested == versionAnchor && versions == null -> safe(latest)
+            requested == audioAnchor && audioOptions.isEmpty() -> safe(latest)
+            requested == subtitleAnchor && subtitleOptions.isEmpty() -> safe(latest)
+            requested == moreAnchor && resumeAt == null -> safe(latest)
+            else -> requested
+        }
+        // The popup is a separate window. Wait for this window to take focus before restoring.
+        if (input.remote) {
+            if (anchor == episodeRangeAnchor) latestSections.indexOf(Episodes).takeIf { it >= 0 }?.let { list.reveal(it) }
+            else list.reveal(0)
+            focus.request(anchor)
+        }
+        route.focusAnchor = anchor
+        menuReturn = null
+    }
+    LaunchedEffect(pendingRange, data.episodeRangeStart, data.episodesInitial, controlsEnabled, windowFocused) {
+        if (pendingRange == null || !controlsEnabled || !windowFocused) return@LaunchedEffect
+        val section = latestSections.indexOf(Episodes)
+        if (section < 0) return@LaunchedEffect
+        when (latest.episodesInitial) {
+            LoadPhase.Failed -> {
+                list.reveal(section)
+                route.focusAnchor = episodeRetry
+                if (input.remote) focus.request(episodeRetry)
+            }
+            LoadPhase.Ready -> {
+                list.reveal(section)
+                val index = latest.episodes.indexOfFirst { it.isPlayableVideo() }
+                val anchor = if (index >= 0) {
+                    currentEpisodes.scrollToItem(index)
+                    mediaAnchor(Episodes, latest.episodes[index].id, index)
+                } else if (rangeTotal != null) episodeRangeAnchor else safe(latest)
+                if (input.remote) focus.request(anchor)
+                route.focusAnchor = anchor
+                pendingRange = null
+            }
+            else -> Unit
+        }
+    }
+    RestoreTvFocus(focus, controlsEnabled && windowFocused && menuReturn == null && pendingRange == null, route.key) {
         val saved = route.focusAnchor ?: safe(latest)
         if (saved.itemId != null) {
             val (rows, rowState) = when (saved.sectionId) {
@@ -171,10 +277,13 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
             } else { list.reveal(0); safe(latest) }
         } else when (saved) {
             backAnchor -> backAnchor
-            episodeRetry, episodeMore -> {
+            episodeRetry, episodeMore, episodeRangeAnchor -> {
                 val section = latestSections.indexOf(Episodes)
-                val hasAction = if (saved == episodeRetry) latest.episodesInitial == LoadPhase.Failed
-                    else latest.episodesAppend == AppendPhase.Failed
+                val hasAction = when (saved) {
+                    episodeRetry -> latest.episodesInitial == LoadPhase.Failed
+                    episodeMore -> latest.episodesAppend == AppendPhase.Failed
+                    else -> rangeTotal != null
+                }
                 if (section >= 0 && hasAction) { list.reveal(section); saved }
                 else { list.reveal(0); safe(latest) }
             }
@@ -182,6 +291,9 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                 list.reveal(0)
                 when (saved) {
                     versionAnchor -> if (versions != null) saved else safe(latest)
+                    audioAnchor -> if (audioOptions.isNotEmpty()) saved else safe(latest)
+                    subtitleAnchor -> if (subtitleOptions.isNotEmpty()) saved else safe(latest)
+                    moreAnchor -> if (resumeAt != null) saved else safe(latest)
                     playAnchor -> safe(latest)
                     detailRetry -> if (latest.detailError != null) saved else safe(latest)
                     favoriteAnchor -> saved
@@ -316,9 +428,9 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
 
                         // 3. Technical Source Badges (distinct from device output)
                         if (target != null) {
-                            val source = data.videoVersions?.takeIf { it.itemId == target.id }
-                            val badges = source?.selectedId?.let { id -> source.options.firstOrNull { it.id == id } }?.sourceBadges
-                                ?: source?.options?.singleOrNull()?.takeIf { source.selectedId == null }?.sourceBadges.orEmpty()
+                            val badgesSource = source
+                            val badges = badgesSource?.selectedId?.let { id -> badgesSource.options.firstOrNull { it.id == id } }?.sourceBadges
+                                ?: badgesSource?.options?.singleOrNull()?.takeIf { badgesSource.selectedId == null }?.sourceBadges.orEmpty()
                             if (badges.isNotEmpty()) {
                                 val sourceSummary = stringResource(R.string.tv_detail_source, badges.joinToString(" / "))
                                 Row(
@@ -389,20 +501,8 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (target != null) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    DetailPlayButton(target, upper(modifier(playAnchor))) {
-                                        activate(playAnchor) { model.select(target) }
-                                    }
-                                    if (versions != null) Box {
-                                        DetailVersionButton(
-                                            modifier = upper(modifier(versionAnchor)),
-                                            onClick = { activate(versionAnchor) { menuItem = versions.itemId } },
-                                        )
-                                        if (menu) VersionPopup(versions, { menuItem = null }) { id ->
-                                            model.selectVideoVersion(id)
-                                            menuItem = null
-                                        }
-                                    }
+                                DetailPlayButton(target, resumeAt, upper(modifier(playAnchor))) {
+                                    activate(playAnchor) { model.select(target, fromBeginning = resumeAt == null) }
                                 }
                             } else if (item.kind == EmbyKind.SERIES &&
                                 (data.episodesInitial == LoadPhase.Loading || data.episodesInitial == LoadPhase.Unsubmitted)
@@ -421,9 +521,65 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                                 modifier = upper(modifier(favoriteAnchor)),
                                 onClick = { activate(favoriteAnchor, model::toggleFavorite) },
                             )
-                            if (model.versionUnavailable && versions == null && data.videoVersions?.selectedId != null) {
-                                Action(stringResource(R.string.tv_detail_auto), { model.selectVideoVersion(null) })
+                            if (target != null && resumeAt != null) Box {
+                                DetailPlaybackMore(upper(modifier(moreAnchor))) {
+                                    showMenu(DetailMenu.More, moreAnchor)
+                                }
+                                if (moreMenu) DetailOptionsPopup(
+                                    listOf(stringResource(R.string.tv_detail_play_beginning)),
+                                    close = { closeMenu(moreAnchor) }, width = 224.dp,
+                                ) {
+                                    closeMenu(moreAnchor)
+                                    model.select(target, fromBeginning = true)
+                                }
                             }
+                        }
+                        if (versions != null || audioOptions.isNotEmpty() || subtitleOptions.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (versions != null) Box(Modifier.weight(1f, fill = false).widthIn(max = 192.dp)) {
+                                    DetailSourceButton(
+                                        title = stringResource(R.string.tv_detail_version),
+                                        choice = versions.options.firstOrNull { it.id == versions.selectedId }?.label
+                                            ?: stringResource(R.string.tv_detail_auto_short),
+                                        modifier = keepHeroVisible(modifier(versionAnchor)),
+                                    ) { showMenu(DetailMenu.Version, versionAnchor) }
+                                    if (versionMenu) VersionPopup(versions, { closeMenu(versionAnchor) }) { id ->
+                                        closeMenu(versionAnchor)
+                                        model.selectVideoVersion(id)
+                                    }
+                                }
+                                if (audioOptions.isNotEmpty()) Box(Modifier.weight(1f, fill = false).widthIn(max = 192.dp)) {
+                                    DetailSourceButton(
+                                        title = stringResource(R.string.tv_detail_audio),
+                                        choice = audioOptions.firstOrNull { it.selected }?.label
+                                            ?: stringResource(R.string.tv_detail_auto_short),
+                                        modifier = keepHeroVisible(modifier(audioAnchor)),
+                                    ) { showMenu(DetailMenu.Audio, audioAnchor) }
+                                    if (audioMenu) DetailTrackPopup(audioOptions, { closeMenu(audioAnchor) }) { id ->
+                                        closeMenu(audioAnchor)
+                                        model.selectDetailTrack(PlaybackOptionGroup.AUDIO, id)
+                                    }
+                                }
+                                if (subtitleOptions.isNotEmpty()) Box(Modifier.weight(1f, fill = false).widthIn(max = 192.dp)) {
+                                    DetailSourceButton(
+                                        title = stringResource(R.string.tv_detail_subtitle),
+                                        choice = subtitleOptions.firstOrNull { it.selected }?.label
+                                            ?: stringResource(R.string.tv_detail_auto_short),
+                                        modifier = keepHeroVisible(modifier(subtitleAnchor)),
+                                    ) { showMenu(DetailMenu.Subtitle, subtitleAnchor) }
+                                    if (subtitleMenu) DetailTrackPopup(subtitleOptions, { closeMenu(subtitleAnchor) }) { id ->
+                                        closeMenu(subtitleAnchor)
+                                        model.selectDetailTrack(PlaybackOptionGroup.SUBTITLE, id)
+                                    }
+                                }
+                            }
+                        }
+                        if (model.versionUnavailable && versions == null && source?.selectedId != null) {
+                            Action(stringResource(R.string.tv_detail_auto_short), { model.selectVideoVersion(null) })
                         }
 
                         data.favoriteError?.let { Text(it, color = theme.error, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -439,13 +595,20 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                 Seasons -> Column {
                     SectionTitle(stringResource(R.string.tv_detail_seasons))
                     LazyRow(state = seasons, modifier = Modifier.focusGroup().onPreviewKeyEvent { event ->
-                        if (event.key == Key.DirectionDown && latest.episodes.isNotEmpty()) {
+                        if (event.key == Key.DirectionDown && (latest.episodeRangeCount > 1 || latest.episodes.isNotEmpty())) {
                             if (event.type == KeyEventType.KeyDown) scope.launch {
                                 val sectionIndex = latestSections.indexOf(Episodes)
                                 if (sectionIndex >= 0) {
                                     list.reveal(sectionIndex)
-                                    currentEpisodes.reveal(0)
-                                    latest.episodes.firstOrNull()?.let { focus.request(mediaAnchor(Episodes, it.id, 0)) }
+                                    if (latest.episodeRangeCount > 1) {
+                                        focus.request(episodeRangeAnchor)
+                                        return@launch
+                                    }
+                                    val rows = latest.episodes
+                                    val selectedId = latest.playItem?.id
+                                    val index = rows.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+                                    currentEpisodes.reveal(index)
+                                    rows.getOrNull(index)?.let { focus.request(mediaAnchor(Episodes, it.id, index)) }
                                 }
                             }
                             true
@@ -481,9 +644,65 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
                     }
                 }
                 Episodes -> Column {
-                    SectionTitle(stringResource(R.string.tv_detail_episodes))
-                    if (data.episodes.isNotEmpty()) EpisodeShelf(client, data, episodes, focus, controlsEnabled) { media, index ->
-                        activate(mediaAnchor(Episodes, media.id, index)) { model.select(media) }
+                    SectionTitle(stringResource(R.string.tv_detail_episodes), if (rangeTotal == null) null else {
+                        {
+                            val start = data.episodeRangeStart
+                            val value = stringResource(R.string.tv_detail_range_value, start + 1,
+                                minOf(start.toLong() + EpisodeRangeSize, rangeTotal.toLong()).toInt())
+                            TvTarget(onClick = {
+                                activate(episodeRangeAnchor) {
+                                    pendingRange = null
+                                    rangePicker = true
+                                }
+                            }, modifier = modifier(episodeRangeAnchor).clip(DetailActionShape)
+                                .semantics {
+                                    contentDescription = rangeLabel
+                                    stateDescription = value
+                                }.onPreviewKeyEvent { event ->
+                                    when (event.key) {
+                                        Key.DirectionUp -> {
+                                            if (event.type == KeyEventType.KeyDown) scope.launch {
+                                                val page = latest
+                                                val index = page.seasons.indexOfFirst { it.id == page.seasonId }
+                                                val section = latestSections.indexOf(Seasons)
+                                                if (index >= 0 && section >= 0) {
+                                                    list.reveal(section)
+                                                    seasons.reveal(index)
+                                                    focus.request(mediaAnchor(Seasons, page.seasons[index].id, index))
+                                                } else {
+                                                    list.reveal(0)
+                                                    focus.request(safe(page))
+                                                }
+                                            }
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            val rows = latest.episodes
+                                            val index = rows.indexOfFirst { it.isPlayableVideo() }
+                                            if (index < 0) false else {
+                                                if (event.type == KeyEventType.KeyDown) scope.launch {
+                                                    currentEpisodes.reveal(index)
+                                                    focus.request(mediaAnchor(Episodes, rows[index].id, index))
+                                                }
+                                                true
+                                            }
+                                        }
+                                        else -> false
+                                    }
+                                }, scaleOnFocus = false, containerColor = theme.controlSurface) {
+                                Row(Modifier.heightIn(min = 44.dp).border(1.dp, theme.panelBorder, DetailActionShape)
+                                    .padding(horizontal = 13.dp), horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text(rangeLabel, fontSize = 14.sp)
+                                    Text(value, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                                    Icon(Icons.Default.ArrowDropDown, null, Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    })
+                    if (data.episodes.isNotEmpty()) EpisodeShelf(client, data, episodes, focus, controlsEnabled,
+                        { rangeTotal != null && focus.requester(episodeRangeAnchor)?.requestFocus() == true }) { media, index ->
+                        activate(mediaAnchor(Episodes, media.id, index)) { model.selectEpisode(media.id) }
                     }
                     when (data.episodesInitial) {
                         LoadPhase.Loading, LoadPhase.Unsubmitted -> TvShelfSkeleton(wide = true, count = 4)
@@ -556,6 +775,16 @@ internal fun DetailsScreen(client: EmbyClient, route: EmbyRoute.Details, model: 
         }
     }
     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(92.dp).background(topHeaderScrim))
+    if (rangeMenuTotal != null) EpisodeRangePicker(rangeMenuTotal, data.episodeRangeStart,
+        onDismiss = {
+            rangePicker = false
+            if (input.remote) menuReturn = episodeRangeAnchor
+        },
+        onSelect = { start ->
+            pendingRange = start
+            rangePicker = false
+            model.selectEpisodeRange(start)
+        })
     BackIcon(onBack, modifier(backAnchor).align(Alignment.TopStart).padding(start = TvSafe, top = 8.dp), focusCircle = true)
 }
 
@@ -572,7 +801,7 @@ private fun DetailTitle(title: String) = Text(
 )
 
 @Composable
-private fun SectionTitle(title: String) {
+private fun SectionTitle(title: String, action: (@Composable () -> Unit)? = null) {
     val theme = HeyingTheme.colors
     Row(
         Modifier.fillMaxWidth().padding(start = TvSafe, end = TvSafe, top = 22.dp, bottom = 12.dp)
@@ -583,50 +812,71 @@ private fun SectionTitle(title: String) {
         Box(Modifier.width(3.dp).height(18.dp).clip(CircleShape).background(theme.primary))
         Text(title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Spacer(Modifier.weight(1f).height(1.dp).background(theme.hairline))
+        action?.invoke()
     }
 }
 
 @Composable
 private fun EpisodeShelf(client: EmbyClient, data: DetailPage, row: LazyListState, focus: TvFocus,
-    canFocus: Boolean, onPlay: (EmbyItem, Int) -> Unit) {
+    canFocus: Boolean, upToRange: () -> Boolean, onSelect: (EmbyItem, Int) -> Unit) {
+    val selectedId = data.playItem?.id
     LazyRow(state = row, modifier = Modifier.focusGroup(), contentPadding = PaddingValues(horizontal = TvSafe, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(18.dp)) {
         itemsIndexed(data.episodes, key = { _, episode -> episode.id }) { index, episode ->
             MediaTile(client, episode, Modifier.width(240.dp).anchor(focus, mediaAnchor(Episodes, episode.id, index))
-                .focusProperties { this.canFocus = canFocus }.horizontalBoundary(index == 0, index == data.episodes.lastIndex),
-                wide = true, episode = true) { onPlay(episode, index) }
+                .focusProperties { this.canFocus = canFocus }.upTo(upToRange)
+                .horizontalBoundary(index == 0, index == data.episodes.lastIndex),
+                wide = true, episode = true, selected = episode.id == selectedId, enabled = episode.isPlayableVideo()) {
+                onSelect(episode, index)
+            }
         }
     }
 }
 
 @Composable
 private fun VersionPopup(versions: VideoVersions, close: () -> Unit, choose: (String?) -> Unit) {
+    val labels = listOf(stringResource(R.string.tv_detail_auto)) + versions.options.map { it.label }
+    val selectedIndex = versions.options.indexOfFirst { it.id == versions.selectedId } + 1
+    DetailOptionsPopup(labels, selectedIndex, close) { index -> choose(versions.options.getOrNull(index - 1)?.id) }
+}
+
+@Composable
+private fun DetailTrackPopup(options: List<PlaybackOption>, close: () -> Unit, choose: (String) -> Unit) {
+    DetailOptionsPopup(
+        labels = options.map { it.label },
+        selectedIndex = options.indexOfFirst { it.selected }.takeIf { it >= 0 },
+        close = close,
+    ) { index -> choose(options[index].id) }
+}
+
+@Composable
+private fun DetailOptionsPopup(
+    labels: List<String>, selectedIndex: Int? = null, close: () -> Unit, width: Dp = 356.dp, choose: (Int) -> Unit,
+) {
     val theme = HeyingTheme.colors
     val focus = rememberTvFocus()
     val input = LocalTvInput.current
     val row = rememberLazyListState()
-    val options = listOf(null) + versions.options
-    val initial = options.indexOfFirst { it?.id == versions.selectedId }.coerceAtLeast(0)
+    val initial = selectedIndex ?: 0
     val gap = with(LocalDensity.current) { 6.dp.roundToPx() }
-    val position = remember(gap) { VersionPlacement(gap) }
+    val position = remember(gap) { DetailOptionPlacement(gap) }
     val shape = RoundedCornerShape(12.dp)
     Popup(position, onDismissRequest = close, properties = PopupProperties(focusable = true)) {
         LazyColumn(
             state = row,
-            modifier = Modifier.observeInput(input).width(356.dp).heightIn(max = 340.dp)
+            modifier = Modifier.observeInput(input).width(width).heightIn(max = 340.dp)
                 .clip(shape)
                 .background(theme.panelSurface)
                 .border(1.dp, theme.panelBorder, shape),
             contentPadding = PaddingValues(10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            itemsIndexed(options, key = { _, version -> version?.id ?: "automatic" }) { index, version ->
-                val selected = version?.id == versions.selectedId
-                val label = version?.label ?: stringResource(R.string.tv_detail_auto)
+            itemsIndexed(labels) { index, label ->
+                val selected = index == selectedIndex
                 TvTarget(
-                    { choose(version?.id) },
-                    Modifier.fillMaxWidth().anchor(focus, mediaAnchor("version-menu", version?.id ?: "automatic", index)),
-                    selected = selected,
+                    { choose(index) },
+                    Modifier.fillMaxWidth().anchor(focus, control("detail-options", index.toString())),
+                    selected = selected.takeIf { selectedIndex != null },
                     scaleOnFocus = false,
                     containerColor = if (selected) theme.primary.copy(alpha = 0.12f) else Color.Transparent,
                 ) {
@@ -643,15 +893,15 @@ private fun VersionPopup(versions: VideoVersions, close: () -> Unit, choose: (St
         }
         LaunchedEffect(Unit) {
             row.reveal(initial)
-            focus.request(mediaAnchor("version-menu", options[initial]?.id ?: "automatic", initial))
+            focus.request(control("detail-options", initial.toString()))
         }
     }
 }
 
-private class VersionPlacement(private val gap: Int) : PopupPositionProvider {
+private class DetailOptionPlacement(private val gap: Int) : PopupPositionProvider {
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
         popupContentSize: IntSize): IntOffset {
-        val x = anchorBounds.right - popupContentSize.width
+        val x = anchorBounds.left
         val below = anchorBounds.bottom + gap
         val above = anchorBounds.top - gap - popupContentSize.height
         val y = if (below + popupContentSize.height <= windowSize.height || above < 0 &&
@@ -662,10 +912,9 @@ private class VersionPlacement(private val gap: Int) : PopupPositionProvider {
 }
 
 @Composable
-private fun DetailPlayButton(item: EmbyItem, modifier: Modifier, onClick: () -> Unit) {
-    val resumeAt = item.positionMs.takeIf { it > 0 && !item.played }
+private fun DetailPlayButton(item: EmbyItem, resumeAt: Long?, modifier: Modifier, onClick: () -> Unit) {
     val duration = item.durationMs
-    val watched = resumeAt?.takeIf { duration > 0 }?.coerceAtMost(duration)
+    val watched = resumeAt?.takeIf { duration > 0 }
     val progress = watched?.let { (it.toDouble() / duration).toFloat() }
     val label = when {
         resumeAt == null -> stringResource(R.string.tv_detail_play)
@@ -703,20 +952,39 @@ private fun DetailPlayButton(item: EmbyItem, modifier: Modifier, onClick: () -> 
 }
 
 @Composable
-private fun DetailVersionButton(modifier: Modifier, onClick: () -> Unit) {
+private fun DetailPlaybackMore(modifier: Modifier, onClick: () -> Unit) {
     val theme = HeyingTheme.colors
-    val label = stringResource(R.string.tv_detail_versions)
+    TvTarget(onClick, modifier.size(50.dp).clip(DetailActionShape),
+        scaleOnFocus = false, containerColor = theme.controlSurface) {
+        Box(Modifier.fillMaxSize().border(1.dp, theme.panelBorder, DetailActionShape), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_playback_more), stringResource(R.string.tv_detail_play_more), Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun DetailSourceButton(title: String, choice: String, modifier: Modifier, onClick: () -> Unit) {
+    val theme = HeyingTheme.colors
     TvTarget(
         onClick = onClick,
-        modifier = modifier.size(50.dp).clip(DetailActionShape),
+        modifier = modifier.fillMaxWidth().clip(DetailActionShape).semantics(mergeDescendants = true) {
+            contentDescription = title
+            stateDescription = choice
+        },
         scaleOnFocus = false,
         containerColor = theme.controlSurface,
     ) {
-        Box(
-            Modifier.fillMaxSize().border(1.dp, theme.panelBorder, RoundedCornerShape(9.dp)),
-            contentAlignment = Alignment.Center,
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).border(1.dp, theme.panelBorder, DetailActionShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Default.ArrowDropDown, label, Modifier.size(26.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(choice, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Default.ArrowDropDown, null, Modifier.size(22.dp))
         }
     }
 }

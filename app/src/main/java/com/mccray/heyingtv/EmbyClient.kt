@@ -226,13 +226,13 @@ internal class EmbyClient private constructor(
             item = media.toEmbyItem(),
             cast = media.people(),
             officialRating = media.stringOrNull("OfficialRating")?.let { safeText(it, "").ifBlank { null } },
-            videoVersions = media.videoVersions().takeIf { it.isNotEmpty() }?.let { VideoVersions(id, it) },
+            videoVersions = media.videoVersions(id).takeIf { it.isNotEmpty() }?.let { VideoVersions(id, it) },
         )
     }
 
     suspend fun videoVersions(itemId: String): List<VideoVersion> =
         get(endpoint("Items", itemId, "PlaybackInfo").newBuilder().addQueryParameter("UserId", userId).build())
-            .videoVersions()
+            .videoVersions(itemId)
 
     suspend fun similar(id: String): List<EmbyItem> =
         get(itemQuery(endpoint("Items", id, "Similar"), 0, 18).build())
@@ -436,6 +436,7 @@ internal class EmbyClient private constructor(
 
     suspend fun episodes(seriesId: String, seasonId: String?, start: Int, limit: Int): EmbyPage {
         val query = itemQuery(endpoint("Shows", seriesId, "Episodes"), start, limit)
+            .addQueryParameter("EnableTotalRecordCount", "true")
         seasonId?.let { query.addQueryParameter("SeasonId", it) }
         return get(query.build()).toPage(start, limit, episodesOnly = true)
     }
@@ -697,6 +698,25 @@ internal class EmbyClient private constructor(
         try { post(endpoint("Sessions", "Logout"), JSONObject()) }
         finally { credentials.token = null; mediaClient.dispatcher.cancelAll(); mediaClient.connectionPool.evictAll() }
     }
+
+    private fun JSONObject.videoVersions(itemId: String): List<VideoVersion> =
+        optJSONArray("MediaSources")?.playableSources()?.mapIndexed { index, (id, source) ->
+            val streams = source.optJSONArray("MediaStreams")
+            val video = streams?.objects()?.firstOrNull { it.optString("Type") == "Video" }
+            val width = video?.optInt("Width") ?: 0
+            val height = video?.optInt("Height") ?: 0
+            val summary = listOfNotNull(
+                if (width > 0 && height > 0) "${width}×$height" else null,
+                video?.stringOrNull("Codec"),
+                video?.stringOrNull("VideoRangeType") ?: video?.stringOrNull("VideoRange"),
+            ).joinToString(" · ").let { safeText(it, "") }
+            VideoVersion(
+                id,
+                if (summary.isEmpty()) "版本 ${index + 1}" else "版本 ${index + 1} · $summary",
+                source.sourceBadges(),
+                streams?.objects()?.mapNotNull { it.playbackTrack(itemId, id) }?.toList().orEmpty(),
+            )
+        }?.toList().orEmpty()
 
     private fun JSONObject.playbackTrack(itemId: String, sourceId: String): EmbyTrack? {
         val subtitle = when (optString("Type")) {
@@ -1121,19 +1141,6 @@ private fun JSONObject.sourceBadges(): List<String> {
         }) add("Dolby Atmos")
     }
 }
-
-private fun JSONObject.videoVersions(): List<VideoVersion> =
-    optJSONArray("MediaSources")?.playableSources()?.mapIndexed { index, (id, source) ->
-        val video = source.optJSONArray("MediaStreams")?.objects()?.firstOrNull { it.optString("Type") == "Video" }
-        val width = video?.optInt("Width") ?: 0
-        val height = video?.optInt("Height") ?: 0
-        val summary = listOfNotNull(
-            if (width > 0 && height > 0) "${width}×$height" else null,
-            video?.stringOrNull("Codec"),
-            video?.stringOrNull("VideoRangeType") ?: video?.stringOrNull("VideoRange"),
-        ).joinToString(" · ").let { safeText(it, "") }
-        VideoVersion(id, if (summary.isEmpty()) "版本 ${index + 1}" else "版本 ${index + 1} · $summary", source.sourceBadges())
-    }?.toList().orEmpty()
 
 private fun JSONArray.playableSources(): Sequence<Pair<String, JSONObject>> = objects()
     .filterNot { source ->

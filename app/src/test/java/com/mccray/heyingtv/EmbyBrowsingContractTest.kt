@@ -16,6 +16,51 @@ import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 
 class EmbyBrowsingContractTest {
+    @Test fun selectingAnotherEpisodeUpdatesThePlayTargetWithoutBorrowingItsPredecessorsVersion() {
+        val series = EmbyItem("series", "剧集", 0, EmbyKind.SERIES)
+        val first = EmbyItem("first", "第一集", 27_000, EmbyKind.EPISODE, durationMs = 60_000)
+        val second = EmbyItem("second", "第二集", 0, EmbyKind.EPISODE, durationMs = 60_000)
+        val missing = second.copy(id = "missing", playable = false)
+        val versions = VideoVersions(first.id, listOf(VideoVersion("cut-b", "另一版", emptyList())), "cut-b")
+        val original = DetailPage(series, episodes = listOf(first, second, missing), videoVersions = versions)
+        assertEquals(first, original.playItem)
+        val selected = original.withEpisodeSelected(second.id)
+        assertEquals(second, selected.playItem)
+        assertNull(selected.videoVersions)
+        assertEquals(27_000L, selected.episodes.first().positionMs)
+        assertEquals(second, selected.copy(episodes = selected.episodes + first.copy(id = "later")).playItem)
+        assertEquals(second, selected.withEpisodeSelected(missing.id).playItem)
+    }
+
+    @Test fun jumpingToLastEpisodeRangeDoesNotChangeTheSelectedPlayTarget() {
+        val series = EmbyItem("series", "剧集", 0, EmbyKind.SERIES)
+        val first = EmbyItem("first", "第一集", 2_000, EmbyKind.EPISODE)
+        val last = EmbyItem("last", "第一百八十一集", 0, EmbyKind.EPISODE)
+        val version = VideoVersions(first.id, listOf(VideoVersion("cut-b", "另一版", emptyList())), "cut-b")
+        val page = DetailPage(series, episodes = listOf(first), selectedEpisode = first,
+            episodeTotalCount = 200, videoVersions = version)
+        assertEquals(7, page.episodeRangeCount)
+        assertTrue(page.canSelectEpisodeRange(180))
+        assertFalse(page.canSelectEpisodeRange(181))
+        assertFalse(page.canSelectEpisodeRange(210))
+        assertFalse(page.copy(episodeTotalCount = 30).canSelectEpisodeRange(0))
+        val lastRange = page.copy(episodeRangeStart = 180, episodes = listOf(last))
+        assertEquals(first, lastRange.playItem)
+        assertEquals(version, lastRange.videoVersions)
+        val selected = lastRange.withEpisodeSelected(last.id)
+        assertEquals(last, selected.playItem)
+        assertNull(selected.videoVersions)
+    }
+
+    @Test fun detailsOnlyOfferResumeWhenThereIsAUsableSavedPosition() {
+        val episode = EmbyItem("episode", "一集", 12_000, EmbyKind.EPISODE, durationMs = 60_000)
+        assertEquals(12_000L, episode.resumePositionMs)
+        assertEquals(12_000L, episode.copy(durationMs = 0).resumePositionMs)
+        assertNull(episode.copy(positionMs = 0).resumePositionMs)
+        assertNull(episode.copy(positionMs = 60_000).resumePositionMs)
+        assertNull(episode.copy(played = true).resumePositionMs)
+    }
+
     @Test fun configuredHomeKeepsOrderAndSpotlightAndPagesPastOtherMedia() = withEmby({
         when (requestUrl?.encodedPath) {
             "/prefix/System/Info/Public" -> json("""{"Version":"4.10.2.0"}""")
@@ -575,6 +620,55 @@ class EmbyBrowsingContractTest {
         val versions = client.videoVersions("multi")
         assertEquals(listOf("a", "b"), versions.map { it.id })
         assertTrue(versions.last().label.contains("3840×2160"))
+    }
+
+    @Test fun detailAndDiscoveredVersionTracksStayScopedToTheirOwnMediaSource() = withEmby({
+        if (method != "GET") return@withEmby json("{}", 405)
+        val itemId = when (requestUrl?.encodedPath) {
+            "/prefix/Users/user/Items/detail-item" -> "detail-item"
+            "/prefix/Items/discovered-item/PlaybackInfo" -> "discovered-item"
+            else -> return@withEmby json("{}", 404)
+        }
+        json("""{"Id":"$itemId","Name":"影片","Type":"Movie",
+            "MediaStreams":[
+                {"Type":"Audio","Index":33,"Codec":"aac","Language":"fra","DisplayTitle":"不属于任何版本"},
+                {"Type":"Subtitle","Index":34,"Codec":"srt","IsExternal":true}],
+            "MediaSources":[
+                {"Id":"complete-source","MediaStreams":[
+                    {"Type":"Video","Index":0,"Width":3840,"Height":2160,"Codec":"hevc","VideoRangeType":"HDR10"},
+                    {"Type":"Audio","Index":5,"Codec":"aac","Language":"eng","Channels":2,"Title":"原声","DisplayTitle":"英语原声"},
+                    {"Type":"Subtitle","Index":9,"Codec":"srt","Language":"zho","Title":"简体中文","IsExternal":true},
+                    {"Type":"Audio","Codec":"aac","DisplayTitle":"缺少索引"}]},
+                {"Id":"sparse-source"}]}""")
+    }) { client ->
+        val details = checkNotNull(client.detailPage("detail-item").videoVersions)
+        assertEquals("detail-item", details.itemId)
+        val discovered = client.videoVersions("discovered-item")
+        for ((itemId, versions) in listOf("detail-item" to details.options, "discovered-item" to discovered)) {
+            assertEquals(listOf("complete-source", "sparse-source"), versions.map { it.id })
+            val complete = versions.first()
+            assertEquals(listOf("4K", "HDR10"), complete.sourceBadges)
+            assertEquals(listOf(5, 9), complete.tracks.map { it.index })
+            val audio = complete.tracks.first()
+            assertFalse(audio.subtitle)
+            assertEquals("英语原声", audio.label)
+            assertEquals("aac", audio.codec)
+            assertEquals("eng", audio.language)
+            assertEquals(2, audio.channels)
+            assertEquals("原声", audio.title)
+            assertEquals("audio/mp4a-latm", audio.mime)
+            assertFalse(audio.external)
+            assertNull(audio.sidecar)
+            val subtitle = complete.tracks.last()
+            assertTrue(subtitle.subtitle)
+            assertEquals("简体中文 · SRT", subtitle.label)
+            assertEquals("zho", subtitle.language)
+            assertEquals("application/x-subrip", subtitle.mime)
+            assertTrue(subtitle.external)
+            assertEquals("/prefix/Videos/$itemId/complete-source/Subtitles/9/Stream.srt", subtitle.sidecar?.encodedPath)
+            assertTrue(versions.last().tracks.isEmpty())
+            assertTrue(versions.last().sourceBadges.isEmpty())
+        }
     }
 
     @Test fun aSourceOnlyRequestsVideoEncodingAfterExplicitConsent() {

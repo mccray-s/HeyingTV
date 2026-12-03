@@ -418,6 +418,27 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         startEpisodes(connected, current, seasonId)
     }
 
+    fun selectEpisodeRange(start: Int) {
+        val connected = client ?: return
+        val current = route as? EmbyRoute.Details ?: return
+        val page = current.page
+        if (page.episodeRangeStart == start || !page.canSelectEpisodeRange(start)) return
+        loadEpisodeRange(connected, current, start)
+    }
+
+    fun selectEpisode(episodeId: String) {
+        val connected = client ?: return
+        val details = route as? EmbyRoute.Details ?: return
+        val old = details.page
+        val selected = old.withEpisodeSelected(episodeId)
+        if (selected === old) return
+        details.versionRequest?.cancel()
+        details.versionRequest = null
+        details.page = selected
+        if (versionUnavailable) error = null
+        discoverVersions(connected, details)
+    }
+
     private fun enter(destination: EmbyRoute) {
         if (playback != null || prompt != null) return
         cancelRequest()
@@ -431,9 +452,26 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val details = route as? EmbyRoute.Details ?: return
         val versions = details.page.videoVersions ?: return
         if (versions.itemId == details.page.playItem?.id && (id == null || versions.options.any { it.id == id })) {
-            details.page = details.page.copy(videoVersions = versions.copy(selectedId = id))
+            if (versions.selectedId != id) details.page = details.page.copy(
+                videoVersions = versions.copy(selectedId = id, trackChoice = EmbyTrackChoice()))
             if (versionUnavailable) error = null
         }
+    }
+
+    fun selectDetailTrack(group: PlaybackOptionGroup, optionId: String) {
+        val details = route as? EmbyRoute.Details ?: return
+        val versions = details.page.videoVersions?.takeIf { it.itemId == details.page.playItem?.id } ?: return
+        val options = versions.detailTrackOptions()
+        val choices = when (group) {
+            PlaybackOptionGroup.AUDIO -> options.audio
+            PlaybackOptionGroup.SUBTITLE -> options.subtitles
+            PlaybackOptionGroup.VERSION -> return
+        }
+        if (choices.none { it.id == optionId }) return
+        val index = optionId.toIntOrNull()
+        val selected = if (group == PlaybackOptionGroup.AUDIO) versions.trackChoice.copy(audioIndex = index)
+            else versions.trackChoice.copy(subtitleIndex = index)
+        if (selected != versions.trackChoice) details.page = details.page.copy(videoVersions = versions.copy(trackChoice = selected))
     }
 
     private class PlaybackSwap(val run: PlaybackRun, val from: PlaybackCheckpoint,
@@ -441,16 +479,31 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val item: EmbyItem = run.stream.item,
         var offers: List<EmbyOffer> = run.offers)
 
-    fun select(item: EmbyItem) {
+    fun select(item: EmbyItem, fromBeginning: Boolean = false) {
         val connected = client ?: return
         if (playback != null || prompt != null) return
-        val preferred = (route as? EmbyRoute.Details)?.page?.videoVersions?.takeIf { it.itemId == item.id }?.selectedId
+        val requested = if (fromBeginning && item.positionMs != 0L) item.copy(positionMs = 0) else item
+        val versions = (route as? EmbyRoute.Details)?.page?.videoVersions?.takeIf { it.itemId == item.id }
+        val choice = versions?.validTrackChoice() ?: EmbyTrackChoice()
+        val trackSource = if (choice == EmbyTrackChoice()) null else versions?.confirmedSource?.id
+        val preferred = trackSource ?: versions?.selectedId
         request {
-            val offers = connected.offers(item, playbackProfile(), diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off)
-            val selected = if (preferred == null) offers.first() else offers.firstOrNull { it.sourceId == preferred }
+            val profile = playbackProfile()
+            val diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off
+            // Stream indexes belong to one source; keep the other versions available for in-player switching.
+            val pin = trackSource.takeIf { versions?.options?.size == 1 }
+            val offers = connected.offers(requested, profile, sourceId = pin,
+                choice = if (pin == null) EmbyTrackChoice() else choice, diskCacheEnabled = diskCacheEnabled)
+            val base = if (preferred == null) offers.first() else offers.firstOrNull { it.sourceId == preferred }
                 ?: throw EmbyException(VersionUnavailable)
-            if (selected.stream == null) prompt = PlaybackPrompt(item, selected.sourceId, selected.reason, EmbyTrackChoice(), offers)
-            else openPlayback(connected, selected.stream, offers)
+            val selected = if (trackSource != null && pin == null) {
+                connected.offers(requested, profile, sourceId = trackSource, choice = choice,
+                    diskCacheEnabled = diskCacheEnabled).single()
+            } else base
+            val versionsForSession = if (selected === base) offers else
+                offers.map { if (it.sourceId == selected.sourceId) selected else it }
+            if (selected.stream == null) prompt = PlaybackPrompt(requested, selected.sourceId, selected.reason, choice, versionsForSession)
+            else openPlayback(connected, selected.stream, versionsForSession)
         }
     }
 
@@ -873,9 +926,15 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                     val info = connected.detailPage(id)
                     if (!owns(connected, details)) return@launch
                     val old = details.page.videoVersions
-                    val versions = info.videoVersions?.let { fresh ->
-                        fresh.copy(selectedId = old?.takeIf { it.itemId == fresh.itemId }?.selectedId)
-                    }
+                    val versions = info.videoVersions
+                        ?.takeIf { details.entry.kind != EmbyKind.SERIES || it.itemId == details.page.playItem?.id }
+                        ?.let { fresh ->
+                            val sameItem = old?.takeIf { it.itemId == fresh.itemId }
+                            val selected = fresh.copy(selectedId = sameItem?.selectedId)
+                            if (sameItem != null && sameItem.confirmedSource?.id == selected.confirmedSource?.id) {
+                                selected.copy(trackChoice = sameItem.trackChoice)
+                            } else selected
+                        }
                     val item = if (details.page.favoriteBusy) info.item.copy(favorite = details.page.item.favorite) else info.item
                     details.page = details.page.copy(item = item, cast = info.cast, officialRating = info.officialRating,
                         videoVersions = versions ?: old)
@@ -921,14 +980,18 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
 
     private fun discoverVersions(connected: EmbyClient, details: EmbyRoute.Details) {
         val item = details.page.playItem ?: return
-        if (details.page.videoVersions?.itemId == item.id || details.versionRequest?.isActive == true) return
-        details.page = details.page.copy(videoVersions = null)
+        val current = details.page.videoVersions?.takeIf { it.itemId == item.id }
+        if (details.versionRequest != null || current?.options?.all { it.tracks.isNotEmpty() } == true) return
         details.versionRequest = viewModelScope.launch {
             try {
                 val versions = withTimeoutOrNull(8_000) { connected.videoVersions(item.id) } ?: return@launch
-                if (owns(connected, details) && details.page.playItem?.id == item.id && versions.isNotEmpty() &&
-                    details.page.videoVersions?.itemId != item.id) {
-                    details.page = details.page.copy(videoVersions = VideoVersions(item.id, versions))
+                val page = details.page
+                if (owns(connected, details) && page.playItem?.id == item.id && versions.isNotEmpty()) {
+                    val old = page.videoVersions?.takeIf { it.itemId == item.id }
+                    val discovered = VideoVersions(item.id, versions, old?.selectedId, old?.trackChoice ?: EmbyTrackChoice())
+                    val sameSource = old?.confirmedSource?.id == discovered.confirmedSource?.id
+                    details.page = page.copy(videoVersions = discovered.copy(
+                        trackChoice = if (sameSource) discovered.validTrackChoice() else EmbyTrackChoice()))
                 }
             } catch (failure: IOException) {
                 handleAuthentication(connected, failure)
@@ -946,13 +1009,18 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun startEpisodes(connected: EmbyClient, details: EmbyRoute.Details, seasonId: String?) {
-        details.episodeRequest?.cancel()
         details.versionRequest?.cancel()
         details.versionRequest = null
-        details.episodePagination.reset(PageScope(details.key, seasonId))
-        details.page = details.page.copy(seasonId = seasonId, episodes = emptyList(),
-            videoVersions = null, lockedEpisodeId = null, episodesPageError = null,
-            episodesAppend = AppendPhase.End)
+        details.page = details.page.copy(seasonId = seasonId, selectedEpisode = null, videoVersions = null,
+            episodeTotalCount = null)
+        loadEpisodeRange(connected, details, 0)
+    }
+
+    private fun loadEpisodeRange(connected: EmbyClient, details: EmbyRoute.Details, start: Int) {
+        details.episodeRequest?.cancel()
+        details.episodePagination.reset(PageScope(details.key, details.page.seasonId), start)
+        details.page = details.page.copy(episodeRangeStart = start, episodes = emptyList(),
+            episodesPageError = null, episodesAppend = AppendPhase.End)
         loadEpisodes(connected, details, append = false)
     }
 
@@ -961,16 +1029,32 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val request = details.episodePagination.begin(PageScope(details.key, seasonId)) ?: return
         details.page = if (append) details.page.copy(episodesPageError = null, episodesAppend = AppendPhase.Loading)
         else details.page.copy(episodesInitial = LoadPhase.Loading, episodesInitialError = null)
-        val previous = details.page.episodes
+        val page = details.page
+        val end = if (page.episodeRangeCount > 1)
+            (page.episodeRangeStart.toLong() + EpisodeRangeSize).coerceAtMost(checkNotNull(page.episodeTotalCount).toLong()).toInt()
+        else Int.MAX_VALUE
         details.episodeRequest = viewModelScope.launch {
             try {
-                val result = nextVisiblePage(previous, request.cursor) { start ->
-                    connected.episodes(details.entry.id, seasonId, start, PageSize)
+                val result = nextVisiblePage(page.episodes, request.cursor, end) { start ->
+                    connected.episodes(details.entry.id, seasonId, start, minOf(EpisodeRangeSize, end - start))
                 }
                 if (client === connected && details.episodePagination.commit(request, result)) {
-                    val updated = details.page.copy(episodes = result.items, episodesInitial = LoadPhase.Ready,
-                        episodesAppend = if (result.hasMore) AppendPhase.Idle else AppendPhase.End)
-                    details.page = updated.copy(lockedEpisodeId = updated.playItem?.id)
+                    val previous = details.page
+                    val total = result.totalCount ?: previous.episodeTotalCount
+                    if (previous.episodeRangeStart > 0 && total != null && total <= previous.episodeRangeStart) {
+                        details.page = previous.copy(episodeTotalCount = total)
+                        loadEpisodeRange(connected, details, 0)
+                        return@launch
+                    }
+                    val updated = previous.copy(episodes = result.items, episodesInitial = LoadPhase.Ready,
+                        episodeTotalCount = total)
+                    val hasMore = result.hasMore && (updated.episodeRangeCount <= 1 ||
+                        result.cursor.start - updated.episodeRangeStart < EpisodeRangeSize)
+                    val selected = updated.selectedEpisode
+                    details.page = updated.copy(
+                        episodesAppend = if (hasMore) AppendPhase.Idle else AppendPhase.End,
+                        selectedEpisode = if (selected == null) updated.playItem
+                        else result.items.firstOrNull { it.id == selected.id } ?: selected)
                     discoverVersions(connected, details)
                 }
             } catch (failure: IOException) {
@@ -1001,7 +1085,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             })
             is EmbyRoute.Browse -> screen.page = screen.page.copy(items = screen.page.items.updated())
             is EmbyRoute.Details -> screen.page = screen.page.let {
-                it.copy(item = if (it.item.id == id) change(it.item) else it.item, episodes = it.episodes.updated(), similar = it.similar.updated())
+                it.copy(item = if (it.item.id == id) change(it.item) else it.item, episodes = it.episodes.updated(),
+                    similar = it.similar.updated(), selectedEpisode = it.selectedEpisode?.let { episode ->
+                        if (episode.id == id) change(episode) else episode
+                    })
             }
             is EmbyRoute.Settings -> Unit
         }

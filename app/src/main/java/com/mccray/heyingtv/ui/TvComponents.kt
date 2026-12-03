@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -540,6 +541,7 @@ private val FolderCoverShape = RoundedCornerShape(5.dp)
 internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = Modifier,
     wide: Boolean = false, resume: Boolean = false, episode: Boolean = false, folderFrame: Boolean = false,
     librarySummary: Boolean = false,
+    selected: Boolean? = null, enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val theme = HeyingTheme.colors
@@ -562,7 +564,8 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
     val artwork = item.cardArtwork(wide, episode)
     val showProgress = resume || episode
     val progress = if (showProgress) item.progress else 0f
-    TvTarget(onClick, modifier, scaleOnFocus = false, containerColor = Color.Transparent, focusBorder = theme.primary) {
+    TvTarget(onClick, modifier, enabled = enabled, selected = selected,
+        scaleOnFocus = false, containerColor = Color.Transparent, focusBorder = theme.primary) {
         val foreground = LocalContentColor.current
         val secondary = foreground.copy(alpha = .68f)
         Column(Modifier.fillMaxWidth()) {
@@ -602,6 +605,12 @@ internal fun MediaTile(client: EmbyClient, item: EmbyItem, modifier: Modifier = 
                         color = Color.White, fontSize = 12.sp, maxLines = 1, textAlign = TextAlign.Center)
                 }
                 item.rating?.let { RatingRibbon(it, theme.ratingRibbonBg, theme.ratingRibbonText, Modifier.align(Alignment.BottomEnd)) }
+                if (selected == true) {
+                    Icon(Icons.Default.Check, contentDescription = null,
+                        Modifier.align(Alignment.TopStart).padding(6.dp).size(26.dp)
+                            .background(theme.primary, CircleShape).padding(4.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
             if (showProgress) {
                 Box(Modifier.fillMaxWidth().padding(start = 2.dp, top = 3.dp, end = 2.dp).height(3.dp)
