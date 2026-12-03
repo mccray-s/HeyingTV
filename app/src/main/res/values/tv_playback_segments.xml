@@ -38,7 +38,8 @@
     <string name="segments_timeline_range">%1$s %2$s</string>
     <string name="segments_intro_sources">片头来源优先级</string>
     <string name="segments_credits_sources">片尾来源优先级</string>
-    <string name="segments_source_controls">上下选择 · 确认启用/停用 · 左右调整优先级。仅保存本机偏好，不修改服务器。</string>
+    <string name="segments_sources_enabled_count">已启用 %1$d/%2$d</string>
+    <string name="segments_source_controls">遥控操作：上下选行 · 左提高 / 右降低优先级 · 确认启停（仅存本机，不改服务器）</string>
     <string name="segments_source_raise">提高优先级</string>
     <string name="segments_source_lower">降低优先级</string>
     <string name="segments_source_episode">本集手动</string>
