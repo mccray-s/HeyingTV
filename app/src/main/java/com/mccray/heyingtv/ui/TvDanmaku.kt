@@ -59,7 +59,11 @@ private enum class DanmakuPage(val trigger: String) {
 private val danmakuSubmenus = DanmakuPage.entries.drop(1).associateBy { it.trigger }
 private val danmakuMenuLayout = CompactPlaybackMenu(
     submenus = danmakuSubmenus.keys,
-    dividersBefore = setOf(DanmakuPage.Search.trigger, "permanent"),
+    groupHeadersBefore = mapOf(
+        DanmakuPage.Display.trigger to R.string.danmaku_group_display,
+        DanmakuPage.Search.trigger to R.string.danmaku_group_source,
+        "toggle" to R.string.danmaku_group_switches,
+    ),
 )
 private val danmakuChoiceLayout = CompactPlaybackMenu(showChecks = true, isSubmenu = true)
 private val danmakuSideWidth = 420.dp
@@ -87,7 +91,6 @@ internal fun DanmakuMenu(
             val options = listOf(
                 PlaybackOption(DanmakuPage.Display.trigger, stringResource(R.string.danmaku_display)),
                 PlaybackOption(DanmakuPage.Modes.trigger, stringResource(R.string.danmaku_modes)),
-                PlaybackOption("toggle", stringResource(if (muted) R.string.danmaku_unmute else R.string.danmaku_mute), enabled = style.enabled),
                 PlaybackOption(DanmakuPage.Search.trigger, stringResource(R.string.danmaku_search), enabled = currentApi != null),
                 PlaybackOption("import", stringResource(R.string.danmaku_import)),
                 PlaybackOption(
@@ -96,6 +99,7 @@ internal fun DanmakuMenu(
                     currentApi?.name ?: stringResource(R.string.danmaku_not_configured),
                 ),
                 PlaybackOption("auto", stringResource(R.string.danmaku_auto), enabled = currentApi != null && active),
+                PlaybackOption("toggle", stringResource(if (muted) R.string.danmaku_unmute else R.string.danmaku_mute), enabled = style.enabled),
                 PlaybackOption("permanent", stringResource(if (style.enabled) R.string.danmaku_disable else R.string.danmaku_enable)),
             )
             val icons = mapOf(
@@ -423,11 +427,27 @@ private enum class DanmakuDisplayControl(val label: Int, val min: Int, val max: 
     }
 }
 
+private val danmakuDisplayGroups = listOf(
+    R.string.danmaku_display_group_appearance to listOf(
+        DanmakuDisplayControl.Font,
+        DanmakuDisplayControl.Outline,
+        DanmakuDisplayControl.Opacity,
+    ),
+    R.string.danmaku_display_group_layout to listOf(
+        DanmakuDisplayControl.Area,
+        DanmakuDisplayControl.Density,
+    ),
+    R.string.danmaku_display_group_timing to listOf(
+        DanmakuDisplayControl.Speed,
+        DanmakuDisplayControl.Offset,
+    ),
+)
+
 @Composable
 private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) {
     DanmakuPanel(onClose, side = true) {
         val theme = HeyingTheme.colors
-        val rows = DanmakuDisplayControl.entries
+        val rows = remember { danmakuDisplayGroups.flatMap { it.second } }
         val requesters = remember { List(rows.size) { FocusRequester() } }
         val back = remember { FocusRequester() }
         val reset = remember { FocusRequester() }
@@ -443,7 +463,12 @@ private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) 
                 stringResource(R.string.tv_back),
                 onClose,
                 Modifier.focusRequester(back)
-                    .focusProperties { down = requesters.first() },
+                    .focusProperties {
+                        up = FocusRequester.Cancel
+                        down = requesters.first()
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                    },
             )
             Text(stringResource(R.string.danmaku_display), Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
         }
@@ -452,20 +477,28 @@ private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) 
         Column(
             Modifier.weight(1f, fill = false).fillMaxWidth()
                 .verticalScroll(scroll)
-                .padding(top = 4.dp, bottom = 10.dp),
+                .padding(top = 4.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            rows.forEachIndexed { index, stepper ->
-                DanmakuSettingRow(
-                    stepper,
-                    settings,
-                    Modifier
-                        .focusRequester(requesters[index])
-                        .focusProperties {
-                            up = requesters.getOrNull(index - 1) ?: back
-                            down = requesters.getOrNull(index + 1) ?: reset
-                        },
+            var flatIndex = 0
+            danmakuDisplayGroups.forEachIndexed { groupIndex, (headerRes, controls) ->
+                PlaybackMenuGroupHeader(
+                    stringResource(headerRes),
+                    topSpacing = if (groupIndex == 0) 2.dp else 10.dp,
                 )
+                controls.forEach { stepper ->
+                    val index = flatIndex++
+                    DanmakuSettingRow(
+                        stepper,
+                        settings,
+                        Modifier
+                            .focusRequester(requesters[index])
+                            .focusProperties {
+                                up = requesters.getOrNull(index - 1) ?: back
+                                down = requesters.getOrNull(index + 1) ?: reset
+                            },
+                    )
+                }
             }
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
@@ -476,7 +509,12 @@ private fun DanmakuDisplayPanel(settings: DanmakuSettings, onClose: () -> Unit) 
                     val current = settings.style
                     settings.setDisplay(DanmakuStyle(enabled = current.enabled, scroll = current.scroll, top = current.top, bottom = current.bottom))
                 },
-                Modifier.focusRequester(reset).focusProperties { up = requesters.last() },
+                Modifier.focusRequester(reset).focusProperties {
+                    up = requesters.last()
+                    down = FocusRequester.Cancel
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                },
                 tone = SettingsButtonTone.Neutral,
             )
         }

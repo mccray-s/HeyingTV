@@ -1,39 +1,72 @@
 package com.mccray.heyingtv.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
+import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.PlaybackSegment
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackSegmentMarks
 import com.mccray.heyingtv.PlaybackSegmentScope
 import com.mccray.heyingtv.PlaybackSegmentSource
 import com.mccray.heyingtv.PlaybackSegmentStatus
-import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.R
 import kotlinx.coroutines.delay
+
+private val segmentCardShape = RoundedCornerShape(10.dp)
 
 private data class SegmentAction(
     val id: String,
     val label: String,
+    val groupTitle: Int? = null,
+    val dividerBefore: Boolean = false,
+    val secondary: List<String> = emptyList(),
+    val warning: String? = null,
+    val warningIsError: Boolean = true,
+    val trailing: String? = null,
+    val badge: Boolean? = null,
+    val chevron: Boolean = false,
     val selected: Boolean = false,
+    val destructive: Boolean = false,
     val step: ((Int) -> Unit)? = null,
     val invoke: () -> Unit,
+)
+
+private data class ResolvedSegmentSummary(
+    val lines: List<String>,
+    val warning: String? = null,
+    val isError: Boolean = true,
 )
 
 @Composable
@@ -77,6 +110,7 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
     key(detail, pickingScope, editing, applying) {
         val requesters = remember { mutableMapOf<String, FocusRequester>() }
         fun requester(id: String) = requesters.getOrPut(id) { FocusRequester() }
+        val backFocus = requester("back")
         val windowFocused = LocalWindowInfo.current.isWindowFocused
         var focused by remember { mutableStateOf<String?>(null) }
         var initialized by remember { mutableStateOf(false) }
@@ -104,46 +138,97 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
         var invalid by remember { mutableStateOf(false) }
         val invalidText = stringResource(R.string.segments_invalid_boundary)
         val actions = mutableListOf<SegmentAction>()
-        fun action(id: String, label: String, selected: Boolean = false, step: ((Int) -> Unit)? = null, invoke: () -> Unit) {
-            actions += SegmentAction(id, label, selected, step, invoke)
+        fun action(
+            id: String,
+            label: String,
+            groupTitle: Int? = null,
+            dividerBefore: Boolean = false,
+            secondary: List<String> = emptyList(),
+            warning: String? = null,
+            warningIsError: Boolean = true,
+            trailing: String? = null,
+            badge: Boolean? = null,
+            chevron: Boolean = false,
+            selected: Boolean = false,
+            destructive: Boolean = false,
+            step: ((Int) -> Unit)? = null,
+            invoke: () -> Unit,
+        ) {
+            actions += SegmentAction(
+                id, label, groupTitle, dividerBefore, secondary, warning, warningIsError,
+                trailing, badge, chevron, selected, destructive, step, invoke,
+            )
         }
-        action("back", stringResource(R.string.segments_back), invoke = onBack)
-        var description: String? = null
+
+        var hintText: String? = null
+        var detailSummary: ResolvedSegmentSummary? = null
+        var editableRangeText: String? = null
         when {
             pickingScope -> {
                 scopes.forEach { scope ->
-                    action(scope.name, segmentScopeLabel(scope), scope == selectedScope) { onSelectScope(scope) }
+                    action(scope.name, segmentScopeLabel(scope), selected = scope == selectedScope) { onSelectScope(scope) }
                 }
-                description = stringResource(R.string.segments_scope_hint)
+                hintText = stringResource(R.string.segments_scope_hint)
             }
             editing && detail != null -> {
-                description = stringResource(R.string.segments_editor_hint)
-                action("mode", stringResource(if (fixed) R.string.segments_fixed_mode else R.string.segments_custom_mode)) {
+                hintText = stringResource(R.string.segments_editor_hint)
+                action(
+                    id = "mode",
+                    label = stringResource(R.string.segments_editor_mode),
+                    groupTitle = R.string.segments_group_editor_mode,
+                    trailing = stringResource(if (fixed) R.string.segments_editor_mode_fixed else R.string.segments_editor_mode_custom),
+                ) {
                     fixed = !fixed
                     invalid = false
                 }
-                action("step", stringResource(R.string.segments_step, stepSeconds)) {
+                action(
+                    id = "step",
+                    label = stringResource(R.string.segments_editor_step_label),
+                    trailing = stringResource(R.string.segments_editor_step_value, stepSeconds),
+                ) {
                     stepSeconds = when (stepSeconds) { 1 -> 10; 10 -> 60; else -> 1 }
                 }
                 if (fixed) {
-                    action("length", stringResource(R.string.segments_fixed_length, clock(length)), step = {
-                        val updated = length + it * stepSeconds * 1_000L
-                        if (updated > 0L) length = updated
-                        invalid = false
-                    }) { length += stepSeconds * 1_000L }
+                    action(
+                        id = "length",
+                        label = stringResource(R.string.segments_editor_fixed_label),
+                        groupTitle = R.string.segments_group_editor_time,
+                        trailing = clock(length),
+                        step = {
+                            val updated = length + it * stepSeconds * 1_000L
+                            if (updated > 0L) length = updated
+                            invalid = false
+                        },
+                    ) { length += stepSeconds * 1_000L }
                 } else {
-                    action("start", stringResource(R.string.segments_editor_start, clock(start)), step = {
-                        val updated = start + it * stepSeconds * 1_000L
-                        if (updated >= 0L) start = updated
-                        invalid = false
-                    }) { start += stepSeconds * 1_000L }
-                    action("end", stringResource(R.string.segments_editor_end, clock(end)), step = {
-                        val updated = end + it * stepSeconds * 1_000L
-                        if (updated >= 0L) end = updated
-                        invalid = false
-                    }) { end += stepSeconds * 1_000L }
+                    action(
+                        id = "start",
+                        label = stringResource(R.string.segments_editor_start_label),
+                        groupTitle = R.string.segments_group_editor_time,
+                        trailing = clock(start),
+                        step = {
+                            val updated = start + it * stepSeconds * 1_000L
+                            if (updated >= 0L) start = updated
+                            invalid = false
+                        },
+                    ) { start += stepSeconds * 1_000L }
+                    action(
+                        id = "end",
+                        label = stringResource(R.string.segments_editor_end_label),
+                        trailing = clock(end),
+                        step = {
+                            val updated = end + it * stepSeconds * 1_000L
+                            if (updated >= 0L) end = updated
+                            invalid = false
+                        },
+                    ) { end += stepSeconds * 1_000L }
                 }
-                action("save", stringResource(R.string.segments_save)) {
+                action(
+                    id = "save",
+                    label = stringResource(R.string.segments_save),
+                    dividerBefore = true,
+                    selected = true,
+                ) {
                     val proposed = if (fixed) {
                         if (detail == PlaybackSegmentKind.Intro) PlaybackSegment(0L, length)
                         else PlaybackSegment(durationMs - length, durationMs)
@@ -163,7 +248,7 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                 }
             }
             applying && detail != null -> {
-                description = stringResource(R.string.segments_apply_hint)
+                hintText = stringResource(R.string.segments_apply_hint)
                 if (localRange != null) {
                     scopes.filter { it != PlaybackSegmentScope.Episode }.forEach { scope ->
                         action(scope.name, stringResource(R.string.segments_apply_to, segmentScopeLabel(scope))) {
@@ -181,7 +266,12 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                         mark != null -> R.string.segments_end_kind
                         else -> R.string.segments_start_kind
                     }
-                    action("primary", stringResource(label, segmentKindLabel(suggested))) {
+                    action(
+                        id = "primary",
+                        label = stringResource(label, segmentKindLabel(suggested)),
+                        groupTitle = R.string.segments_group_marking,
+                        chevron = mark?.endMs != null,
+                    ) {
                         val kind = marks.suggestedKind(currentPosition(), durationMs)
                         val current = marks.get(kind)
                         when {
@@ -191,30 +281,80 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                         }
                     }
                     if (scopes.size > 1) {
-                        action("scope", stringResource(R.string.segments_scope) + " · " + segmentScopeLabel(selectedScope), invoke = onOpenScope)
+                        action(
+                            id = "scope",
+                            label = stringResource(R.string.segments_scope),
+                            trailing = segmentScopeLabel(selectedScope),
+                            chevron = true,
+                            invoke = onOpenScope,
+                        )
                     }
                 }
-                PlaybackSegmentKind.entries.forEach { kind ->
-                    action(kind.name, segmentKindLabel(kind) + "\n" + resolvedSegmentLabel(resolved, kind)) { onDetail(kind) }
+                PlaybackSegmentKind.entries.forEachIndexed { index, kind ->
+                    val summary = resolvedSegmentSummary(resolved, kind)
+                    action(
+                        id = kind.name,
+                        label = segmentKindLabel(kind),
+                        groupTitle = if (index == 0) R.string.segments_group_current else null,
+                        secondary = summary.lines,
+                        warning = summary.warning,
+                        warningIsError = summary.isError,
+                        chevron = true,
+                    ) { onDetail(kind) }
                 }
-                action("autoIntro", toggleLabel(R.string.segments_auto_skip_intro, autoSkipLocalIntro), autoSkipLocalIntro, invoke = onToggleAutoSkipIntro)
-                action("autoCredits", toggleLabel(R.string.segments_auto_skip_credits, autoSkipLocalCredits), autoSkipLocalCredits, invoke = onToggleAutoSkipCredits)
-                action("autoNext", toggleLabel(R.string.segments_auto_next_fixed_credits, autoNextAtFixedCredits), autoNextAtFixedCredits, invoke = onToggleAutoNextAtFixedCredits)
+                action(
+                    id = "autoIntro",
+                    label = stringResource(R.string.segments_auto_skip_intro),
+                    groupTitle = R.string.segments_group_auto_skip,
+                    badge = autoSkipLocalIntro,
+                    invoke = onToggleAutoSkipIntro,
+                )
+                action(
+                    id = "autoCredits",
+                    label = stringResource(R.string.segments_auto_skip_credits),
+                    badge = autoSkipLocalCredits,
+                    invoke = onToggleAutoSkipCredits,
+                )
+                action(
+                    id = "autoNext",
+                    label = stringResource(R.string.segments_auto_next_fixed_credits),
+                    badge = autoNextAtFixedCredits,
+                    invoke = onToggleAutoNextAtFixedCredits,
+                )
             }
             else -> {
-                description = resolvedSegmentLabel(resolved, detail) +
-                    if (segment != null) "\n" + stringResource(R.string.segments_editable_range, segmentTimeLabel(segment)) else ""
+                detailSummary = resolvedSegmentSummary(resolved, detail)
+                editableRangeText = segment?.let { stringResource(R.string.segments_editable_range, segmentTimeLabel(it)) }
                 if (marks != null) {
-                    action("start", stringResource(if (segment == null) R.string.segments_set_start else R.string.segments_correct_start)) { onStart(detail) }
+                    action(
+                        id = "start",
+                        label = stringResource(if (segment == null) R.string.segments_set_start else R.string.segments_correct_start),
+                        groupTitle = R.string.segments_group_time_edit,
+                    ) { onStart(detail) }
                     if (segment != null) {
-                        action("end", stringResource(if (segment.endMs == null) R.string.segments_set_end else R.string.segments_correct_end)) { onEnd(detail) }
+                        action(
+                            id = "end",
+                            label = stringResource(if (segment.endMs == null) R.string.segments_set_end else R.string.segments_correct_end),
+                        ) { onEnd(detail) }
                     }
-                    action("edit", stringResource(R.string.segments_edit_times)) { onEdit(detail) }
+                    action(
+                        id = "edit",
+                        label = stringResource(R.string.segments_edit_times),
+                        chevron = true,
+                    ) { onEdit(detail) }
                     if (localRange != null && scopes.any { it != PlaybackSegmentScope.Episode }) {
-                        action("apply", stringResource(R.string.segments_apply)) { onOpenApply(detail) }
+                        action(
+                            id = "apply",
+                            label = stringResource(R.string.segments_apply),
+                            chevron = true,
+                        ) { onOpenApply(detail) }
                     }
                     if (segment != null) {
-                        action("delete", stringResource(if (confirmDelete) R.string.segments_confirm_delete else R.string.segments_delete)) {
+                        action(
+                            id = "delete",
+                            label = stringResource(if (confirmDelete) R.string.segments_confirm_delete else R.string.segments_delete),
+                            destructive = true,
+                        ) {
                             if (confirmDelete) {
                                 confirmDelete = false
                                 onDelete(detail)
@@ -223,41 +363,171 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                     }
                 }
                 val disabled = detail in episodeDisabled
-                action("disabled", toggleLabel(R.string.segments_episode_disabled, disabled), disabled) { onToggleEpisodeSkip(detail) }
+                action(
+                    id = "disabled",
+                    label = stringResource(R.string.segments_episode_disabled),
+                    groupTitle = R.string.segments_group_episode_control,
+                    badge = disabled,
+                ) { onToggleEpisodeSkip(detail) }
             }
         }
 
-        Text(
-            when {
-                pickingScope -> stringResource(R.string.segments_scope)
-                applying -> stringResource(R.string.segments_apply)
-                detail != null -> segmentKindLabel(detail) + " · " + segmentScopeLabel(selectedScope)
-                else -> stringResource(R.string.segments_title)
-            },
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            fontSize = 17.sp,
-        )
+        val headerTitle = when {
+            pickingScope -> stringResource(R.string.segments_scope)
+            editing && detail != null -> stringResource(R.string.segments_edit_times)
+            applying && detail != null -> stringResource(R.string.segments_apply)
+            detail != null -> segmentKindLabel(detail)
+            else -> stringResource(R.string.segments_title)
+        }
+        val headerSubtitle = when {
+            (editing || applying) && detail != null -> segmentKindLabel(detail) + " · " + segmentScopeLabel(selectedScope)
+            detail != null -> segmentScopeLabel(selectedScope)
+            else -> null
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            PlaybackPanelIconButton(
+                rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
+                stringResource(R.string.segments_back),
+                onBack,
+                Modifier.focusRequester(backFocus)
+                    .focusProperties {
+                        up = FocusRequester.Cancel
+                        down = actions.firstOrNull()?.let { requester(it.id) } ?: FocusRequester.Cancel
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                    }
+                    .onFocusChanged { if (it.isFocused) focused = "back" }
+                    .onKeyEvent { event ->
+                        if (event.key == Key.DirectionLeft) {
+                            if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) onBack()
+                            true
+                        } else false
+                    },
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    headerTitle,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                headerSubtitle?.let {
+                    Text(
+                        it,
+                        color = theme.muted,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
+
         Column(
             Modifier.weight(1f, fill = false).fillMaxWidth()
-                .verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            description?.let {
-                Text(it, Modifier.padding(10.dp), color = theme.muted, fontSize = 13.sp, lineHeight = 19.sp)
+            hintText?.let {
+                Text(
+                    it,
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .clip(segmentCardShape)
+                        .background(theme.controlSurface.copy(alpha = 0.55f))
+                        .border(1.dp, theme.panelBorder, segmentCardShape)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    color = theme.muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            detailSummary?.let { summary ->
+                Column(
+                    Modifier.fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .clip(segmentCardShape)
+                        .background(theme.controlSurface.copy(alpha = 0.55f))
+                        .border(1.dp, theme.panelBorder, segmentCardShape)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    summary.lines.forEachIndexed { idx, line ->
+                        Text(
+                            line,
+                            color = if (idx == 0) theme.onSurface.copy(alpha = 0.90f) else theme.muted,
+                            fontSize = if (idx == 0) 13.sp else 12.sp,
+                            fontWeight = if (idx == 0) FontWeight.Medium else FontWeight.Normal,
+                            lineHeight = 17.sp,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        )
+                    }
+                    summary.warning?.let { warning ->
+                        Text(
+                            warning,
+                            color = if (summary.isError) theme.error else theme.primary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                    editableRangeText?.let { editable ->
+                        Spacer(Modifier.fillMaxWidth().padding(vertical = 2.dp).height(1.dp).background(theme.hairline))
+                        Text(
+                            editable,
+                            color = theme.primary.copy(alpha = 0.90f),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 16.sp,
+                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                        )
+                    }
+                }
             }
             actions.forEachIndexed { index, action ->
                 key(action.id) {
+                    action.groupTitle?.let { headerRes ->
+                        PlaybackMenuGroupHeader(
+                            stringResource(headerRes),
+                            topSpacing = if (index == 0 && hintText == null && detailSummary == null) 2.dp else 8.dp,
+                        )
+                    }
+                    if (action.dividerBefore) {
+                        Spacer(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .height(1.dp)
+                                .background(theme.hairline),
+                        )
+                    }
+                    val badgeText = action.badge?.let {
+                        stringResource(if (it) R.string.segments_enabled else R.string.segments_disabled)
+                    }
                     PlaybackSurfaceRow(
                         onClick = action.invoke,
-                        selected = action.selected,
+                        selected = action.selected.takeIf { it },
+                        destructive = action.destructive,
                         minHeight = 44.dp,
                         modifier = Modifier.focusRequester(requester(action.id))
                             .focusProperties {
-                                up = actions.getOrNull(index - 1)?.let { requester(it.id) } ?: FocusRequester.Cancel
+                                up = actions.getOrNull(index - 1)?.let { requester(it.id) } ?: backFocus
                                 down = actions.getOrNull(index + 1)?.let { requester(it.id) } ?: FocusRequester.Cancel
                                 left = FocusRequester.Cancel
                                 right = FocusRequester.Cancel
                             }
+                            .then(
+                                if (badgeText != null) Modifier.semantics { stateDescription = badgeText }
+                                else Modifier
+                            )
                             .onFocusChanged {
                                 if (it.isFocused) focused = action.id
                                 if (action.id == "delete" && !it.isFocused) confirmDelete = false
@@ -273,40 +543,155 @@ internal fun ColumnScope.PlaybackSegmentsMenuContent(
                                     true
                                 } else false
                             },
-                    ) {
-                        Text(action.label, Modifier.weight(1f), fontSize = 14.sp, lineHeight = 20.sp)
-                        if (action.step != null) Text("‹  ›", color = theme.primary, fontSize = 16.sp)
+                    ) { lit ->
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                action.label,
+                                fontSize = 15.sp,
+                                fontWeight = if (lit || action.selected) FontWeight.SemiBold else FontWeight.Medium,
+                                lineHeight = 20.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            action.secondary.forEach { line ->
+                                Text(
+                                    line,
+                                    color = if (lit) theme.onSurface.copy(alpha = 0.80f) else theme.muted,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                            action.warning?.let { warning ->
+                                Text(
+                                    warning,
+                                    color = if (action.warningIsError) theme.error else theme.primary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 16.sp,
+                                )
+                            }
+                        }
+                        if (action.step != null && action.trailing != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("‹", color = if (lit) theme.primary else theme.muted, fontSize = 16.sp)
+                                Text(
+                                    action.trailing,
+                                    color = if (lit) theme.onSurface else theme.primary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                )
+                                Text("›", color = if (lit) theme.primary else theme.muted, fontSize = 16.sp)
+                            }
+                        } else if (action.badge != null && badgeText != null) {
+                            SettingsBadge(
+                                text = badgeText,
+                                accent = if (action.badge) theme.primary else theme.muted,
+                                dot = true,
+                            )
+                        } else {
+                            action.trailing?.let { value ->
+                                Text(
+                                    value,
+                                    Modifier.widthIn(max = 120.dp),
+                                    color = if (lit) theme.onSurface.copy(alpha = 0.85f) else theme.muted,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (lit) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.End,
+                                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                            if (action.chevron) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    Modifier.size(18.dp),
+                                    tint = if (lit) theme.primary else theme.muted.copy(alpha = 0.72f),
+                                )
+                            } else if (action.selected && pickingScope) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = null,
+                                    Modifier.size(18.dp),
+                                    tint = theme.primary,
+                                )
+                            }
+                        }
                     }
                 }
             }
-            if (invalid) Text(invalidText, Modifier.padding(10.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = theme.error, fontSize = 13.sp)
-            if (saving) Text(stringResource(R.string.segments_saving), Modifier.padding(10.dp), color = theme.muted, fontSize = 13.sp)
-            notice?.let { Text(it, Modifier.padding(10.dp).semantics { liveRegion = LiveRegionMode.Polite }, color = theme.error, fontSize = 13.sp) }
         }
+
+        if (invalid || saving || notice != null) {
+            Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (invalid) {
+                    Text(
+                        invalidText,
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(theme.dangerFill.copy(alpha = 0.58f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        color = theme.error,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+                if (saving) {
+                    Text(
+                        stringResource(R.string.segments_saving),
+                        Modifier.padding(horizontal = 4.dp),
+                        color = theme.muted,
+                        fontSize = 12.sp,
+                    )
+                }
+                notice?.let {
+                    Text(
+                        it,
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(theme.dangerFill.copy(alpha = 0.58f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        color = theme.error,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                }
+            }
+        }
+
         LaunchedEffect(windowFocused, actions.map { it.id }) {
-            if (windowFocused && (!initialized || focused !in actions.map { it.id })) {
+            val validIds = actions.map { it.id } + "back"
+            if (windowFocused && (!initialized || focused !in validIds)) {
                 val preferred = when {
                     pickingScope -> selectedScope.name
                     editing -> "mode"
-                    applying -> actions.getOrNull(1)?.id
+                    applying -> actions.firstOrNull()?.id
                     detail != null -> detailReturnTo ?: "start"
                     returnToScope -> "scope"
                     returnTo != null -> returnTo.name
                     else -> "primary"
                 }
-                val target = actions.firstOrNull { it.id == preferred } ?: actions.first()
-                initialized = requester(target.id).requestFocus() && (marks != null || detail != null)
+                val targetId = actions.firstOrNull { it.id == preferred }?.id ?: actions.firstOrNull()?.id ?: "back"
+                initialized = requester(targetId).requestFocus() && (marks != null || detail != null)
             }
         }
     }
 }
 
 @Composable
-private fun toggleLabel(label: Int, checked: Boolean): String =
-    stringResource(label) + " · " + stringResource(if (checked) R.string.segments_enabled else R.string.segments_disabled)
-
-@Composable
-private fun resolvedSegmentLabel(resolved: PlaybackResolvedSegments, kind: PlaybackSegmentKind): String {
+private fun resolvedSegmentSummary(resolved: PlaybackResolvedSegments, kind: PlaybackSegmentKind): ResolvedSegmentSummary {
     val chosen = resolved[kind]
     val status = if (kind == PlaybackSegmentKind.Intro) resolved.introStatus else resolved.creditsStatus
     val statusText = when (status) {
@@ -317,13 +702,17 @@ private fun resolvedSegmentLabel(resolved: PlaybackResolvedSegments, kind: Playb
         PlaybackSegmentStatus.Unverified -> stringResource(R.string.segments_unverified)
         PlaybackSegmentStatus.Conflict -> stringResource(R.string.segments_conflict)
     }
-    if (chosen == null) return statusText
+    val isError = status != PlaybackSegmentStatus.Loading && status != PlaybackSegmentStatus.NoData
+    if (chosen == null) {
+        return if (isError) ResolvedSegmentSummary(emptyList(), warning = statusText, isError = true)
+        else ResolvedSegmentSummary(listOf(statusText))
+    }
     val source = segmentSourceLabel(chosen.source)
     val scope = chosen.scope?.let { " · " + segmentScopeLabel(it) }.orEmpty()
-    val ranges = if (chosen.candidate.noSegment) stringResource(R.string.segments_explicit_none)
-        else chosen.candidate.segments.map { segmentTimeLabel(it) }.joinToString("\n")
-    val warning = if (status != PlaybackSegmentStatus.NoData) "\n$statusText" else ""
-    return "$source$scope\n$ranges$warning"
+    val ranges = if (chosen.candidate.noSegment) listOf(stringResource(R.string.segments_explicit_none))
+    else chosen.candidate.segments.map { segmentTimeLabel(it) }
+    val warning = statusText.takeIf { status != PlaybackSegmentStatus.NoData }
+    return ResolvedSegmentSummary(listOf("$source$scope") + ranges, warning = warning, isError = isError)
 }
 
 @Composable

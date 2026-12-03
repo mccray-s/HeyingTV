@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -54,8 +55,35 @@ internal data class CompactPlaybackMenu(
     val submenus: Set<String> = emptySet(),
     val showChecks: Boolean = false,
     val isSubmenu: Boolean = false,
-    val dividersBefore: Set<String> = emptySet(),
+    val groupHeadersBefore: Map<String, Int> = emptyMap(),
 )
+
+@Composable
+internal fun PlaybackMenuGroupHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    topSpacing: Dp = 8.dp,
+) {
+    val theme = HeyingTheme.colors
+    Row(
+        modifier.fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, top = topSpacing, bottom = 2.dp)
+            .semantics { heading() },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            title,
+            color = theme.primary.copy(alpha = 0.85f),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.4.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.weight(1f).height(1.dp).background(theme.hairline))
+    }
+}
 
 internal val playbackMenuShape = RoundedCornerShape(18.dp)
 internal val playbackRowShape = RoundedCornerShape(10.dp)
@@ -355,7 +383,11 @@ internal fun PlaybackPopover(
                 Modifier.weight(1f, fill = false)
                     .fillMaxWidth()
                     .verticalScroll(scrollState)
-                    .padding(top = 4.dp, bottom = if (compact == null) 10.dp else 8.dp),
+                    .padding(top = 4.dp, bottom = when {
+                        compact == null -> 10.dp
+                        compact.groupHeadersBefore.isNotEmpty() -> 12.dp
+                        else -> 8.dp
+                    }),
                 verticalArrangement = Arrangement.spacedBy(if (compact == null) 4.dp else 2.dp),
             ) {
                 if (options.isEmpty()) {
@@ -365,12 +397,11 @@ internal fun PlaybackPopover(
                 }
                 options.forEachIndexed { index, option ->
                     key(option.id) {
-                        if (index > 0 && compact != null && option.id in compact.dividersBefore) {
-                            Spacer(
-                                Modifier.fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    .height(1.dp)
-                                    .background(theme.hairline)
+                        val groupHeader = compact?.groupHeadersBefore?.get(option.id)
+                        if (groupHeader != null) {
+                            PlaybackMenuGroupHeader(
+                                stringResource(groupHeader),
+                                topSpacing = if (index == 0) 2.dp else 10.dp,
                             )
                         }
                         val requester = requesters.getOrPut(option.id) { FocusRequester() }

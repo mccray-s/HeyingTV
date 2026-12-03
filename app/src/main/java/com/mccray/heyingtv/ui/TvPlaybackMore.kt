@@ -68,6 +68,7 @@ private sealed interface MorePage {
 }
 
 private val moreMenuWidth = 328.dp
+private val moreSegmentsWidth = 388.dp
 
 @Composable
 internal fun PlaybackMorePopover(
@@ -174,7 +175,7 @@ internal fun PlaybackMorePopover(
     )
 
     PlaybackMenuPopup(
-        preferredWidth = moreMenuWidth,
+        preferredWidth = if (page == MorePage.Root) moreMenuWidth else moreSegmentsWidth,
         maxHeight = 468.dp,
         dockToEnd = true,
         onDismiss = ::stepBack,

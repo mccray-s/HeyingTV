@@ -72,4 +72,10 @@
     <string name="danmaku_area">显示区域</string>
     <string name="danmaku_density">弹幕密度</string>
     <string name="danmaku_defaults">恢复默认</string>
+    <string name="danmaku_group_display">显示</string>
+    <string name="danmaku_group_source">来源</string>
+    <string name="danmaku_group_switches">开关</string>
+    <string name="danmaku_display_group_appearance">外观</string>
+    <string name="danmaku_display_group_layout">区域与密度</string>
+    <string name="danmaku_display_group_timing">速度与同步</string>
 </resources>
