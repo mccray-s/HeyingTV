@@ -6,10 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +61,7 @@ internal fun ColumnScope.PlaybackInfoPanel(
     val theme = HeyingTheme.colors
     val closeFocus = remember { FocusRequester() }
     val detailsFocus = remember { FocusRequester() }
-    val scroll = rememberScrollState()
+    val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val detailsLabel = stringResource(R.string.tv_playback_diagnostics_details)
     val numbers = remember(LocalConfiguration.current) {
@@ -68,7 +69,6 @@ internal fun ColumnScope.PlaybackInfoPanel(
     }
     var detailsFocused by remember { mutableStateOf(false) }
     val readCacheInfo by rememberUpdatedState(cacheInfo)
-    var cache by remember(diagnostics) { mutableStateOf(cacheInfo()) }
     val highlighted = detailsFocused && LocalTvInput.current.remote
 
     Row(
@@ -119,18 +119,19 @@ internal fun ColumnScope.PlaybackInfoPanel(
         )
     }
 
-    Column(
-        Modifier.weight(1f).fillMaxWidth()
+    LazyColumn(
+        state = scroll,
+        modifier = Modifier.weight(1f).fillMaxWidth()
             .focusRequester(detailsFocus)
             .onFocusChanged { detailsFocused = it.isFocused }
             .onPreviewKeyEvent {
                 if (it.key != Key.DirectionUp && it.key != Key.DirectionDown) false else {
                     if (it.type == KeyEventType.KeyDown) {
-                        if (it.key == Key.DirectionUp && scroll.value == 0) closeFocus.requestFocus()
+                        if (it.key == Key.DirectionUp && !scroll.canScrollBackward) closeFocus.requestFocus()
                         else {
-                            val step = (scroll.viewportSize * 2 / 3).coerceAtLeast(1)
+                            val step = (scroll.layoutInfo.viewportSize.height * 2 / 3).coerceAtLeast(1)
                             val offset = if (it.key == Key.DirectionDown) step else -step
-                            scope.launch { scroll.scrollTo((scroll.value + offset).coerceIn(0, scroll.maxValue)) }
+                            scope.launch { scroll.scrollBy(offset.toFloat()) }
                         }
                     }
                     true
@@ -140,116 +141,135 @@ internal fun ColumnScope.PlaybackInfoPanel(
             .focusable()
             .clip(infoOutline)
             .background(if (highlighted) theme.focusFill.copy(alpha = 0.35f) else Color.Transparent)
-            .border(2.dp, if (highlighted) theme.primary else Color.Transparent, infoOutline)
-            .verticalScroll(scroll)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .border(2.dp, if (highlighted) theme.primary else Color.Transparent, infoOutline),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        val input = diagnostics.video
-        val mime = diagnosticToken(input?.sampleMimeType)
-        val codec = diagnosticToken(input?.codecs)
-        val inputCodec = if (codec != null && mime != null && codec != mime) "$mime · $codec" else codec ?: mime
-        InfoSection(R.string.tv_playback_observed_video) {
-            if (diagnostics.observedHdr10BaseLayer) InfoRow(
-                R.string.playback_info_video_path,
-                stringResource(R.string.playback_info_hdr10_base_layer),
-            )
-            InfoRow(R.string.playback_info_codec, inputCodec)
-            InfoRow(R.string.playback_info_container, diagnosticToken(input?.containerMimeType))
-            InfoRow(R.string.playback_info_resolution, resolution(input?.width ?: 0, input?.height ?: 0))
-            InfoRow(R.string.playback_info_frame_rate, frameRate(input?.frameRate?.toDouble(), numbers))
-            val signal = when (input?.colorInfo?.colorTransfer) {
-                C.COLOR_TRANSFER_ST2084 -> R.string.playback_signal_pq
-                C.COLOR_TRANSFER_HLG -> R.string.playback_signal_hlg
-                C.COLOR_TRANSFER_SDR -> R.string.playback_signal_sdr
-                else -> null
+        item {
+            val input = diagnostics.video
+            val mime = diagnosticToken(input?.sampleMimeType)
+            val codec = diagnosticToken(input?.codecs)
+            val inputCodec = if (codec != null && mime != null && codec != mime) "$mime · $codec" else codec ?: mime
+            InfoSection(R.string.tv_playback_observed_video) {
+                if (diagnostics.observedHdr10BaseLayer) InfoRow(
+                    R.string.playback_info_video_path,
+                    stringResource(R.string.playback_info_hdr10_base_layer),
+                )
+                InfoRow(R.string.playback_info_codec, inputCodec)
+                InfoRow(R.string.playback_info_container, diagnosticToken(input?.containerMimeType))
+                InfoRow(R.string.playback_info_resolution, resolution(input?.width ?: 0, input?.height ?: 0))
+                InfoRow(R.string.playback_info_frame_rate, frameRate(input?.frameRate?.toDouble(), numbers))
+                val signal = when (input?.colorInfo?.colorTransfer) {
+                    C.COLOR_TRANSFER_ST2084 -> R.string.playback_signal_pq
+                    C.COLOR_TRANSFER_HLG -> R.string.playback_signal_hlg
+                    C.COLOR_TRANSFER_SDR -> R.string.playback_signal_sdr
+                    else -> null
+                }
+                InfoRow(R.string.playback_info_range, signal?.let { stringResource(it) })
+                InfoRow(R.string.playback_info_decoder, diagnostics.decoder)
+                InfoRow(
+                    R.string.playback_info_acceleration,
+                    when (diagnostics.hardware) {
+                        true -> stringResource(R.string.playback_hardware)
+                        false -> stringResource(R.string.playback_software)
+                        null -> null
+                    },
+                    missing = R.string.playback_unknown,
+                )
             }
-            InfoRow(R.string.playback_info_range, signal?.let { stringResource(it) })
-            InfoRow(R.string.playback_info_decoder, diagnostics.decoder)
-            InfoRow(
-                R.string.playback_info_acceleration,
-                when (diagnostics.hardware) {
-                    true -> stringResource(R.string.playback_hardware)
-                    false -> stringResource(R.string.playback_software)
-                    null -> null
-                },
-                missing = R.string.playback_unknown,
-            )
         }
-        val source = stream.sourceVideo
-        InfoSection(R.string.tv_playback_source_heading) {
-            InfoRow(R.string.playback_info_codec, source?.codec, missing = R.string.playback_unknown)
-            InfoRow(R.string.playback_info_resolution, resolution(source?.width ?: 0, source?.height ?: 0), missing = R.string.playback_unknown)
-            InfoRow(R.string.playback_info_frame_rate, frameRate(source?.frameRate, numbers), missing = R.string.playback_unknown)
-            InfoRow(R.string.playback_info_range, source?.range, missing = R.string.playback_unknown)
-            source?.bitDepth?.let { InfoRow(R.string.playback_info_bit_depth, stringResource(R.string.playback_info_bits, it)) }
-            source?.color?.let { InfoRow(R.string.playback_info_color, it) }
+        item {
+            val source = stream.sourceVideo
+            InfoSection(R.string.tv_playback_source_heading) {
+                InfoRow(R.string.playback_info_codec, source?.codec, missing = R.string.playback_unknown)
+                InfoRow(R.string.playback_info_resolution, resolution(source?.width ?: 0, source?.height ?: 0), missing = R.string.playback_unknown)
+                InfoRow(R.string.playback_info_frame_rate, frameRate(source?.frameRate?.toDouble(), numbers), missing = R.string.playback_unknown)
+                InfoRow(R.string.playback_info_range, source?.range, missing = R.string.playback_unknown)
+                source?.bitDepth?.let { InfoRow(R.string.playback_info_bit_depth, stringResource(R.string.playback_info_bits, it)) }
+                source?.color?.let { InfoRow(R.string.playback_info_color, it) }
+            }
         }
-        PlaybackAudioInfo(diagnostics)
-        if (preloadBytes > 0) {
+        item { PlaybackAudioInfo(diagnostics) }
+        if (preloadBytes > 0) item {
             InfoRow(
                 R.string.tv_playback_preload_before_switch,
                 stringResource(R.string.tv_playback_preload_megabytes, numbers.format(preloadBytes / 1_048_576.0)),
             )
         }
-        InfoSection(R.string.playback_info_buffer_heading) {
-            fun mib(bytes: Long) = numbers.format(bytes / 1_048_576.0)
-            val memorySeconds = (cache.memoryEndMs - cache.positionMs).coerceAtLeast(0) / 1_000.0
-            InfoRow(R.string.playback_info_buffer_memory, stringResource(R.string.playback_info_buffer_seconds, numbers.format(memorySeconds)))
-            val diskStatus = when (cache.status) {
-                PlaybackDiskStatus.Off -> stringResource(R.string.playback_settings_cache_off)
-                PlaybackDiskStatus.Unsupported -> stringResource(R.string.playback_info_disk_unsupported)
-                PlaybackDiskStatus.Unavailable -> stringResource(R.string.playback_info_disk_unavailable)
-                PlaybackDiskStatus.Available -> stringResource(R.string.tv_playback_preload_megabytes, mib(cache.disk.bytes))
-            }
-            InfoRow(R.string.playback_info_disk_current, diskStatus)
-            val diskEnd = cache.disk.endFor(cache.positionMs, cache.memoryEndMs)
-            if (diskEnd > 0) {
-                val extra = (diskEnd - maxOf(cache.positionMs, cache.memoryEndMs)) / 1_000.0
-                InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_buffer_seconds, numbers.format(extra)))
-            } else if (cache.disk.bytes > 0) {
-                InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_disk_no_timeline))
-            }
-            val next = cache.next
-            val nextStart = next.startPositionMs
-            if (nextStart == null) {
-                InfoRow(R.string.playback_info_disk_next, stringResource(R.string.playback_info_disk_not_ready))
-            } else {
-                val status = when {
-                    next.ready -> R.string.playback_info_disk_ready
-                    next.budgetReached -> R.string.playback_info_preload_limit
-                    else -> R.string.playback_info_disk_not_ready
+        item {
+            var cache by remember(diagnostics) { mutableStateOf(readCacheInfo()) }
+            LaunchedEffect(diagnostics) {
+                while (true) {
+                    delay(1_000)
+                    cache = readCacheInfo()
                 }
-                InfoRow(R.string.playback_info_disk_next, stringResource(
-                    R.string.playback_info_disk_next_value, mib(next.inputBytes), mib(next.diskBytes), stringResource(status)))
-                InfoRow(R.string.playback_info_preload_range, stringResource(
-                    R.string.playback_info_preload_range_value, clock(nextStart), numbers.format(next.targetDurationMs / 1_000.0)))
+            }
+            PlaybackBufferInfo(cache, numbers)
+        }
+        item { PlaybackQualityInfo(diagnostics, numbers) }
+        item {
+            val context = LocalContext.current
+            val configuration = LocalConfiguration.current
+            val mode = display?.mode
+            val hdr = remember(context, configuration, display, mode) { display?.let { displayHdrDescription(context, it) } }
+            InfoSection(R.string.tv_playback_device_heading) {
+                InfoRow(R.string.playback_info_resolution, resolution(mode?.physicalWidth ?: 0, mode?.physicalHeight ?: 0), missing = R.string.playback_unknown)
+                InfoRow(R.string.playback_info_refresh_rate, mode?.refreshRate?.takeIf { it > 0 }?.let {
+                    stringResource(R.string.playback_info_hz, numbers.format(it.toDouble()))
+                }, missing = R.string.playback_unknown)
+                InfoRow(R.string.playback_info_hdr_formats, hdr, missing = R.string.playback_unknown)
             }
         }
-        PlaybackQualityInfo(diagnostics, numbers)
-        val context = LocalContext.current
-        InfoSection(R.string.tv_playback_device_heading) {
-            val mode = display?.mode
-            InfoRow(R.string.playback_info_resolution, resolution(mode?.physicalWidth ?: 0, mode?.physicalHeight ?: 0), missing = R.string.playback_unknown)
-            InfoRow(
-                R.string.playback_info_refresh_rate,
-                mode?.refreshRate?.takeIf { it > 0 }?.let {
-                    stringResource(R.string.playback_info_hz, numbers.format(it.toDouble()))
-                },
-                missing = R.string.playback_unknown,
-            )
-            InfoRow(R.string.playback_info_hdr_formats, display?.let { displayHdrDescription(context, it) }, missing = R.string.playback_unknown)
-        }
-        InfoSection(R.string.tv_playback_unverified_heading) {
-            Text(stringResource(R.string.playback_hdr_unverified), color = theme.muted, fontSize = 13.sp, lineHeight = 19.sp)
+        item {
+            InfoSection(R.string.tv_playback_unverified_heading) {
+                Text(stringResource(R.string.playback_hdr_unverified), color = theme.muted, fontSize = 13.sp, lineHeight = 19.sp)
+            }
         }
     }
     LaunchedEffect(Unit) { closeFocus.requestFocus() }
     LaunchedEffect(diagnostics) {
         while (true) {
             diagnostics.refresh()
-            cache = readCacheInfo()
             delay(1_000)
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun PlaybackBufferInfo(cache: PlaybackCacheInfo, numbers: NumberFormat) {
+    InfoSection(R.string.playback_info_buffer_heading) {
+        fun mib(bytes: Long) = numbers.format(bytes / 1_048_576.0)
+        val memorySeconds = (cache.memoryEndMs - cache.positionMs).coerceAtLeast(0) / 1_000.0
+        InfoRow(R.string.playback_info_buffer_memory, stringResource(R.string.playback_info_buffer_seconds, numbers.format(memorySeconds)))
+        val diskStatus = when (cache.status) {
+            PlaybackDiskStatus.Off -> stringResource(R.string.playback_settings_cache_off)
+            PlaybackDiskStatus.Unsupported -> stringResource(R.string.playback_info_disk_unsupported)
+            PlaybackDiskStatus.Unavailable -> stringResource(R.string.playback_info_disk_unavailable)
+            PlaybackDiskStatus.Available -> stringResource(R.string.tv_playback_preload_megabytes, mib(cache.disk.bytes))
+        }
+        InfoRow(R.string.playback_info_disk_current, diskStatus)
+        val diskEnd = cache.disk.endFor(cache.positionMs, cache.memoryEndMs)
+        if (diskEnd > 0) {
+            val extra = (diskEnd - maxOf(cache.positionMs, cache.memoryEndMs)) / 1_000.0
+            InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_buffer_seconds, numbers.format(extra)))
+        } else if (cache.disk.bytes > 0) {
+            InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_disk_no_timeline))
+        }
+        val next = cache.next
+        val nextStart = next.startPositionMs
+        if (nextStart == null) {
+            InfoRow(R.string.playback_info_disk_next, stringResource(R.string.playback_info_disk_not_ready))
+        } else {
+            val status = when {
+                next.ready -> R.string.playback_info_disk_ready
+                next.budgetReached -> R.string.playback_info_preload_limit
+                else -> R.string.playback_info_disk_not_ready
+            }
+            InfoRow(R.string.playback_info_disk_next, stringResource(
+                R.string.playback_info_disk_next_value, mib(next.inputBytes), mib(next.diskBytes), stringResource(status)))
+            InfoRow(R.string.playback_info_preload_range, stringResource(
+                R.string.playback_info_preload_range_value, clock(nextStart), numbers.format(next.targetDurationMs / 1_000.0)))
         }
     }
 }

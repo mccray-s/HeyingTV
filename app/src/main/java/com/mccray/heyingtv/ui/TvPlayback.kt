@@ -1081,9 +1081,9 @@ internal fun PlaybackSurface(
             }
         }, modifier = Modifier.fillMaxSize())
         if (session.checkingIntroStart) Box(Modifier.fillMaxSize().background(Color.Black))
-        if (resumed && displayDanmaku && danmaku.comments.isNotEmpty()) {
+        if (displayDanmaku && danmaku.comments.isNotEmpty()) {
             val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
-            DanmakuOverlay(player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, Modifier.fillMaxSize())
+            DanmakuOverlay(player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed, Modifier.fillMaxSize())
         }
         if (panel == null && (!controls || padTouch && !modalOpen)) {
             val picture = Modifier.fillMaxSize().then(
@@ -1396,14 +1396,14 @@ internal fun PlaybackSurface(
                 }), fontSize = 15.sp)
             }
         }
-    }
-    panel?.let { current ->
-        PlaybackSidePanel(current, options.versions, switching || state.finishing || waitingForTracks,
-            model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
-            terminal, session, run, host.display,
-            onVersion = { choose(PlaybackOptionGroup.VERSION, it) }, onBack = ::closePanel,
-            client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue,
-            nextWarmth = { preloader.warmth })
+        panel?.let { current ->
+            PlaybackSidePanel(current, options.versions, switching || state.finishing || waitingForTracks,
+                model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
+                terminal, session, run, host.display,
+                onVersion = { choose(PlaybackOptionGroup.VERSION, it) }, onBack = ::closePanel,
+                client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue,
+                nextWarmth = { preloader.warmth })
+        }
     }
 }
 

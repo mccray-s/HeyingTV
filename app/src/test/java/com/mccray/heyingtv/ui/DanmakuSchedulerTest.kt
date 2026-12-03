@@ -142,15 +142,56 @@ class DanmakuSchedulerTest {
         assertEquals(1, renderer.active.size)
     }
 
-    @Test fun letterboxAndControlsReserveVideoSubtitleRegion() {
-        val wide = danmakuViewport(1_920, 1_080, 2.4f, 0)
+    @Test fun controlsClipTheVideoSubtitleSafeRegionWithoutChangingItsLayout() {
+        val wide = danmakuViewport(1_920, 1_080, 2.4f)
         assertEquals(140f, wide.top, 0.01f)
         assertEquals(640f, wide.height, 0.01f)
-        val controls = danmakuViewport(1_920, 1_080, 2.4f, 500)
-        assertEquals(440f, controls.height, 0.01f)
-        val unknown = danmakuViewport(1_920, 1_080, 0f, 0)
+        assertEquals(780f, wide.visibleBottom(1_080, 60), 0.01f)
+        assertEquals(580f, wide.visibleBottom(1_080, 500), 0.01f)
+        assertEquals(780f, wide.visibleBottom(1_080, 0), 0.01f)
+        val unknown = danmakuViewport(1_920, 1_080, 0f)
         assertEquals(0f, unknown.left, 0f)
         assertEquals(864f, unknown.height, 0.01f)
-        assertEquals(0f, danmakuViewport(100, 100, 1f, 200).height, 0f)
+        val covered = danmakuViewport(100, 100, 1f)
+        assertEquals(covered.top, covered.visibleBottom(100, 200), 0f)
+    }
+
+    @Test fun opacityAndOutlineChangesKeepTheSameActiveCommentAndCursor() {
+        val renderer = scheduler(listOf(comment(0), comment(2_000)))
+        renderer.advance(1_000)
+        val entry = renderer.active.single()
+        val style = DanmakuStyle(opacityPercent = 40, outlineTenths = 30, densityPercent = 100, areaPercent = 100)
+        renderer.configure(style, 1_000f, 100f, 25f, 1_000)
+        assertSame(entry, renderer.active.single())
+        val x = renderer.x(entry, 1_000)
+        renderer.advance(2_000)
+        assertEquals(listOf(0L, 2_000L), renderer.active.map { it.comment.timeMs })
+        assertTrue(renderer.x(entry, 2_000) < x)
+    }
+
+    @Test fun changingScrollSpeedDoesNotMoveInFlightTextBackToTheEdge() {
+        val renderer = scheduler(listOf(comment(0)))
+        renderer.advance(2_000)
+        val x = renderer.x(renderer.active.single(), 2_000)
+        renderer.configure(DanmakuStyle(speedPercent = 200, densityPercent = 100, areaPercent = 100), 1_000f, 100f, 20f, 2_000)
+        val retimed = renderer.active.single()
+        assertEquals(x, renderer.x(retimed, 2_000), 1f)
+        assertTrue(renderer.x(retimed, 2_500) < x)
+    }
+
+    @Test fun overlayMotionAdmitsThirtyFramesOnSixtyAndOneHundredTwentyHertzDisplays() {
+        for (refreshHz in listOf(60, 120)) {
+            val clock = DanmakuMotionClock()
+            val draws = (0 until refreshHz).count { clock.takeFrame(it * 1_000_000_000L / refreshHz) }
+            assertEquals(30, draws)
+        }
+    }
+
+    @Test fun overlayDoesNotBurstAfterUiThreadStall() {
+        val clock = DanmakuMotionClock()
+        assertTrue(clock.takeFrame(0))
+        assertTrue(clock.takeFrame(250_000_000))
+        assertFalse(clock.takeFrame(266_666_667))
+        assertTrue(clock.takeFrame(283_333_334))
     }
 }

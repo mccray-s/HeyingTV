@@ -1,7 +1,6 @@
 package com.mccray.heyingtv.ui
 
 import android.view.Display
-import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -31,15 +30,11 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
@@ -59,7 +54,7 @@ private val playbackSidePanelShape = RoundedCornerShape(20.dp)
 private val queueArtworkShape = RoundedCornerShape(8.dp)
 internal val playbackSideInset = 20.dp
 
-/** A separate modal window: neither pointer nor remote input reaches the player underneath. */
+/** In-player modal layer: the backdrop consumes outside taps and the panel owns D-pad navigation. */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun PlaybackSidePanel(
@@ -80,7 +75,6 @@ internal fun PlaybackSidePanel(
     nextWarmth: () -> NextEpisodeWarmth,
 ) {
     key(panel) {
-        val input = LocalTvInput.current
         val theme = HeyingTheme.colors
         val back by rememberUpdatedState(onBack)
         var dismissed by remember { mutableStateOf(false) }
@@ -90,61 +84,50 @@ internal fun PlaybackSidePanel(
                 back()
             }
         }
-        Dialog(onDismissRequest = dismiss, properties = DialogProperties(
-            usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
-        )) {
-            val window = (LocalView.current.parent as DialogWindowProvider).window
-            val focusManager = LocalFocusManager.current
-            SideEffect {
-                // Retain the untouched video outside the opaque panel; no dialog-wide scrim.
-                window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            }
-            BoxWithConstraints(Modifier.fillMaxSize().observeInput(input)
-                .onKeyEvent {
-                    if (it.direction) {
-                        if (it.type == KeyEventType.KeyDown) {
-                            focusManager.moveFocus(when (it.key) {
-                                Key.DirectionUp -> FocusDirection.Up
-                                Key.DirectionDown -> FocusDirection.Down
-                                Key.DirectionLeft -> FocusDirection.Left
-                                else -> FocusDirection.Right
-                            })
-                        }
-                        true
-                    } else it.confirmation
-                }) {
-                // The transparent part belongs to this modal too, so a dismissal tap cannot
-                // also reveal or activate the underlying player's controls.
-                Box(Modifier.matchParentSize().pointerInput(Unit) {
-                    detectTapGestures(onTap = { dismiss() })
-                })
-                val panelWidth = when (panel) {
-                    PlaybackPanel.Diagnostics -> (maxWidth * .46f).coerceIn(400.dp, 520.dp)
-                    PlaybackPanel.Queue -> (maxWidth * .52f).coerceIn(392.dp, 560.dp)
-                    PlaybackPanel.Versions -> (maxWidth * .40f).coerceIn(340.dp, 460.dp)
-                }
-                Column(
-                    Modifier.align(Alignment.CenterEnd)
-                        .padding(end = playbackSideInset, top = 20.dp, bottom = 20.dp)
-                        .width(panelWidth.coerceAtMost((maxWidth - 28.dp).coerceAtLeast(1.dp)))
-                        .then(if (panel == PlaybackPanel.Queue || panel == PlaybackPanel.Diagnostics) Modifier.fillMaxHeight()
-                            else Modifier.heightIn(max = (maxHeight - 40.dp).coerceAtLeast(1.dp)))
-                        .clip(playbackSidePanelShape)
-                        .background(theme.panelSurface.copy(alpha = 0.95f))
-                        .border(1.dp, theme.panelBorder, playbackSidePanelShape)
-                        .pointerInput(Unit) { detectTapGestures(onTap = {}) }
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    when (panel) {
-                        PlaybackPanel.Versions -> VersionPanel(versions, busy, notice, terminal, onVersion, dismiss)
-                        PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
-                            onQueueItem, onRetryQueue, dismiss)
-                        PlaybackPanel.Diagnostics -> PlaybackInfoPanel(
-                            session.diagnostics, run.stream, session.preloadBytes, display, dismiss,
-                            cacheInfo = { session.cacheInfo(nextWarmth()) },
-                        )
+        val focusManager = LocalFocusManager.current
+        BoxWithConstraints(Modifier.fillMaxSize()
+            .onKeyEvent {
+                if (it.direction) {
+                    if (it.type == KeyEventType.KeyDown) {
+                        focusManager.moveFocus(when (it.key) {
+                            Key.DirectionUp -> FocusDirection.Up
+                            Key.DirectionDown -> FocusDirection.Down
+                            Key.DirectionLeft -> FocusDirection.Left
+                            else -> FocusDirection.Right
+                        })
                     }
+                    true
+                } else it.confirmation
+            }) {
+            Box(Modifier.matchParentSize().pointerInput(Unit) {
+                detectTapGestures(onTap = { dismiss() })
+            })
+            val panelWidth = when (panel) {
+                PlaybackPanel.Diagnostics -> (maxWidth * .46f).coerceIn(400.dp, 520.dp)
+                PlaybackPanel.Queue -> (maxWidth * .52f).coerceIn(392.dp, 560.dp)
+                PlaybackPanel.Versions -> (maxWidth * .40f).coerceIn(340.dp, 460.dp)
+            }
+            Column(
+                Modifier.align(Alignment.CenterEnd)
+                    .padding(end = playbackSideInset, top = 20.dp, bottom = 20.dp)
+                    .width(panelWidth.coerceAtMost((maxWidth - 28.dp).coerceAtLeast(1.dp)))
+                    .then(if (panel == PlaybackPanel.Queue || panel == PlaybackPanel.Diagnostics) Modifier.fillMaxHeight()
+                        else Modifier.heightIn(max = (maxHeight - 40.dp).coerceAtLeast(1.dp)))
+                    .clip(playbackSidePanelShape)
+                    .background(theme.panelSurface)
+                    .border(1.dp, theme.panelBorder, playbackSidePanelShape)
+                    .pointerInput(Unit) { detectTapGestures(onTap = {}) }
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (panel) {
+                    PlaybackPanel.Versions -> VersionPanel(versions, busy, notice, terminal, onVersion, dismiss)
+                    PlaybackPanel.Queue -> QueuePanel(client, queue, run.stream.item.id, busy,
+                        onQueueItem, onRetryQueue, dismiss)
+                    PlaybackPanel.Diagnostics -> PlaybackInfoPanel(
+                        session.diagnostics, run.stream, session.preloadBytes, display, dismiss,
+                        cacheInfo = { session.cacheInfo(nextWarmth()) },
+                    )
                 }
             }
         }
@@ -287,11 +270,10 @@ private fun ColumnScope.QueuePanel(
     val closeFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
     val requesters = remember { mutableStateMapOf<String, FocusRequester>() }
-    val initialIndex = queue.items.indexOfFirst { it.id == currentId }.coerceAtLeast(0)
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val currentIndex = remember(queue.items, currentId) { queue.items.indexOfFirst { it.id == currentId } }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0))
     var initialized by remember { mutableStateOf(false) }
     var focusedRow by remember { mutableStateOf<String?>(null) }
-    val ids = remember(queue.items) { queue.items.map { it.id } }
 
     Row(
         Modifier.fillMaxWidth(),
@@ -355,17 +337,17 @@ private fun ColumnScope.QueuePanel(
             tone = SettingsButtonTone.Neutral,
         )
     }
-    LaunchedEffect(ids, queue.loading) {
+    LaunchedEffect(queue.items, queue.loading, currentIndex) {
         // Queue refreshes and loading updates must not take focus from a surviving row.
-        if (!initialized || (focusedRow != null && focusedRow !in ids)) {
+        val focus = focusedRow
+        if (!initialized || (focus != null && queue.items.none { it.id == focus })) {
             initialized = queue.items.isNotEmpty() || !queue.loading
-            val index = queue.items.indexOfFirst { it.id == currentId }.takeIf { it >= 0 }
-                ?: queue.items.indices.firstOrNull()
+            val index = currentIndex.takeIf { it >= 0 } ?: queue.items.indices.firstOrNull()
             if (index == null) {
                 closeFocus.requestFocus()
             } else {
                 val id = queue.items[index].id
-                list.scrollToItem(index)
+                if (list.firstVisibleItemIndex != index || list.firstVisibleItemScrollOffset != 0) list.scrollToItem(index)
                 snapshotFlow { requesters[id] }.first { it != null }?.requestFocus()
             }
         }

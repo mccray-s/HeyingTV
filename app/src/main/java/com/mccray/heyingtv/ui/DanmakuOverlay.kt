@@ -2,9 +2,9 @@ package com.mccray.heyingtv.ui
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -24,6 +24,7 @@ internal fun DanmakuOverlay(
     style: DanmakuStyle,
     viewportAspect: Float,
     bottomInsetPx: Int,
+    resumed: Boolean,
     modifier: Modifier = Modifier,
 ) {
     key(player) {
@@ -31,13 +32,14 @@ internal fun DanmakuOverlay(
             factory = { DanmakuCanvas(it, player) },
             modifier = modifier,
             onRelease = { it.release() },
-            update = { it.update(comments, style, viewportAspect, bottomInsetPx) },
+            update = { it.update(comments, style, viewportAspect, bottomInsetPx, resumed) },
         )
     }
 }
 
 private class DanmakuCanvas(context: Context, private val player: Player) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD }
+    private val outlinePaint = Paint(paint).apply { style = Paint.Style.STROKE }
     private val scheduler = DanmakuScheduler { paint.measureText(it) }
     private var source: List<DanmakuComment>? = null
     private var style = DanmakuStyle()
@@ -50,16 +52,36 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
     private var alpha = 255
     private var released = false
     private var visibleToUser = true
-    private val wake = Runnable { invalidate() }
+    private var resumed = true
+    private var positionChanged = false
+    private val choreographer = Choreographer.getInstance()
+    private val motionClock = DanmakuMotionClock()
+    private var motionPending = false
+    private var wakePending = false
+    private val wake = Runnable {
+        wakePending = false
+        invalidate()
+    }
+    private val motion = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            motionPending = false
+            if (motionClock.takeFrame(frameTimeNanos)) invalidate()
+            else requestMotion()
+        }
+    }
     private val listener = object : Player.Listener {
+        override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            positionChanged = positionChanged || oldPosition.positionMs != newPosition.positionMs
+        }
         override fun onEvents(player: Player, events: Player.Events) {
             if (released) return
             // Each PlaybackSession owns a new player. Its initial item can arrive after attachment.
-            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
-                events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) || positionChanged) {
+                positionChanged = false
                 scheduler.reset(position())
-            }
-            removeCallbacks(wake)
+            } else if (!events.contains(Player.EVENT_IS_PLAYING_CHANGED) &&
+                !events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) return
+            cancelWakeups()
             invalidate()
         }
     }
@@ -74,20 +96,22 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         player.addListener(listener)
     }
 
-    fun update(comments: List<DanmakuComment>, nextStyle: DanmakuStyle, nextAspect: Float, inset: Int) {
+    fun update(comments: List<DanmakuComment>, nextStyle: DanmakuStyle, nextAspect: Float, inset: Int, resumed: Boolean) {
         if (released) return
-        val geometryChanged = style != nextStyle || aspect != nextAspect || bottomInset != inset
+        val layoutChanged = style != nextStyle || aspect != nextAspect
+        val drawingChanged = bottomInset != inset || this.resumed != resumed
         style = nextStyle
         aspect = nextAspect
         bottomInset = inset
-        if (geometryChanged) configure()
+        this.resumed = resumed
+        if (layoutChanged) configure()
         val sourceChanged = source !== comments
         if (sourceChanged) {
             source = comments
             scheduler.replace(comments, position())
         }
-        if (geometryChanged || sourceChanged) {
-            removeCallbacks(wake)
+        if (layoutChanged || drawingChanged || sourceChanged) {
+            cancelWakeups()
             invalidate()
         }
     }
@@ -97,12 +121,18 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
     private fun configure() {
         paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,
             style.fontSize.coerceIn(10, 64).toFloat(), resources.displayMetrics)
-        strokeWidth = style.outlineTenths.coerceIn(0, 60) / 10f * resources.displayMetrics.density
+        val density = resources.displayMetrics.density
+        val outlineReserve = 6f * density
+        strokeWidth = style.outlineTenths.coerceIn(0, 60) / 10f * density
         val metrics = paint.fontMetrics
-        laneHeight = ceil(metrics.descent - metrics.ascent + strokeWidth * 2f + 4f * resources.displayMetrics.density)
-        baseline = -metrics.ascent + strokeWidth
+        // Reserve room once so changing the outline does not move the tracks.
+        laneHeight = ceil(metrics.descent - metrics.ascent + outlineReserve * 2f + 4f * density)
+        baseline = -metrics.ascent + outlineReserve
         alpha = style.opacityPercent.coerceIn(0, 100) * 255 / 100
-        viewport = danmakuViewport(width, height, aspect, bottomInset)
+        outlinePaint.textSize = paint.textSize
+        outlinePaint.strokeWidth = strokeWidth * 2f
+        outlinePaint.color = alpha shl 24
+        viewport = danmakuViewport(width, height, aspect)
         scheduler.configure(style, viewport.width, viewport.height, laneHeight, position())
     }
 
@@ -113,63 +143,81 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        removeCallbacks(wake)
-        if (released || !visibleToUser || !style.enabled || alpha == 0 || viewport.height <= 0f) return
+        if (wakePending) {
+            wakePending = false
+            removeCallbacks(wake)
+        }
+        if (released || !resumed || !visibleToUser || !style.enabled || alpha == 0) return
+        val clipBottom = viewport.visibleBottom(height, bottomInset)
+        if (clipBottom <= viewport.top) return
         val time = position()
         scheduler.advance(time)
         val checkpoint = canvas.save()
-        canvas.clipRect(viewport.left, viewport.top, viewport.left + viewport.width, viewport.top + viewport.height)
+        val right = viewport.left + viewport.width
+        canvas.clipRect(viewport.left, viewport.top, right, clipBottom)
         for (entry in scheduler.active) {
+            val top = viewport.top + entry.lane * laneHeight
+            if (top >= clipBottom) continue
             val x = viewport.left + scheduler.x(entry, time)
-            val y = viewport.top + entry.lane * laneHeight + baseline
-            if (strokeWidth > 0f) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = strokeWidth * 2f
-                paint.color = Color.BLACK
-                paint.alpha = alpha
-                canvas.drawText(entry.text, x, y, paint)
-            }
-            paint.style = Paint.Style.FILL
-            paint.color = Color.rgb((entry.comment.rgb shr 16) and 255, (entry.comment.rgb shr 8) and 255, entry.comment.rgb and 255)
-            paint.alpha = alpha
+            if (x - strokeWidth >= right || x + entry.width + strokeWidth <= viewport.left) continue
+            val y = top + baseline
+            if (strokeWidth > 0f) canvas.drawText(entry.text, x, y, outlinePaint)
+            paint.color = (alpha shl 24) or entry.comment.rgb
             canvas.drawText(entry.text, x, y, paint)
         }
         canvas.restoreToCount(checkpoint)
-        if (!player.isPlaying || !isAttachedToWindow) return
-        val next = scheduler.nextChangeMs(time) ?: return
-        if (next <= time) postInvalidateOnAnimation()
+        val next = if (player.isPlaying && isAttachedToWindow) scheduler.nextChangeMs(time) else null
+        if (next == null) {
+            cancelWakeups()
+            return
+        }
+        if (next <= time) requestMotion()
         else {
+            cancelWakeups()
             val delay = ceil((next - time) / player.playbackParameters.speed.toDouble()).toLong()
+            wakePending = true
             postDelayed(wake, max(1L, delay))
+        }
+    }
+
+    private fun requestMotion() {
+        if (motionPending) return
+        motionPending = true
+        choreographer.postFrameCallback(motion)
+    }
+
+    private fun cancelWakeups() {
+        if (motionPending) {
+            motionPending = false
+            choreographer.removeFrameCallback(motion)
+        }
+        if (wakePending) {
+            wakePending = false
+            removeCallbacks(wake)
         }
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
         visibleToUser = isVisible
-        removeCallbacks(wake)
-        if (!released) scheduler.reset(position())
+        cancelWakeups()
         if (isVisible) invalidate()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!released) {
-            scheduler.reset(position())
-            invalidate()
-        }
+        if (!released) invalidate()
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(wake)
-        scheduler.active.clear()
+        cancelWakeups()
         super.onDetachedFromWindow()
     }
 
     fun release() {
         if (released) return
         released = true
-        removeCallbacks(wake)
+        cancelWakeups()
         player.removeListener(listener)
         source = null
         scheduler.clear()
