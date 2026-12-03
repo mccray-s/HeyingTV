@@ -128,6 +128,7 @@ internal fun HomeScreen(
     val focus = rememberTvFocus(::rememberHomeFocus)
     val contentFocus = remember { HomeContentFocus() }
     val list = rememberLazyListState()
+    var revealTopPress by remember { mutableStateOf<Long?>(null) }
     val coverPrefetcher = rememberCoverPrefetcher(client)
     val fastFling = remember { mutableStateOf(false) }
     val deferShelves = remember(input) { derivedStateOf { fastFling.value && !input.remote } }
@@ -305,13 +306,45 @@ internal fun HomeScreen(
         val heroUnderHeader = lines.firstOrNull { it.section != null }?.let {
             it.section?.let { section -> section.kind == EmbySectionKind.SPOTLIGHT && section.items.isNotEmpty() } == true
         } == true && data.initial == LoadPhase.Ready && data.warning == null && model.error == null
+        val firstContentIndex = if (lines.size > 1 && data.initial == LoadPhase.Ready &&
+            data.warning == null && model.error == null) 1 else 0
+        fun canRevealTop(): Boolean {
+            // The empty notice row has zero height. LazyColumn may report a backward
+            // direction there even though the first real row is already at offset zero.
+            return list.canScrollBackward && list.layoutInfo.visibleItemsInfo.none {
+                it.index == firstContentIndex && it.offset >= 0
+            }
+        }
+        fun revealTop(downTime: Long): Boolean {
+            if (revealTopPress == downTime) return true
+            if (!canRevealTop()) return false
+            revealTopPress = downTime
+            scope.launch { list.scrollToItem(0) }
+            return true
+        }
         val fling = rememberFastTouchFling(fastFling, { list.isScrollInProgress }) { list.layoutInfo.viewportSize.height }
+        var interceptedTopExit = false
         LazyColumn(state = list, flingBehavior = fling,
             contentPadding = PaddingValues(top = if (heroUnderHeader) 0.dp else HomeBarHeight, bottom = 40.dp),
-            modifier = Modifier.fillMaxSize().focusGroup().onKeyEvent { event ->
+            modifier = Modifier.fillMaxSize().focusProperties {
+                // The fixed header sits above the lazy viewport, not outside its clipped bounds.
+                onExit = {
+                    if (requestedFocusDirection == FocusDirection.Up && canRevealTop()) {
+                        interceptedTopExit = true
+                        cancelFocusChange()
+                    }
+                }
+            }.focusGroup().onKeyEvent { event ->
                 if (event.key != Key.DirectionUp || !canFocus) return@onKeyEvent false
-                if (event.type == KeyEventType.KeyDown && !focusManager.moveFocus(FocusDirection.Up)) {
-                    focus.requester(homeAction)?.requestFocus()
+                val downTime = event.nativeKeyEvent.downTime
+                if (event.type == KeyEventType.KeyUp) {
+                    if (revealTopPress == downTime) revealTopPress = null
+                } else if (event.type == KeyEventType.KeyDown && revealTopPress != downTime) {
+                    interceptedTopExit = false
+                    val moved = focusManager.moveFocus(FocusDirection.Up)
+                    if ((interceptedTopExit || !moved) && !revealTop(downTime)) {
+                        focus.requester(homeAction)?.requestFocus()
+                    }
                 }
                 true
             }) {
@@ -426,11 +459,21 @@ internal fun HomeScreen(
         }
         Box(Modifier.fillMaxWidth().height(104.dp).background(topScrim))
         Row(Modifier.fillMaxWidth().height(HomeBarHeight).padding(horizontal = TvSafe).onPreviewKeyEvent { event ->
-            if (event.key != Key.DirectionDown) return@onPreviewKeyEvent false
-            if (event.type == KeyEventType.KeyDown) {
-                contentFocus.enter(focus, route.lastContentFocus, barBottom)
+            when (event.key) {
+                Key.DirectionDown -> {
+                    if (event.type == KeyEventType.KeyDown) contentFocus.enter(focus, route.lastContentFocus, barBottom)
+                    true
+                }
+                Key.DirectionUp -> {
+                    val downTime = event.nativeKeyEvent.downTime
+                    when (event.type) {
+                        KeyEventType.KeyDown -> revealTop(downTime)
+                        KeyEventType.KeyUp -> (revealTopPress == downTime).also { if (it) revealTopPress = null }
+                        else -> false
+                    }
+                }
+                else -> false
             }
-            true
         },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
