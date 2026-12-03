@@ -16,13 +16,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
-internal enum class PictureTapZone { Left, Center, Right }
+internal enum class PictureDoubleTapAction { Rewind, TogglePlayback, FastForward }
 internal enum class PictureDragKind { Brightness, Volume, Seek }
 
-internal fun pictureTapZone(x: Float, width: Int): PictureTapZone = when {
-    x < width / 3f -> PictureTapZone.Left
-    x >= width * (2f / 3f) -> PictureTapZone.Right
-    else -> PictureTapZone.Center
+internal fun pictureDoubleTapAction(x: Float, y: Float, width: Int, height: Int): PictureDoubleTapAction = when {
+    y < height * .75f -> PictureDoubleTapAction.TogglePlayback
+    x < width / 3f -> PictureDoubleTapAction.Rewind
+    x >= width * (2f / 3f) -> PictureDoubleTapAction.FastForward
+    else -> PictureDoubleTapAction.TogglePlayback
 }
 
 internal fun pictureDragKind(startX: Float, width: Int, dx: Float, dy: Float): PictureDragKind = when {
@@ -49,7 +50,7 @@ internal fun Modifier.playbackPictureGestures(
     playbackId: Int,
     doubleTapSlop: Int,
     onTap: () -> Unit,
-    onDoubleTap: (PictureTapZone) -> Unit,
+    onDoubleTap: (PictureDoubleTapAction) -> Unit,
     onDrag: (PictureDragKind) -> PictureDrag?,
 ): Modifier {
     val tap by rememberUpdatedState(onTap)
@@ -71,12 +72,13 @@ internal fun Modifier.playbackPictureGestures(
                     tap()
                     break
                 }
-                val zone = pictureTapZone(down.position.x, size.width)
-                val matched = next.type == PointerType.Touch && pictureTapZone(next.position.x, size.width) == zone &&
+                val action = pictureDoubleTapAction(down.position.x, down.position.y, size.width, size.height)
+                val matched = next.type == PointerType.Touch &&
+                    pictureDoubleTapAction(next.position.x, next.position.y, size.width, size.height) == action &&
                     next.uptimeMillis - upTime >= viewConfiguration.doubleTapMinTimeMillis &&
                     (next.position - down.position).getDistanceSquared() <= doubleTapSlop.toFloat() * doubleTapSlop
                 if (matched) {
-                    if (trackPicturePress(next, startDrag) != null) doubleTap(zone)
+                    if (trackPicturePress(next, startDrag) != null) doubleTap(action)
                     break
                 }
                 tap()

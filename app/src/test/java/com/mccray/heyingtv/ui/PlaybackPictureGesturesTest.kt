@@ -4,11 +4,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlaybackPictureGesturesTest {
-    @Test fun doubleTapAtRegionBoundariesUsesANonOverlappingAction() {
-        assertEquals(PictureTapZone.Left, pictureTapZone(199f, 600))
-        assertEquals(PictureTapZone.Center, pictureTapZone(200f, 600))
-        assertEquals(PictureTapZone.Center, pictureTapZone(399f, 600))
-        assertEquals(PictureTapZone.Right, pictureTapZone(400f, 600))
+    @Test fun topAndMiddleOfThePictureTogglePlaybackEvenAtTheSides() {
+        for (x in listOf(1f, 300f, 599f)) {
+            for (y in listOf(1f, 200f, 299f)) {
+                assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(x, y, 600, 400))
+            }
+        }
+    }
+
+    @Test fun onlyTheBottomCornersSeekAndTheBottomCenterStillToggles() {
+        assertEquals(PictureDoubleTapAction.Rewind, pictureDoubleTapAction(199f, 300f, 600, 400))
+        assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(200f, 300f, 600, 400))
+        assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(399f, 399f, 600, 400))
+        assertEquals(PictureDoubleTapAction.FastForward, pictureDoubleTapAction(400f, 300f, 600, 400))
+        assertEquals(PictureDoubleTapAction.FastForward, pictureDoubleTapAction(599f, 399f, 600, 400))
     }
 
     @Test fun horizontalMovementSeeksFromEitherEdgeButVerticalMovementUsesTheStartingSide() {

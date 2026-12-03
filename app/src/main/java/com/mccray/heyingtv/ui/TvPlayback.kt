@@ -636,8 +636,8 @@ internal fun PlaybackSurface(
         quickSeekFeedback = QuickSeekFeedback(target, eventTime)
     }
 
-    fun pictureDoubleTap(zone: PictureTapZone) {
-        if (zone == PictureTapZone.Center) {
+    fun pictureDoubleTap(action: PictureDoubleTapAction) {
+        if (action == PictureDoubleTapAction.TogglePlayback) {
             if (!canAdjustPlayback) return
             val wasPlaying = player.playWhenReady
             togglePlayback()
@@ -645,7 +645,7 @@ internal fun PlaybackSurface(
             pictureFeedback = PictureFeedback(if (wasPlaying) R.string.tv_playback_pause else R.string.tv_playback_play)
         } else if (canSeek) {
             val position = player.currentPosition.coerceIn(0, state.duration)
-            val step = preferences.seekStepSeconds * 1_000L * if (zone == PictureTapZone.Left) -1 else 1
+            val step = preferences.seekStepSeconds * 1_000L * if (action == PictureDoubleTapAction.Rewind) -1 else 1
             commitQuickSeek(position + step.coerceIn(-position, state.duration - position), SystemClock.uptimeMillis())
         }
     }
