@@ -563,8 +563,10 @@ internal class EmbyClient private constructor(
             if (choice.subtitleIndex != null && choice.subtitleIndex != SubtitleOff &&
                 tracks.none { it.subtitle && it.index == choice.subtitleIndex }) throw EmbyException("所选字幕已不可用。")
             val sourceVideo = video?.sourceVideo()
-            val description = safeText(sourceVideo?.summary().orEmpty(), "视频格式未知")
-            val label = "版本 ${i + 1} · $description"
+            val label = safeText(source.optString("Name"), "").ifBlank {
+                val description = safeText(sourceVideo?.summary().orEmpty(), "视频格式未知")
+                "版本 ${i + 1} · $description"
+            }
             val method: EmbyMethod
             val url: HttpUrl
             val hls: Boolean
@@ -702,17 +704,19 @@ internal class EmbyClient private constructor(
     private fun JSONObject.videoVersions(itemId: String): List<VideoVersion> =
         optJSONArray("MediaSources")?.playableSources()?.mapIndexed { index, (id, source) ->
             val streams = source.optJSONArray("MediaStreams")
-            val video = streams?.objects()?.firstOrNull { it.optString("Type") == "Video" }
-            val width = video?.optInt("Width") ?: 0
-            val height = video?.optInt("Height") ?: 0
-            val summary = listOfNotNull(
-                if (width > 0 && height > 0) "${width}×$height" else null,
-                video?.stringOrNull("Codec"),
-                video?.stringOrNull("VideoRangeType") ?: video?.stringOrNull("VideoRange"),
-            ).joinToString(" · ").let { safeText(it, "") }
+            val label = safeText(source.optString("Name"), "").ifBlank {
+                val video = streams?.objects()?.firstOrNull { it.optString("Type") == "Video" }
+                val width = video?.optInt("Width") ?: 0
+                val height = video?.optInt("Height") ?: 0
+                val summary = listOfNotNull(
+                    if (width > 0 && height > 0) "${width}×$height" else null,
+                    video?.stringOrNull("Codec"),
+                    video?.stringOrNull("VideoRangeType") ?: video?.stringOrNull("VideoRange"),
+                ).joinToString(" · ").let { safeText(it, "") }
+                if (summary.isEmpty()) "版本 ${index + 1}" else "版本 ${index + 1} · $summary"
+            }
             VideoVersion(
-                id,
-                if (summary.isEmpty()) "版本 ${index + 1}" else "版本 ${index + 1} · $summary",
+                id, label,
                 source.sourceBadges(),
                 streams?.objects()?.mapNotNull { it.playbackTrack(itemId, id) }?.toList().orEmpty(),
             )
@@ -1143,8 +1147,9 @@ private fun JSONObject.sourceBadges(): List<String> {
 }
 
 private fun JSONArray.playableSources(): Sequence<Pair<String, JSONObject>> = objects()
+    // Emby marks alternate versions of the same item as Grouping, including direct-play sources.
     .filterNot { source ->
-        source.optString("Type").equals("Placeholder", true) || source.optString("Type").equals("Grouping", true) ||
+        source.optString("Type").equals("Placeholder", true) ||
             source.optBoolean("RequiresOpening") || source.optBoolean("RequiresClosing") ||
             playbackCapabilityKeys.all { key -> !source.isNull(key) && !source.optBoolean(key) }
     }.mapNotNull { source -> source.stringOrNull("Id")?.let { it to source } }.distinctBy { it.first }

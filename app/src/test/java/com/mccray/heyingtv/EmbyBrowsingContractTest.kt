@@ -610,8 +610,11 @@ class EmbyBrowsingContractTest {
     @Test fun videoVersionDiscoveryIgnoresDuplicatesAndUnavailableSources() = withEmby({
         if (method != "GET") json("{}", 405)
         else when (requestUrl?.encodedPath) {
-            "/prefix/Items/single/PlaybackInfo" -> json("""{"MediaSources":[{"Id":"a"},{"Id":"a"},{"Id":"b","Type":"Placeholder"}]}""")
-            "/prefix/Items/multi/PlaybackInfo" -> json("""{"MediaSources":[{"Id":"a"},{"Id":"b","MediaStreams":[{"Type":"Video","Width":3840,"Height":2160,"Codec":"hevc"}]},{"Id":"c","RequiresOpening":true}]}""")
+            "/prefix/Items/single/PlaybackInfo" -> json("""{"MediaSources":[{"Id":"a"},{"Id":"a"},{"Id":"b","Type":"Placeholder"},
+                {"Id":"disabled","Type":"Grouping","SupportsDirectPlay":false,"SupportsDirectStream":false,"SupportsTranscoding":false}]}""")
+            "/prefix/Items/multi/PlaybackInfo" -> json("""{"MediaSources":[{"Id":"a"},
+                {"Id":"b","Type":"Grouping","Name":"/private/media.mkv","SupportsDirectPlay":true,"MediaStreams":[{"Type":"Video","Width":3840,"Height":2160,"Codec":"hevc"}]},
+                {"Id":"c","RequiresOpening":true}]}""")
             else -> json("""{"MediaSources":[]}""")
         }
     }) { client ->
@@ -620,6 +623,42 @@ class EmbyBrowsingContractTest {
         val versions = client.videoVersions("multi")
         assertEquals(listOf("a", "b"), versions.map { it.id })
         assertTrue(versions.last().label.contains("3840×2160"))
+    }
+
+    @Test fun groupedAlternateAppearsInDetailsAndCanBeSelectedForDirectPlay() {
+        val requestedSources = ConcurrentLinkedQueue<String>()
+        val sources = """[
+            {"Id":"original","Type":"Default","Name":"4K DV P7 - 50 Mbps","Container":"mkv",
+             "SupportsDirectPlay":true,"MediaStreams":[{"Type":"Audio","Index":1,"Codec":"aac"}]},
+            {"Id":"alternate","Type":"Grouping","Name":"4K DV P8 - 25 Mbps","Container":"mkv",
+             "SupportsDirectPlay":true,"MediaStreams":[{"Type":"Audio","Index":2,"Codec":"aac"}]}]"""
+        withEmby({
+            when (requestUrl?.encodedPath) {
+                "/prefix/Users/user/Items/item" ->
+                    json("""{"Id":"item","Name":"多版本影片","Type":"Movie","MediaSources":$sources}""")
+                "/prefix/Items/item/PlaybackInfo" -> {
+                    val payload = JSONObject(body.readUtf8())
+                    requestedSources.add(payload.optString("MediaSourceId", "automatic"))
+                    val offered = if (payload.has("MediaSourceId"))
+                        org.json.JSONArray(sources).getJSONObject(1).let { "[$it]" } else sources
+                    json("""{"PlaySessionId":"session","MediaSources":$offered}""")
+                }
+                else -> json("{}", 404)
+            }
+        }) { client ->
+            val detail = client.detailPage("item")
+            assertEquals(listOf("4K DV P7 - 50 Mbps", "4K DV P8 - 25 Mbps"),
+                detail.videoVersions?.options?.map { it.label })
+            val profile = JSONObject()
+            assertEquals(listOf("original", "alternate"), client.offers(detail.item, profile).map { it.sourceId })
+            val choice = EmbyTrackChoice(audioIndex = 2)
+            val alternate = checkNotNull(client.offers(detail.item, profile, "alternate", choice = choice).single().stream)
+            assertEquals(listOf("automatic", "alternate"), requestedSources.toList())
+            assertEquals(EmbyMethod.DirectPlay, alternate.method)
+            assertEquals("true", alternate.url.queryParameter("Static"))
+            assertEquals("alternate", alternate.url.queryParameter("MediaSourceId"))
+            assertEquals(choice, alternate.choice)
+        }
     }
 
     @Test fun detailAndDiscoveredVersionTracksStayScopedToTheirOwnMediaSource() = withEmby({
@@ -685,7 +724,7 @@ class EmbyBrowsingContractTest {
                         {"Id":"same","Container":"mp4","SupportsDirectPlay":$direct,"SupportsTranscoding":true,
                          "TranscodingUrl":"Videos/item/master.m3u8?VideoCodec=h264",
                          "MediaStreams":[{"Type":"Video","Codec":"h264"}]},
-                        {"Id":"same","Type":"Default"},{"Id":"unused","Type":"Grouping"}]}""")
+                        {"Id":"same","Type":"Default"},{"Id":"unused","Type":"Placeholder"}]}""")
                 }
                 "/prefix/Videos/item/stream" -> {
                     codecs.add(if (url.queryParameter("Static") == "true") "static" else "unexpected")
