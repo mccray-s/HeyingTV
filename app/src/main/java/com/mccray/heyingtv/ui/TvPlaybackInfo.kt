@@ -210,10 +210,21 @@ internal fun ColumnScope.PlaybackInfoPanel(
             } else if (cache.disk.bytes > 0) {
                 InfoRow(R.string.playback_info_disk_ahead, stringResource(R.string.playback_info_disk_no_timeline))
             }
-            InfoRow(R.string.playback_info_disk_next,
-                stringResource(R.string.playback_info_disk_next_value, mib(cache.next.diskBytes), stringResource(
-                    if (cache.next.ready) R.string.playback_info_disk_ready else R.string.playback_info_disk_not_ready,
-                )))
+            val next = cache.next
+            val nextStart = next.startPositionMs
+            if (nextStart == null) {
+                InfoRow(R.string.playback_info_disk_next, stringResource(R.string.playback_info_disk_not_ready))
+            } else {
+                val status = when {
+                    next.ready -> R.string.playback_info_disk_ready
+                    next.budgetReached -> R.string.playback_info_preload_limit
+                    else -> R.string.playback_info_disk_not_ready
+                }
+                InfoRow(R.string.playback_info_disk_next, stringResource(
+                    R.string.playback_info_disk_next_value, mib(next.inputBytes), mib(next.diskBytes), stringResource(status)))
+                InfoRow(R.string.playback_info_preload_range, stringResource(
+                    R.string.playback_info_preload_range_value, clock(nextStart), numbers.format(next.targetDurationMs / 1_000.0)))
+            }
         }
         PlaybackQualityInfo(diagnostics, numbers)
         val context = LocalContext.current

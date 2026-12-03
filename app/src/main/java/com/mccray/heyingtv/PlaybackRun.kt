@@ -8,6 +8,7 @@ internal data class PlaybackRun(
     val recovery: PlaybackCheckpoint? = null,
     val recoveryItem: EmbyItem? = null,
     val recoveryOffers: List<EmbyOffer>? = null,
+    val startupIntro: PlaybackStartupIntro? = null,
 ) {
     val seekThumbnailItemId: String?
         get() {
@@ -21,6 +22,24 @@ internal data class PlaybackRun(
                 stream.sourceId == itemId || offers.singleOrNull()?.sourceId == stream.sourceId
             }
         }
+}
+
+/** A version-scoped marker supplies the initial position even when the STRM has no runtime. */
+internal data class PlaybackStartupIntro(
+    val range: PlaybackSegment,
+    private val referenceDurationMs: Long,
+    private val segmentRevision: Int,
+    private val segmentSources: PlaybackSegmentSourcePreferences,
+) {
+    val endMs: Long = requireNotNull(range.endMs)
+
+    fun confirm(durationMs: Long, seekable: Boolean, positionMs: Long, revision: Int,
+        autoSkipIntro: Boolean, sources: PlaybackSegmentSourcePreferences,
+    ): PlaybackSegment? = range.takeIf {
+        seekable && positionMs >= endMs && autoSkipIntro && revision == segmentRevision &&
+            sources == segmentSources && (durationMs <= 0 ||
+                endMs < durationMs && (referenceDurationMs <= 0 || referenceDurationMs == durationMs))
+    }
 }
 
 /** A source change negotiates from this snapshot without changing the live player or its reported time. */

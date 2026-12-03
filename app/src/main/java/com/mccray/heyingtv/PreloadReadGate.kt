@@ -24,6 +24,9 @@ internal class PreloadReadGate(private val maxBytes: Long, private val networkId
     val bytesRead: Long
         get() = synchronized(monitor) { consumed }
 
+    val budgetReached: Boolean
+        get() = synchronized(monitor) { consumed >= maxBytes }
+
     fun setAllowed(value: Boolean) {
         synchronized(monitor) {
             if (allowed == value) return

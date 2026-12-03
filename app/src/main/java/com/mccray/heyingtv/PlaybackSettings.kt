@@ -12,7 +12,6 @@ private const val PreloadThresholdStep = 5
 internal const val MaxPreloadThreshold = 95
 internal const val NextEpisodeDiskLimit = 64L * 1024 * 1024
 internal const val NextEpisodeMemoryLimit = 12L * 1024 * 1024
-internal const val NextEpisodeStartupMs = 1_500L
 
 internal fun stepPreloadThreshold(current: Int, direction: Int): Int =
     if (current == 0) DefaultPreloadThreshold

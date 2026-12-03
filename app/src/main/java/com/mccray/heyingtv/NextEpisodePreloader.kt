@@ -26,30 +26,29 @@ internal data class PreparedNextEpisode(
     val target: NextEpisodeTarget,
     val stream: EmbyStream,
     val offers: List<EmbyOffer>,
-    val candidateIntro: PlaybackSegment?,
+    val startupIntro: PlaybackStartupIntro?,
 ) {
-    val startPositionMs get() = candidateIntro?.endMs ?: stream.startPositionMs
-
-    fun confirmIntro(durationMs: Long, seekable: Boolean, segmentRevision: Int, autoSkipIntro: Boolean,
-        segmentSources: PlaybackSegmentSourcePreferences,
-    ): PlaybackSegment? =
-        candidateIntro?.takeIf {
-            // The exact frame range and episode override are keyed by duration. A near match isn't sufficient.
-            seekable && autoSkipIntro && segmentRevision == target.segmentRevision &&
-                segmentSources == target.segmentSources &&
-                durationMs == stream.sourceDurationMs
-        }
+    val startPositionMs get() = startupIntro?.endMs ?: stream.startPositionMs
+    val targetDurationMs get() = if (startupIntro == null) 12_000L else 5_000L
 }
 
-internal data class NextEpisodeWarmth(val diskBytes: Long = 0, val ready: Boolean = false)
+internal data class NextEpisodeWarmth(
+    val diskBytes: Long = 0,
+    val inputBytes: Long = 0,
+    val startPositionMs: Long? = null,
+    val targetDurationMs: Long = 0,
+    val ready: Boolean = false,
+    val budgetReached: Boolean = false,
+)
 
 internal fun canReadNextEpisode(thresholdPercent: Int, positionMs: Long, durationMs: Long,
-    bufferedMs: Long, isPlaying: Boolean, speed: Float,
+    bufferedMs: Long, isPlaying: Boolean, speed: Float, automaticAdvanceMs: Long? = null,
 ): Boolean {
     if (thresholdPercent == 0 || !isPlaying || positionMs < 0 || durationMs <= 0 || positionMs >= durationMs) return false
-    if (positionMs.toDouble() / durationMs < thresholdPercent / 100.0) return false
-    // Already buffered to the end: don't require eight seconds of runtime remaining.
-    return bufferedMs >= durationMs || bufferedMs - positionMs >= 8_000 * speed.coerceAtLeast(1f)
+    // When the viewer explicitly enabled a trusted terminal advance, this is the intended switch time.
+    val end = automaticAdvanceMs?.takeIf { it > positionMs && it < durationMs } ?: durationMs
+    if (positionMs.toDouble() / end < thresholdPercent / 100.0) return false
+    return bufferedMs >= end || bufferedMs - positionMs >= 8_000 * speed.coerceAtLeast(1f)
 }
 
 internal fun preloadByteBudget(requestedBytes: Long, heapLimit: Long, heapUsed: Long): Long {
@@ -61,12 +60,12 @@ internal fun preloadByteBudget(requestedBytes: Long, heapLimit: Long, heapUsed: 
 
 /** Only an identified progressive candidate owns shared disk space. */
 internal class NextEpisodeDiskAllocation(private val requiredBytes: Long) {
-    fun reservation(ready: Boolean, committedBytes: Long): Long =
-        if (requiredBytes <= 0) 0 else if (ready) committedBytes.coerceAtLeast(0)
+    fun reservation(settled: Boolean, committedBytes: Long): Long =
+        if (requiredBytes <= 0) 0 else if (settled) committedBytes.coerceAtLeast(0)
         else maxOf(requiredBytes, committedBytes)
 
-    fun canRead(freeBytes: Long, ready: Boolean, committedBytes: Long): Boolean =
-        requiredBytes <= 0 || freeBytes >= reservation(ready, committedBytes)
+    fun canRead(freeBytes: Long, settled: Boolean, committedBytes: Long): Boolean =
+        requiredBytes <= 0 || freeBytes >= reservation(settled, committedBytes)
 }
 
 /** Application-thread owner; a prepared source outlives the old playback run only on explicit handoff. */
@@ -88,15 +87,18 @@ internal class NextEpisodePreloader(
     private var allocation: NextEpisodeDiskAllocation? = null
 
     val warmth: NextEpisodeWarmth
-        get() = warm?.let { NextEpisodeWarmth(it.disk?.window?.bytes ?: 0, it.ready) } ?: NextEpisodeWarmth()
+        get() = warm?.let {
+            NextEpisodeWarmth(it.disk?.window?.bytes ?: 0, it.bytesRead, it.plan.startPositionMs,
+                it.plan.targetDurationMs, it.ready, it.budgetReached)
+        } ?: NextEpisodeWarmth()
 
     val diskReservation: Long
-        get() = warm?.let { allocation?.reservation(it.ready, it.disk?.window?.bytes ?: 0) } ?: 0
+        get() = warm?.let { allocation?.reservation(it.settled, it.disk?.window?.bytes ?: 0) } ?: 0
 
     private fun allowWarmReads() {
         val candidate = warm ?: return
         candidate.setAllowed(allowed && allocation?.canRead(
-            freeDiskBytes, candidate.ready, candidate.disk?.window?.bytes ?: 0) == true)
+            freeDiskBytes, candidate.settled, candidate.disk?.window?.bytes ?: 0) == true)
     }
 
     fun update(next: NextEpisodeTarget?, canRead: Boolean, freeDiskBytes: Long,
@@ -193,7 +195,7 @@ internal class WarmEpisodeSource(
     private val media = playbackMediaItem(plan.stream, emptyList())
     val renderers = PlaybackRateRenderers(context)
     private val builder = DefaultPreloadManager.Builder(context) {
-        DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(plan.startPositionMs, NextEpisodeStartupMs)
+        DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(plan.startPositionMs, plan.targetDurationMs)
     }.setRenderersFactory(renderers)
         .setMediaSourceFactory(playbackMediaSourceFactory(client, plan.stream, diskCache, 0, gate,
             disk = disk, warmBudget = diskBudget))
@@ -201,6 +203,8 @@ internal class WarmEpisodeSource(
     var ready = false
         private set
     val bytesRead: Long get() = gate.bytesRead
+    val budgetReached: Boolean get() = gate.budgetReached
+    val settled: Boolean get() = ready || budgetReached
 
     fun start(allowed: Boolean, onFailure: () -> Unit) {
         setAllowed(allowed)
@@ -216,7 +220,7 @@ internal class WarmEpisodeSource(
     }
 
     fun setAllowed(allowed: Boolean) {
-        if (allowed && !ready) {
+        if (allowed && !settled) {
             disk?.setWarmAllowed(true)
             gate.setAllowed(true)
         } else {

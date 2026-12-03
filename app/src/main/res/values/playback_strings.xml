@@ -51,9 +51,12 @@
     <string name="playback_info_disk_unsupported">此供流方式不支持磁盘预读</string>
     <string name="playback_info_disk_unavailable">范围校验未通过或磁盘不可用</string>
     <string name="playback_info_disk_next">下一集</string>
-    <string name="playback_info_disk_next_value">%1$s MiB · %2$s</string>
+    <string name="playback_info_disk_next_value">已读 %1$s MiB · 磁盘 %2$s MiB · %3$s</string>
     <string name="playback_info_disk_ready">可起播</string>
     <string name="playback_info_disk_not_ready">未就绪</string>
+    <string name="playback_info_preload_limit">达到读取上限</string>
+    <string name="playback_info_preload_range">预读起点与目标</string>
+    <string name="playback_info_preload_range_value">从 %1$s 起 · 目标 %2$s 秒</string>
     <string name="playback_info_refresh_rate">刷新率</string>
     <string name="playback_info_hdr_formats">HDR 格式</string>
     <string name="playback_info_size">%1$d × %2$d</string>

@@ -21,8 +21,10 @@ class PreloadReadGateTest {
         val buffer = ByteArray(16)
         val reader = DataReader { _, _, length -> length }
         gate.setAllowed(true)
+        assertFalse(gate.budgetReached)
         assertEquals(7, gate.read(reader, buffer, 0, buffer.size))
         assertEquals(7L, gate.bytesRead)
+        assertTrue(gate.budgetReached)
 
         val worker = Worker { gate.read(reader, buffer, 0, buffer.size) }
         try {

@@ -28,11 +28,12 @@ internal data class PlaybackSegmentMetadata(
 }
 
 internal class PlaybackSegmentDiscovery(private val providers: PlaybackSegmentProviders = PlaybackSegmentProviders()) {
-    suspend fun metadata(client: EmbyClient, stream: EmbyStream, sourceCount: Int, order: PlaybackSegmentSourcePreferences):
-        PlaybackSegmentMetadata = coroutineScope {
+    suspend fun metadata(client: EmbyClient, stream: EmbyStream, sourceCount: Int, order: PlaybackSegmentSourcePreferences,
+        lookupCommunityIds: Boolean = true,
+    ): PlaybackSegmentMetadata = coroutineScope {
         val item = stream.item
         val embyEnabled = order.enabled(PlaybackSegmentSource.Emby)
-        val externalEnabled = (item.kind == EmbyKind.EPISODE || item.kind == EmbyKind.MOVIE) &&
+        val externalEnabled = lookupCommunityIds && (item.kind == EmbyKind.EPISODE || item.kind == EmbyKind.MOVIE) &&
             (order.enabled(PlaybackSegmentSource.TheIntroDb) || order.enabled(PlaybackSegmentSource.IntroDb))
         if (!embyEnabled && !externalEnabled && (item.kind != EmbyKind.EPISODE ||
                 (item.seriesId != null && item.seasonNumber != null))) return@coroutineScope PlaybackSegmentMetadata(item)

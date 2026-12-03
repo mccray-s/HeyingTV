@@ -54,6 +54,40 @@ internal class PlaybackSegmentStore(context: Context) {
     var revision by mutableIntStateOf(0)
         private set
 
+    suspend fun loadForStartup(key: PlaybackSegmentKey): PlaybackSegmentRules {
+        if (key.durationMs > 0) return load(key)
+        return withContext(Dispatchers.IO) {
+            val prefs = application.getSharedPreferences("playback_segments", Context.MODE_PRIVATE)
+            fun record(storageKey: String): String? = try {
+                prefs.getString(storageKey, null)
+            } catch (_: ClassCastException) {
+                null
+            }
+            // This index belongs to this exact account, item and source, never a similarly timed version.
+            val savedDuration = record(key.durationIndexKey())?.toLongOrNull()?.takeIf { it > 0 }
+            if (savedDuration != null) return@withContext load(key.copy(durationMs = savedDuration))
+            val episode = key.reportedDurationMs.takeIf { it > 0 }?.let { duration ->
+                val timedKey = key.copy(durationMs = duration)
+                record(timedKey.storageKey())?.let { PlaybackSegmentRecord.decodeEpisode(it, duration, duration) }
+            } ?: PlaybackSegmentMarks()
+            fun shared(scope: PlaybackSegmentScope): PlaybackSegmentMarks {
+                val templateKey = key.templateKey(scope, PlaybackSegmentKind.Intro)
+                val intro = templateKey?.let { PlaybackSegmentRecord.decodeTemplate(record(it), PlaybackSegmentKind.Intro) }
+                    ?.segment
+                // Credits are end-relative: without this source's duration they cannot safely be projected.
+                return PlaybackSegmentMarks(intro = intro)
+            }
+            PlaybackSegmentRules(
+                episode = episode,
+                season = shared(PlaybackSegmentScope.Season),
+                series = shared(PlaybackSegmentScope.Series),
+                episodeDisabled = PlaybackSegmentKind.entries.filterTo(mutableSetOf()) {
+                    prefs.contains(key.disabledKey(it))
+                },
+            )
+        }
+    }
+
     suspend fun load(key: PlaybackSegmentKey): PlaybackSegmentRules = withContext(Dispatchers.IO) {
         val prefs = application.getSharedPreferences("playback_segments", Context.MODE_PRIVATE)
         fun record(storageKey: String): String? = try {

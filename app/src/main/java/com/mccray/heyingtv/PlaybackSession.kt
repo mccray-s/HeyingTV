@@ -156,6 +156,7 @@ internal class PlaybackSession(
     private val diskCache: PlaybackDiskCache,
     private val cacheBytes: Long,
     private val preloaded: WarmEpisodeSource?,
+    private val startupIntro: PlaybackStartupIntro?,
     reportOrder: PlaybackReportOrder,
     failed: (PlaybackReportFailure) -> Unit,
 ) {
@@ -168,7 +169,7 @@ internal class PlaybackSession(
     private val renderers = preloaded?.renderers ?: PlaybackRateRenderers(context.applicationContext)
     val player: ExoPlayer
     val preloadBytes: Long get() = preloaded?.bytesRead ?: 0
-    var checkingWarmStart by mutableStateOf(preloaded?.plan?.candidateIntro != null)
+    var checkingIntroStart by mutableStateOf(startupIntro != null)
         private set
     var view: PlayerView? = null
     private val reports = PlaybackReports(client, stream, reportOrder, failed)
@@ -177,6 +178,7 @@ internal class PlaybackSession(
     private var prepared = false
     private var reporting = false
     private var waitingForInitialResume = false
+    private var introStartFallback = false
     private var triedHdr10BaseLayer = false
     private var finalPosition: ReportPosition? = null
     private var finalCheckpoint: PlaybackCheckpoint? = null
@@ -207,26 +209,41 @@ internal class PlaybackSession(
         if (closed || prepared) return
         prepared = true
         diagnostics.begin()
-        waitingForInitialResume = resumeOnFirstForeground || (play && checkingWarmStart)
+        waitingForInitialResume = resumeOnFirstForeground || (play && checkingIntroStart)
         trackState.prepare(player)
-        val start = preloaded?.plan?.startPositionMs ?: stream.startPositionMs.coerceAtLeast(0)
+        val start = startupIntro?.endMs ?: stream.startPositionMs.coerceAtLeast(0)
         if (preloaded == null) loadSource(start) else player.setMediaSource(preloaded.handoff(), start)
-        player.playWhenReady = play && !checkingWarmStart
+        player.playWhenReady = play && !checkingIntroStart
         player.prepare()
     }
 
-    fun confirmWarmStart(segmentRevision: Int, autoSkipIntro: Boolean, sources: PlaybackSegmentSourcePreferences): PlaybackSegment? {
-        if (!checkingWarmStart) return null
-        val intro = preloaded?.plan?.confirmIntro(
-            player.duration, player.playbackState == Player.STATE_READY && player.isCurrentMediaItemSeekable,
-            segmentRevision, autoSkipIntro, sources,
-        )
-        checkingWarmStart = false
-        if (intro == null) {
-            loadSource(stream.startPositionMs)
-            player.prepare()
+    fun confirmIntroStart(segmentRevision: Int, autoSkipIntro: Boolean, sources: PlaybackSegmentSourcePreferences): PlaybackSegment? {
+        if (!checkingIntroStart) return null
+        if (introStartFallback) {
+            if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
+                checkingIntroStart = false
+            }
+            return null
         }
+        val intro = startupIntro?.confirm(
+            player.duration, player.playbackState == Player.STATE_READY && player.isCurrentMediaItemSeekable,
+            player.currentPosition, segmentRevision, autoSkipIntro, sources,
+        )
+        if (intro == null) recoverIntroStart() else checkingIntroStart = false
         return intro
+    }
+
+    /** One unreported attempt at the original point if the initial marker cannot be used. */
+    fun recoverIntroStart(): Boolean {
+        if (closed || !checkingIntroStart || introStartFallback) return false
+        introStartFallback = true
+        player.playWhenReady = false
+        val extractors = if (triedHdr10BaseLayer) {
+            Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
+        } else null
+        loadSource(stream.startPositionMs.coerceAtLeast(0), extractors)
+        player.prepare()
+        return true
     }
 
     fun cacheInfo(next: NextEpisodeWarmth): PlaybackCacheInfo = PlaybackCacheInfo(
@@ -257,8 +274,9 @@ internal class PlaybackSession(
             }) return false
         diskRejected = true
         disk.close()
-        val at = if (checkingWarmStart) stream.startPositionMs else player.currentPosition.coerceAtLeast(0)
-        checkingWarmStart = false
+        val at = if (checkingIntroStart) {
+            if (introStartFallback) stream.startPositionMs.coerceAtLeast(0) else startupIntro!!.endMs
+        } else player.currentPosition.coerceAtLeast(0)
         val extractors = if (triedHdr10BaseLayer) {
             Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
         } else null
@@ -269,7 +287,7 @@ internal class PlaybackSession(
 
     /** Called after READY with selected video and after observing the actual tracks. */
     fun started() {
-        if (closed || reporting || player.playbackState != Player.STATE_READY ||
+        if (closed || reporting || checkingIntroStart || player.playbackState != Player.STATE_READY ||
             !player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) return
         reporting = true
         reports.start(position())
@@ -290,11 +308,11 @@ internal class PlaybackSession(
     )
 
     fun checkpoint(
-        play: Boolean = finalCheckpoint?.play ?: (player.playWhenReady || checkingWarmStart && waitingForInitialResume),
+        play: Boolean = finalCheckpoint?.play ?: (player.playWhenReady || waitingForInitialResume),
     ): PlaybackCheckpoint {
         finalCheckpoint?.let { return it.copy(play = play) }
         return PlaybackCheckpoint(
-            positionMs = if (checkingWarmStart) stream.startPositionMs else player.currentPosition.coerceAtLeast(0),
+            positionMs = if (checkingIntroStart) stream.startPositionMs.coerceAtLeast(0) else player.currentPosition.coerceAtLeast(0),
             play = play && player.playbackState != Player.STATE_ENDED,
             sourceId = stream.sourceId,
             method = stream.method,
@@ -337,7 +355,7 @@ internal class PlaybackSession(
     }
 
     fun resumeInitially() {
-        if (!closed && !checkingWarmStart && waitingForInitialResume) {
+        if (!closed && !checkingIntroStart && waitingForInitialResume && player.playbackState == Player.STATE_READY) {
             waitingForInitialResume = false
             player.play()
         }

@@ -60,6 +60,16 @@ class NextEpisodePreloadPolicyTest {
         assertTrue(canReadNextEpisode(95, 99_000, 100_000, 100_000, true, 2f))
     }
 
+    @Test fun fixedCreditsScheduleEarlierOnlyWhenCurrentPlaybackHasEnoughHeadroom() {
+        assertFalse(canReadNextEpisode(80, 64_000, 120_000, 80_000, true, 1f))
+        assertFalse(canReadNextEpisode(80, 63_999, 120_000, 80_000, true, 1f, automaticAdvanceMs = 80_000))
+        assertFalse(canReadNextEpisode(80, 64_000, 120_000, 71_999, true, 1f, automaticAdvanceMs = 80_000))
+        assertTrue(canReadNextEpisode(80, 64_000, 120_000, 80_000, true, 3f, automaticAdvanceMs = 80_000))
+        assertFalse(canReadNextEpisode(80, 64_000, 120_000, 80_000, false, 1f, automaticAdvanceMs = 80_000))
+        assertFalse(canReadNextEpisode(0, 64_000, 120_000, 80_000, true, 1f, automaticAdvanceMs = 80_000))
+        assertTrue(canReadNextEpisode(80, 96_000, 120_000, 120_000, true, 1f, automaticAdvanceMs = 80_000))
+    }
+
     @Test fun progressiveCandidateWaitsForItsWholeBudgetWithoutReadingOrBorrowingForegroundSpace() {
         val candidate = NextEpisodeDiskAllocation(64 * MiB)
         assertEquals(64 * MiB, candidate.reservation(false, 0))
@@ -70,7 +80,7 @@ class NextEpisodePreloadPolicyTest {
         assertFalse(candidate.canRead(8 * MiB, false, 8 * MiB))
     }
 
-    @Test fun completedDiskWarmthReleasesUnusedRoomButProtectsCommittedBytes() {
+    @Test fun settledDiskWarmthReleasesUnusedRoomButProtectsCommittedBytes() {
         val candidate = NextEpisodeDiskAllocation(64 * MiB)
         assertEquals(12 * MiB, candidate.reservation(true, 12 * MiB))
         assertTrue(candidate.canRead(12 * MiB, true, 12 * MiB))

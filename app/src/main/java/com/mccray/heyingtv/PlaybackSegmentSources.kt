@@ -63,9 +63,6 @@ internal data class PlaybackResolvedSegments(
     operator fun get(kind: PlaybackSegmentKind): PlaybackResolvedSegment? =
         if (kind == PlaybackSegmentKind.Intro) intro else credits
 
-    fun preloadIntro(durationMs: Long): PlaybackSegment? = intro?.candidate
-        ?.takeIf { it.allowsAutoSkip }?.segments?.firstOrNull()
-        ?.takeIf { it.startMs == 0L && it.endMs != null && it.endMs < durationMs }
 }
 
 internal fun resolvePlaybackSegments(
@@ -75,6 +72,43 @@ internal fun resolvePlaybackSegments(
     preferences: PlaybackSegmentSourcePreferences,
 ): PlaybackResolvedSegments {
     if (durationMs <= 0) return PlaybackResolvedSegments()
+    return resolveSegmentSources(durationMs, local, providers, preferences)
+}
+
+/** A confirmed local rule can decide startup without waiting for optional providers. */
+internal fun savedStartupIntros(local: PlaybackSegmentRules, preferences: PlaybackSegmentSourcePreferences):
+    List<PlaybackSegment>? = resolveSegmentSources(0, local, emptyMap(), preferences).intro?.candidate
+        ?.takeIf { it.allowsAutoSkip || it.noSegment }?.segments
+
+internal fun List<PlaybackSegment>.startupRange(positionMs: Long, durationMs: Long = 0,
+    allowLocalOpening: Boolean = false,
+): PlaybackSegment? = firstOrNull {
+    val end = it.endMs
+    // A manually marked start displayed as 0:00 can include a fraction of a second.
+    val start = if (allowLocalOpening && it.startMs in 0..<1_000L) 0L else it.startMs
+    end != null && positionMs >= start && positionMs < end && (durationMs <= 0 || end < durationMs)
+}
+
+/** Startup markers describe their own interval even before the selected stream exposes its duration. */
+internal fun resolveStartupIntro(
+    positionMs: Long,
+    declaredDurationMs: Long,
+    local: PlaybackSegmentRules?,
+    providers: Map<PlaybackSegmentSource, PlaybackSegmentData>,
+    preferences: PlaybackSegmentSourcePreferences,
+): PlaybackSegment? {
+    if (positionMs < 0 || declaredDurationMs > 0 && positionMs >= declaredDurationMs) return null
+    val intro = resolveSegmentSources(declaredDurationMs, local, providers, preferences).intro?.candidate
+        ?.takeIf { it.allowsAutoSkip && !it.noSegment } ?: return null
+    return intro.segments.startupRange(positionMs, declaredDurationMs)
+}
+
+private fun resolveSegmentSources(
+    durationMs: Long,
+    local: PlaybackSegmentRules?,
+    providers: Map<PlaybackSegmentSource, PlaybackSegmentData>,
+    preferences: PlaybackSegmentSourcePreferences,
+): PlaybackResolvedSegments {
     fun choose(kind: PlaybackSegmentKind): Pair<PlaybackResolvedSegment?, PlaybackSegmentStatus> {
         if (kind in local?.episodeDisabled.orEmpty()) {
             return PlaybackResolvedSegment(PlaybackSegmentSource.Episode, PlaybackSegmentCandidate(noSegment = true),
@@ -109,7 +143,7 @@ internal fun resolvePlaybackSegments(
             } ?: continue
             val candidate = selected.candidate
             val ranges = candidate.segments
-            if (ranges.any { !it.fits(durationMs) } || ranges.zipWithNext().any { (a, b) ->
+            if (ranges.any { !it.fitsSource(durationMs) } || ranges.zipWithNext().any { (a, b) ->
                     a.endMs == null || a.endMs > b.startMs
                 }) {
                 if (status == PlaybackSegmentStatus.NoData) status = PlaybackSegmentStatus.Conflict
@@ -135,7 +169,9 @@ internal fun resolvePlaybackSegments(
     val (intro, introStatus) = choose(PlaybackSegmentKind.Intro)
     val (credits, creditsStatus) = choose(PlaybackSegmentKind.Credits)
     val overlaps = intro?.candidate?.segments.orEmpty().any { a ->
-        credits?.candidate?.segments.orEmpty().any { b -> (a.endMs ?: a.startMs) > b.startMs && (b.endMs ?: durationMs) > a.startMs }
+        credits?.candidate?.segments.orEmpty().any { b ->
+            (a.endMs ?: a.startMs) > b.startMs && (b.endMs == null || b.endMs > a.startMs)
+        }
     }
     return if (overlaps) PlaybackResolvedSegments(intro?.manualOnly(), credits?.manualOnly(),
         PlaybackSegmentStatus.Conflict, PlaybackSegmentStatus.Conflict)
@@ -145,6 +181,10 @@ internal fun resolvePlaybackSegments(
 internal fun PlaybackSegment.fits(durationMs: Long): Boolean =
     startMs in 0 until durationMs && (endMs == null || endMs > startMs && endMs <= durationMs)
 
+private fun PlaybackSegment.fitsSource(durationMs: Long): Boolean =
+    if (durationMs > 0) fits(durationMs)
+    else startMs >= 0 && (endMs == null || endMs > startMs)
+
 private fun PlaybackResolvedSegment.manualOnly(): PlaybackResolvedSegment =
     if (!candidate.allowsAutoSkip) this else copy(candidate = candidate.copy(allowsAutoSkip = false))
 
@@ -152,4 +192,4 @@ private fun localCandidate(source: PlaybackSegmentSource, scope: PlaybackSegment
     segment: PlaybackSegment, kind: PlaybackSegmentKind, durationMs: Long,
 ): PlaybackResolvedSegment = PlaybackResolvedSegment(source,
     PlaybackSegmentCandidate(listOf(segment), allowsAutoSkip = segment.endMs != null,
-        advanceAtEnd = kind == PlaybackSegmentKind.Credits && segment.endMs == durationMs), scope)
+        advanceAtEnd = kind == PlaybackSegmentKind.Credits && durationMs > 0 && segment.endMs == durationMs), scope)
