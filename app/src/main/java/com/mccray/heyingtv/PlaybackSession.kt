@@ -214,11 +214,12 @@ internal class PlaybackSession(
         if (closed || prepared) return
         prepared = true
         diagnostics.begin()
-        waitingForInitialResume = resumeOnFirstForeground || (play && checkingIntroStart)
+        val holdPlayback = checkingIntroStart || trackState.waitingForInitialChoice
+        waitingForInitialResume = resumeOnFirstForeground || (play && holdPlayback)
         trackState.prepare(player)
         val start = startupIntro?.endMs ?: stream.startPositionMs.coerceAtLeast(0)
         if (preloaded == null) loadSource(start) else player.setMediaSource(preloaded.handoff(), start)
-        player.playWhenReady = play && !checkingIntroStart
+        player.playWhenReady = play && !holdPlayback
         player.prepare()
     }
 
@@ -369,7 +370,8 @@ internal class PlaybackSession(
     }
 
     fun resumeInitially() {
-        if (!closed && !checkingIntroStart && waitingForInitialResume && player.playbackState == Player.STATE_READY) {
+        if (!closed && !checkingIntroStart && !trackState.waitingForInitialChoice &&
+            waitingForInitialResume && player.playbackState == Player.STATE_READY) {
             waitingForInitialResume = false
             player.play()
         }

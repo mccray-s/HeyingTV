@@ -163,6 +163,7 @@ private class SurfaceState {
     var speedRejected by mutableStateOf(false)
     var observedTracks by mutableStateOf(false)
     var plainTextCaptions by mutableStateOf(false)
+    var subtitleCues by mutableStateOf<List<Cue>>(emptyList())
     var bottomTextCues by mutableStateOf(false)
     var videoAspect by mutableFloatStateOf(0f)
     var failureCheckpoint: PlaybackCheckpoint? = null
@@ -180,7 +181,8 @@ internal fun PlaybackSurface(
     resumed: Boolean, windowFocused: Boolean,
 ) {
     val context = LocalContext.current
-    val captionLayout = remember { PlaybackCaptionLayout() }
+    var captionProtectedTop by remember { mutableStateOf<Int?>(null) }
+    val captionLayout = remember { PlaybackCaptionLayout { captionProtectedTop = it } }
     val captionGap = with(LocalDensity.current) { 16.dp.roundToPx() }
     val window = LocalActivity.current?.window
     val viewport = LocalWindowInfo.current.containerSize
@@ -598,12 +600,12 @@ internal fun PlaybackSurface(
         val reports = session.finish()
         if (state.active) model.closePlayback(run.id, position, reports)
     }
-    fun switch(source: String, choice: EmbyTrackChoice) {
+    fun switch(source: String, choice: EmbyTrackChoice, group: PlaybackOptionGroup) {
         if (!available || switching) return
         val checkpoint = session.checkpoint()
         state.pending = checkpoint
         session.pause()
-        if (!model.requestPlaybackSwitch(run.id, checkpoint, source, choice)) {
+        if (!model.requestPlaybackSwitch(run.id, checkpoint, source, choice, group)) {
             state.pending = null
             if (checkpoint.play && foreground) player.play()
         }
@@ -615,21 +617,25 @@ internal fun PlaybackSurface(
         val actual = session.trackState.actual
         when {
             group == PlaybackOptionGroup.VERSION -> if (id != run.stream.sourceId && run.offers.any { it.sourceId == id }) {
-                switch(id, EmbyTrackChoice())
+                switch(id, EmbyTrackChoice(), group)
             }
             group == PlaybackOptionGroup.AUDIO && id.startsWith("server:") -> {
                 val index = id.removePrefix("server:").toIntOrNull() ?: return
-                if (index != actual.audioIndex && run.stream.tracks.any { !it.subtitle && it.index == index })
-                    switch(run.stream.sourceId, actual.copy(audioIndex = index))
+                if (run.stream.tracks.any { !it.subtitle && it.index == index }) {
+                    if (index == actual.audioIndex) model.rememberPlaybackTrack(run.id, group, index)
+                    else switch(run.stream.sourceId, actual.copy(audioIndex = index), group)
+                }
             }
             group == PlaybackOptionGroup.SUBTITLE && id.startsWith("sidecar:") -> {
                 val index = id.removePrefix("sidecar:").toIntOrNull() ?: return
                 if (run.stream.tracks.any { it.index == index && session.trackState.canLoadSidecar(it) })
-                    switch(run.stream.sourceId, actual.copy(subtitleIndex = index))
+                    switch(run.stream.sourceId, actual.copy(subtitleIndex = index), group)
             }
             group == PlaybackOptionGroup.SUBTITLE && id == SubtitleOff.toString() && session.trackState.attachedSidecar != null ->
-                switch(run.stream.sourceId, actual.copy(subtitleIndex = SubtitleOff))
-            else -> session.trackState.select(player, group, id)
+                switch(run.stream.sourceId, actual.copy(subtitleIndex = SubtitleOff), group)
+            else -> session.trackState.select(player, group, id)?.let {
+                model.rememberPlaybackTrack(run.id, group, it.index)
+            }
         }
         touchActivity()
     }
@@ -851,6 +857,8 @@ internal fun PlaybackSurface(
                 }
                 if (player.playbackState == Player.STATE_READY) {
                     if (player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                        // Wait for the startup override before resuming or reporting the first tracks to Emby.
+                        if (session.trackState.waitingForInitialChoice) return
                         // The first usable source can be a replacement after intro-start recovery.
                         if (foreground && !model.playbackSwitching && model.prompt == null) session.resumeInitially()
                         if (!state.ready) {
@@ -859,10 +867,10 @@ internal fun PlaybackSurface(
                         }
                         session.observePlaybackRate()
                         if (player.playbackState != Player.STATE_READY) return
-                        val choice = run.stream.choice
+                        val choice = run.trackIntent?.choice
                         val actual = session.trackState.actual
-                        if ((choice.audioIndex == null || choice.audioIndex == actual.audioIndex) &&
-                            (choice.subtitleIndex == null || choice.subtitleIndex == actual.subtitleIndex)) {
+                        if ((choice?.audioIndex == null || choice.audioIndex == actual.audioIndex) &&
+                            (choice?.subtitleIndex == null || choice.subtitleIndex == actual.subtitleIndex)) {
                             model.playbackReady(run.id)
                         }
                     } else if (!session.recoverPlaybackRate() && !session.retryWithHdr10BaseLayer()) {
@@ -897,6 +905,7 @@ internal fun PlaybackSurface(
                     cue.text != null && (cue.line == Cue.DIMEN_UNSET ||
                         cue.lineType == Cue.LINE_TYPE_NUMBER && cue.line < 0)
                 }
+                state.subtitleCues = if (state.bottomTextCues) cueGroup.cues else emptyList()
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -1110,7 +1119,6 @@ internal fun PlaybackSurface(
                 isFocusable = false
                 isFocusableInTouchMode = false
                 descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                subtitleView?.addOnLayoutChangeListener(captionLayout)
             }
         }, update = { view ->
             if (state.released) {
@@ -1121,12 +1129,11 @@ internal fun PlaybackSurface(
             }
             view.subtitleView?.let { subtitles ->
                 val plainText = !state.released && state.plainTextCaptions
-                val ceiling = if (plainText && state.bottomTextCues && controls && panel == null && !terminal) {
-                    dockTop?.minus(captionGap)
-                } else null
-                captionLayout.update(subtitles, plainText, ceiling)
+                val ceiling = if (controls && panel == null && !terminal) dockTop?.minus(captionGap) else null
+                captionLayout.update(subtitles, plainText, state.subtitleCues, ceiling, preferences.captions)
             }
-        }, modifier = Modifier.fillMaxSize())
+        }, onRelease = { view -> view.subtitleView?.let(captionLayout::release) },
+            modifier = Modifier.fillMaxSize())
         if (session.checkingIntroStart) Box(Modifier.fillMaxSize().background(Color.Black))
         if (panel == null && (!controls || padTouch && !modalOpen)) {
             val picture = Modifier.fillMaxSize().then(
@@ -1450,7 +1457,10 @@ internal fun PlaybackSurface(
         }
         // Danmaku draws over the HUD, but the side panel (and window popups) stay above it.
         if (displayDanmaku && danmaku.comments.isNotEmpty()) {
-            val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
+            val dockLimit = dockTop.takeIf { controls && panel == null }
+            val captionLimit = if (state.plainTextCaptions && state.bottomTextCues) captionProtectedTop?.minus(captionGap) else null
+            val bottom = minOf(dockLimit ?: viewportHeight, captionLimit ?: viewportHeight)
+            val bottomInset = (viewportHeight - bottom).coerceAtLeast(0)
             DanmakuOverlay(
                 player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed, Modifier.fillMaxSize(),
             )

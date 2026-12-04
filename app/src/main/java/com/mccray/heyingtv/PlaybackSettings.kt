@@ -43,6 +43,24 @@ internal value class PlaybackCacheSize private constructor(val mib: Int) {
     }
 }
 
+internal enum class PlaybackCaptionSize(val scale: Float) {
+    Small(0.8f), Default(1f), Large(1.2f), ExtraLarge(1.4f);
+}
+
+internal enum class PlaybackCaptionPosition(val bottomFraction: Float) {
+    Default(0.08f), Lower(0.04f);
+}
+
+internal enum class PlaybackCaptionBrightness(val channel: Int) {
+    Dim(175), Soft(215), White(255);
+}
+
+internal data class PlaybackCaptionPreferences(
+    val size: PlaybackCaptionSize = PlaybackCaptionSize.Default,
+    val position: PlaybackCaptionPosition = PlaybackCaptionPosition.Default,
+    val brightness: PlaybackCaptionBrightness = PlaybackCaptionBrightness.White,
+)
+
 internal data class PlaybackPreferences(
     val seekStepSeconds: Int = 15,
     val hideAfterSeconds: Int = 5,
@@ -55,6 +73,7 @@ internal data class PlaybackPreferences(
     val autoNextAtFixedCredits: Boolean = false,
     val allowDisplayModeSwitch: Boolean = false,
     val hud: PlaybackHudPreferences = PlaybackHudPreferences(),
+    val captions: PlaybackCaptionPreferences = PlaybackCaptionPreferences(),
 )
 
 internal class PlaybackSettings(context: Context) {
@@ -83,6 +102,14 @@ internal class PlaybackSettings(context: Context) {
             network = prefs.getBoolean("hud_network", defaults.hud.network),
             cpu = prefs.getBoolean("hud_cpu", defaults.hud.cpu),
         ),
+        captions = PlaybackCaptionPreferences(
+            size = PlaybackCaptionSize.entries.firstOrNull { it.name == prefs.getString("caption_size", null) }
+                ?: defaults.captions.size,
+            position = PlaybackCaptionPosition.entries.firstOrNull { it.name == prefs.getString("caption_position", null) }
+                ?: defaults.captions.position,
+            brightness = PlaybackCaptionBrightness.entries.firstOrNull { it.name == prefs.getString("caption_brightness", null) }
+                ?: defaults.captions.brightness,
+        ),
     ))
         private set
 
@@ -105,6 +132,9 @@ internal class PlaybackSettings(context: Context) {
             .putBoolean("hud_clock", sanitized.hud.clock)
             .putBoolean("hud_network", sanitized.hud.network)
             .putBoolean("hud_cpu", sanitized.hud.cpu)
+            .putString("caption_size", sanitized.captions.size.name)
+            .putString("caption_position", sanitized.captions.position.name)
+            .putString("caption_brightness", sanitized.captions.brightness.name)
             .putString("segment_intro_order", introOrder.order.joinToString(",") { it.name })
             .putString("segment_credits_order", creditsOrder.order.joinToString(",") { it.name })
             .putStringSet("segment_intro_disabled", introOrder.disabled.mapTo(HashSet()) { it.name })

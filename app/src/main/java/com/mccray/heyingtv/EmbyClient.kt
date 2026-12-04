@@ -543,6 +543,7 @@ internal class EmbyClient private constructor(
         forPreload: Boolean = false,
         preferredSourceId: String? = null,
         timing: PlaybackTiming? = null,
+        rememberedTracks: ((String, List<EmbyTrack>) -> EmbyTrackChoice)? = null,
     ): List<EmbyOffer> = coroutineScope {
         // Negotiate every version first; subsequent attempts can pin the user's chosen source.
         // Copy is an explicit codec, not AllowVideoStreamCopy (which is only permission).
@@ -567,6 +568,7 @@ internal class EmbyClient private constructor(
         val sources = result.optJSONArray("MediaSources") ?: throw EmbyException("服务器未返回媒体版本")
         if (sources.length() == 0 && sourceId == null) throw EmbyException("没有可播放的媒体版本")
         val offers = ArrayList<EmbyOffer>(sources.length())
+        val explicitChoice = choice
         val ambiguousSources = HashSet<String>()
         for ((i, entry) in sources.playableSources().withIndex()) {
             val (id, source) = entry
@@ -574,6 +576,9 @@ internal class EmbyClient private constructor(
             val mediaStreams = source.optJSONArray("MediaStreams")
             val video = mediaStreams?.objects()?.firstOrNull { it.optString("Type") == "Video" }
             val tracks = mediaStreams?.objects()?.mapNotNull { it.playbackTrack(item.id, id) }?.toList().orEmpty()
+            val remembered = rememberedTracks?.invoke(id, tracks) ?: EmbyTrackChoice()
+            var choice = EmbyTrackChoice(explicitChoice.audioIndex ?: remembered.audioIndex,
+                explicitChoice.subtitleIndex ?: remembered.subtitleIndex)
             if (choice.audioIndex != null && tracks.none { !it.subtitle && it.index == choice.audioIndex })
                 throw EmbyException("所选音轨已不可用。")
             if (choice.subtitleIndex != null && choice.subtitleIndex != SubtitleOff &&
@@ -663,6 +668,12 @@ internal class EmbyClient private constructor(
             val audioIndex = if (method != EmbyMethod.DirectPlay) {
                 url.queryParameterNames.firstOrNull { it.equals("AudioStreamIndex", true) }?.let { url.queryParameter(it)?.toIntOrNull() }
             } else null
+            // Memory is best effort. An explicit requested track still reports unsupported delivery.
+            val rememberedSubtitle = tracks.firstOrNull { it.subtitle && it.index == choice.subtitleIndex }
+            if (rememberedSubtitle != null && (method != EmbyMethod.DirectPlay || rememberedSubtitle.external) &&
+                !rememberedSubtitle.playableAsSidecar && explicitChoice.subtitleIndex == null) {
+                choice = choice.copy(subtitleIndex = null)
+            }
             val selectedSubtitle = tracks.firstOrNull { it.subtitle && it.index == choice.subtitleIndex }
             if (selectedSubtitle != null && (method != EmbyMethod.DirectPlay || selectedSubtitle.external) &&
                 !selectedSubtitle.playableAsSidecar) throw EmbyException("此供流方式不能单独加载所选字幕。")
@@ -685,7 +696,7 @@ internal class EmbyClient private constructor(
         // Don't move an unverified preload default behind a warmable alternate version.
         if (!forPreload) offers.sortBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
         val selected = preferredSourceId?.let { preferred ->
-            offers.firstOrNull { it.sourceId == preferred && it.stream != null }
+            offers.firstOrNull { it.sourceId == preferred }
         } ?: if (forPreload) offers.first() else offers.firstOrNull { it.stream != null }
         val selectedStream = selected?.stream
         val probedHls = if (selectedStream != null && selectedStream.sourceId in ambiguousSources) {
@@ -705,6 +716,10 @@ internal class EmbyClient private constructor(
                 stream.startPositionMs, stream.sourceId, stream.playSessionId, stream.liveStreamId,
                 stream.audioStreamIndex, stream.tracks, stream.choice, stream.diskCacheKey, stream.preloadEligible,
                 stream.sourceItemId, stream.sourceDurationMs))
+        }
+        if (preferredSourceId != null) {
+            val preferred = offers.indexOfFirst { it.sourceId == preferredSourceId }
+            if (preferred > 0) offers.add(0, offers.removeAt(preferred))
         }
         offers
     }

@@ -96,6 +96,11 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     val playbackSegments = PlaybackSegmentStore(application)
     val segmentDiscovery = PlaybackSegmentDiscovery()
     private val libraryPreferences = LibraryBrowsePreferences(application)
+    private val trackPreferences = PlaybackTrackPreferences(application)
+
+    private fun rememberedTracks(connected: EmbyClient, itemId: String): (String, List<EmbyTrack>) -> EmbyTrackChoice =
+        { source, tracks -> trackPreferences.resolve(connected.danmakuNamespace, itemId, source, tracks) }
+
     val playbackDiskCache = PlaybackDiskCache.get(application)
     var client by mutableStateOf<EmbyClient?>(null)
         private set
@@ -485,8 +490,13 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val details = route as? EmbyRoute.Details ?: return
         val versions = details.page.videoVersions ?: return
         if (versions.itemId == details.page.playItem?.id && (id == null || versions.options.any { it.id == id })) {
-            if (versions.selectedId != id) details.page = details.page.copy(
-                videoVersions = versions.copy(selectedId = id, trackChoice = EmbyTrackChoice()))
+            val connected = client ?: return
+            trackPreferences.rememberSource(connected.danmakuNamespace, versions.itemId, id)
+            val selected = versions.copy(selectedId = id, explicitTrackChoice = EmbyTrackChoice())
+            val source = selected.confirmedSource
+            details.page = details.page.copy(videoVersions = selected.copy(trackChoice =
+                source?.let { trackPreferences.resolve(connected.danmakuNamespace, versions.itemId, it.id, it.tracks) }
+                    ?: EmbyTrackChoice()))
             if (versionUnavailable) error = null
         }
     }
@@ -502,36 +512,42 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
         if (choices.none { it.id == optionId }) return
         val index = optionId.toIntOrNull()
-        val selected = if (group == PlaybackOptionGroup.AUDIO) versions.trackChoice.copy(audioIndex = index)
-            else versions.trackChoice.copy(subtitleIndex = index)
-        if (selected != versions.trackChoice) details.page = details.page.copy(videoVersions = versions.copy(trackChoice = selected))
+        val connected = client ?: return
+        val source = versions.confirmedSource ?: return
+        trackPreferences.remember(connected.danmakuNamespace, versions.itemId, source.id, group, index, source.tracks)
+        fun EmbyTrackChoice.withSelection() = if (group == PlaybackOptionGroup.AUDIO) copy(audioIndex = index)
+            else copy(subtitleIndex = index)
+        details.page = details.page.copy(videoVersions = versions.copy(
+            trackChoice = versions.trackChoice.withSelection(),
+            explicitTrackChoice = versions.explicitTrackChoice.withSelection(),
+        ))
     }
 
     private class PlaybackSwap(val run: PlaybackRun, val from: PlaybackCheckpoint,
         val initialPosition: PlaybackCheckpoint, val fallback: Boolean, val recover: Boolean,
         val item: EmbyItem = run.stream.item,
         var offers: List<EmbyOffer> = run.offers,
-        val timing: PlaybackTiming = PlaybackTiming())
+        val timing: PlaybackTiming = PlaybackTiming(),
+        val trackIntent: PlaybackTrackIntent? = null)
 
     fun select(item: EmbyItem, fromBeginning: Boolean = false) {
         val connected = client ?: return
         if (playback != null || prompt != null) return
         val requested = if (fromBeginning && item.positionMs != 0L) item.copy(positionMs = 0) else item
         val versions = (route as? EmbyRoute.Details)?.page?.videoVersions?.takeIf { it.itemId == item.id }
-        val choice = versions?.validTrackChoice() ?: EmbyTrackChoice()
-        val trackSource = if (choice == EmbyTrackChoice()) null else versions?.confirmedSource?.id
-        val preferred = trackSource ?: versions?.selectedId
+        val choice = versions?.validTrackChoice(versions.explicitTrackChoice) ?: EmbyTrackChoice()
+        val pinned = versions?.confirmedSource?.id?.takeIf { choice != EmbyTrackChoice() }
+        val preferred = trackPreferences.source(connected.danmakuNamespace, item.id)
         val timing = PlaybackTiming()
         request {
             val profile = playbackProfile()
             val diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off
-            val negotiated = connected.offers(requested, profile, sourceId = preferred, choice = choice,
-                diskCacheEnabled = diskCacheEnabled, timing = timing)
+            val negotiated = connected.offers(requested, profile, sourceId = pinned, choice = choice,
+                diskCacheEnabled = diskCacheEnabled, timing = timing, preferredSourceId = preferred,
+                rememberedTracks = rememberedTracks(connected, item.id))
             val selected = negotiated.first()
-            // The server returns only the pinned version. Other verified IDs are negotiated
-            // only if the viewer actually switches to one of them.
-            val versionsForSession = if (preferred == null || versions == null) negotiated else versions.options.map {
-                if (it.id == preferred) selected else EmbyOffer(it.id, it.label, null, null, it.sourceItemId)
+            val versionsForSession = if (pinned == null) negotiated else versions.options.map {
+                if (it.id == pinned) selected else EmbyOffer(it.id, it.label, null, null, it.sourceItemId)
             }
             if (selected.stream == null) prompt = PlaybackPrompt(requested, selected.sourceId, selected.reason, choice, versionsForSession)
             else openPlayback(connected, selected.stream, versionsForSession, timing)
@@ -547,7 +563,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val timing = PlaybackTiming()
                 prompt = null
                 val result = connected.offers(confirmation.item, playbackProfile(), confirmation.sourceId,
-                    EmbyMethod.Transcode, confirmation.choice, timing = timing).single()
+                    EmbyMethod.Transcode, confirmation.choice, timing = timing,
+                    rememberedTracks = rememberedTracks(connected, confirmation.item.id)).single()
                 val stream = result.stream ?: throw EmbyException(result.reason ?: "Emby 未提供可用的视频转码流。")
                 openPlayback(connected, stream, confirmation.offers, timing)
                 consentedSources.add(stream.item.id to stream.sourceId)
@@ -558,11 +575,18 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun requestPlaybackSwitch(runId: Int, checkpoint: PlaybackCheckpoint, sourceId: String, choice: EmbyTrackChoice): Boolean {
+    fun requestPlaybackSwitch(runId: Int, checkpoint: PlaybackCheckpoint, sourceId: String, choice: EmbyTrackChoice,
+        remember: PlaybackOptionGroup): Boolean {
         val connected = client ?: return false
         val active = playback?.takeIf { it.id == runId } ?: return false
         if (swap != null || prompt != null || active.offers.none { it.sourceId == sourceId }) return false
-        val pending = PlaybackSwap(active, checkpoint, checkpoint, fallback = false, recover = false)
+        val intentChoice = when (remember) {
+            PlaybackOptionGroup.AUDIO -> EmbyTrackChoice(audioIndex = choice.audioIndex)
+            PlaybackOptionGroup.SUBTITLE -> EmbyTrackChoice(subtitleIndex = choice.subtitleIndex)
+            PlaybackOptionGroup.VERSION -> EmbyTrackChoice()
+        }
+        val pending = PlaybackSwap(active, checkpoint, checkpoint, fallback = false, recover = false,
+            trackIntent = PlaybackTrackIntent(remember, intentChoice))
         swap = pending
         val minimum = if (checkpoint.sourceId == sourceId) checkpoint.method else EmbyMethod.DirectPlay
         negotiateSwap(connected, pending, sourceId, minimum, choice)
@@ -600,7 +624,9 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         // A background failure must not interrupt the current video or prompt for transcoding.
         val offers = try {
             connected.offers(next.forQueuePlayback(), playbackProfile(),
-                diskCacheEnabled = target.cacheSize != PlaybackCacheSize.Off, forPreload = true)
+                diskCacheEnabled = target.cacheSize != PlaybackCacheSize.Off, forPreload = true,
+                preferredSourceId = trackPreferences.source(connected.danmakuNamespace, next.id),
+                rememberedTracks = rememberedTracks(connected, next.id))
         } catch (_: IOException) {
             return null
         }
@@ -733,12 +759,15 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             try {
                 val profile = playbackProfile()
                 val offers = connected.offers(item, profile, sourceId, method, choice,
-                    diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off, timing = pending.timing)
+                    diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off, timing = pending.timing,
+                    preferredSourceId = if (sourceId == null) trackPreferences.source(connected.danmakuNamespace, item.id) else null,
+                    rememberedTracks = rememberedTracks(connected, item.id))
                 if (sourceId == null) pending.offers = offers
                 var offer = if (sourceId == null) offers.first() else offers.single()
                 val consent = item.id to offer.sourceId
                 if (offer.stream == null && method != EmbyMethod.Transcode && consent in consentedSources) {
-                    offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice, timing = pending.timing).single()
+                    offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice, timing = pending.timing,
+                        rememberedTracks = rememberedTracks(connected, item.id)).single()
                 }
                 if (swap !== pending || client !== connected) return@launch
                 val stream = offer.stream
@@ -768,7 +797,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         playbackReplacement = PlaybackRun(nextPlaybackId++, stream, pending.offers, pending.initialPosition.play,
             recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
             if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers,
-            startupIntro = startup.intro, segmentSeed = startup.seed, timing = pending.timing)
+            startupIntro = startup.intro, segmentSeed = startup.seed, timing = pending.timing, trackIntent = pending.trackIntent)
     }
 
     fun cancelPlaybackSwitch(runId: Int) {
@@ -784,10 +813,25 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         if (playbackQueue.items.none { it.id == replacement.stream.item.id }) loadQueue(replacement.stream.item)
     }
 
+    fun rememberPlaybackTrack(runId: Int, group: PlaybackOptionGroup, index: Int?) {
+        val connected = client ?: return
+        val stream = playback?.takeIf { it.id == runId }?.stream ?: return
+        trackPreferences.remember(connected.danmakuNamespace, stream.item.id, stream.sourceId, group, index, stream.tracks)
+    }
+
     fun playbackReady(runId: Int) {
-        val current = playback ?: return
-        if (current.id == runId && current.recovery != null) {
-            playback = current.copy(recovery = null, recoveryItem = null, recoveryOffers = null)
+        val current = playback?.takeIf { it.id == runId } ?: return
+        val connected = client ?: return
+        current.trackIntent?.let { intent ->
+            if (intent.group == PlaybackOptionGroup.VERSION) {
+                trackPreferences.rememberSource(connected.danmakuNamespace, current.stream.item.id, current.stream.sourceId)
+            } else {
+                val index = if (intent.group == PlaybackOptionGroup.AUDIO) intent.choice.audioIndex else intent.choice.subtitleIndex
+                rememberPlaybackTrack(runId, intent.group, index)
+            }
+        }
+        if (current.recovery != null || current.trackIntent != null) {
+            playback = current.copy(recovery = null, recoveryItem = null, recoveryOffers = null, trackIntent = null)
         }
     }
 
@@ -812,6 +856,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             update(route)
         }
         val connected = client ?: return
+        val detailRoute = route as? EmbyRoute.Details
+        detailRoute?.page?.videoVersions?.let { versions ->
+            detailRoute.page = detailRoute.page.copy(videoVersions = trackPreferences.restoreVersions(connected.danmakuNamespace, versions))
+        }
         resumeRefresh?.cancel()
         resumeRefresh = viewModelScope.launch {
             // Leave the player immediately; only the authoritative Emby refresh needs the ordered STOP.
@@ -972,13 +1020,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                     val old = details.page.videoVersions
                     val versions = info.videoVersions
                         ?.takeIf { details.entry.kind != EmbyKind.SERIES || it.itemId == details.page.playItem?.id }
-                        ?.let { fresh ->
-                            val sameItem = old?.takeIf { it.itemId == fresh.itemId }
-                            val selected = fresh.copy(selectedId = sameItem?.selectedId)
-                            if (sameItem != null && sameItem.confirmedSource?.id == selected.confirmedSource?.id) {
-                                selected.copy(trackChoice = sameItem.trackChoice)
-                            } else selected
-                        }
+                        ?.let { fresh -> trackPreferences.restoreVersions(connected.danmakuNamespace, fresh) }
                     val current = details.page
                     val watchedChanged = current.item.played != itemAtRequest.played ||
                         current.item.positionMs != itemAtRequest.positionMs
@@ -1039,11 +1081,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val versions = withTimeoutOrNull(8_000) { connected.videoVersions(item.id) } ?: return@launch
                 val page = details.page
                 if (owns(connected, details) && page.playItem?.id == item.id && versions.isNotEmpty()) {
-                    val old = page.videoVersions?.takeIf { it.itemId == item.id }
-                    val discovered = VideoVersions(item.id, versions, old?.selectedId, old?.trackChoice ?: EmbyTrackChoice())
-                    val sameSource = old?.confirmedSource?.id == discovered.confirmedSource?.id
-                    details.page = page.copy(videoVersions = discovered.copy(
-                        trackChoice = if (sameSource) discovered.validTrackChoice() else EmbyTrackChoice()))
+                    val discovered = trackPreferences.restoreVersions(connected.danmakuNamespace, VideoVersions(item.id, versions))
+                    details.page = page.copy(videoVersions = discovered)
                 }
             } catch (failure: IOException) {
                 handleAuthentication(connected, failure)

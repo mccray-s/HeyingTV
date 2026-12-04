@@ -11,6 +11,7 @@ internal data class PlaybackRun(
     val startupIntro: PlaybackStartupIntro? = null,
     val segmentSeed: PlaybackSegmentSeed? = null,
     val timing: PlaybackTiming? = null,
+    val trackIntent: PlaybackTrackIntent? = null,
 ) {
     val seekThumbnailItemId: String?
         get() {

@@ -19,6 +19,12 @@ import java.util.MissingResourceException
 internal class PlayerTracks(private val stream: EmbyStream) {
     private var rows by mutableStateOf<List<TrackRow>>(emptyList())
     private var initial = true
+    private val audioOverride = stream.choice.audioIndex.takeIf { stream.method == EmbyMethod.DirectPlay }
+    private val subtitleOverride = stream.choice.subtitleIndex?.takeUnless { it == SubtitleOff }
+    private var applyingInitialChoice = false
+    val waitingForInitialChoice: Boolean
+        get() = applyingInitialChoice || (initial && (audioOverride != null || subtitleOverride != null))
+
     var actual = EmbyTrackChoice()
         private set
 
@@ -58,19 +64,26 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         )
         if (previous.audioIndex != actual.audioIndex) audioChanged = true
         if (previous.subtitleIndex != actual.subtitleIndex) subtitleChanged = true
-        if (!initial || tracks.isEmpty) return null
+        if (tracks.isEmpty) return null
+        if (!initial) {
+            applyingInitialChoice = false
+            return null
+        }
         initial = false
+        if (audioOverride == null && subtitleOverride == null) return null
         var failed = false
-        var builder = player.trackSelectionParameters.buildUpon()
-        if (stream.method == EmbyMethod.DirectPlay) stream.choice.audioIndex?.let { id ->
-            val row = rows.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.supported && sourceFor(it)?.index == id }
-            if (row != null) builder = apply(builder, row) else failed = true
+        val builder = player.trackSelectionParameters.buildUpon()
+        fun applyInitial(type: Int, id: Int) {
+            val row = rows.singleOrNull { it.type == type && it.supported && sourceFor(it)?.index == id }
+            if (row == null) {
+                failed = true
+                return
+            }
+            if (!row.selected) applyingInitialChoice = true
+            apply(builder, row)
         }
-        val text = stream.choice.subtitleIndex
-        if (text != null && text != SubtitleOff) {
-            val row = rows.singleOrNull { it.type == C.TRACK_TYPE_TEXT && it.supported && sourceFor(it)?.index == text }
-            if (row != null) builder = apply(builder, row) else failed = true
-        }
+        audioOverride?.let { applyInitial(C.TRACK_TYPE_AUDIO, it) }
+        subtitleOverride?.let { applyInitial(C.TRACK_TYPE_TEXT, it) }
         player.trackSelectionParameters = builder.build()
         return if (failed) "所选轨道无法与实际流唯一匹配，正在使用播放器默认选项。" else null
     }
@@ -110,14 +123,16 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         )
     }
 
-    fun select(player: Player, group: PlaybackOptionGroup, id: String) {
+    fun select(player: Player, group: PlaybackOptionGroup, id: String): ManualTrackSelection? {
         if (group == PlaybackOptionGroup.SUBTITLE && id == SubtitleOff.toString()) {
             disableSubtitles(player)
-            return
+            return ManualTrackSelection(SubtitleOff)
         }
+        if (group == PlaybackOptionGroup.VERSION) return null
         val type = if (group == PlaybackOptionGroup.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
-        val row = rows.firstOrNull { it.id == id && it.type == type && it.supported } ?: return
+        val row = rows.firstOrNull { it.id == id && it.type == type && it.supported } ?: return null
         if (!row.selected) player.trackSelectionParameters = apply(player.trackSelectionParameters.buildUpon(), row).build()
+        return ManualTrackSelection(sourceFor(row)?.index)
     }
 
     private fun option(row: TrackRow, index: Int, fallback: String, observed: Boolean): PlaybackOption {

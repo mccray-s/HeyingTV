@@ -941,8 +941,9 @@ class EmbyBrowsingContractTest {
                 val offers = client.offers(EmbyItem("item", "影片", 0),
                     JSONObject("""{"DirectPlayProfiles":[{"VideoCodec":"h264"}]}"""),
                     sourceId = pinned, preferredSourceId = preferred)
-                assertEquals(if (pinned != null) listOf(pinned) else listOf("default", "preferred", "slow", "remux"),
-                    offers.map { it.sourceId })
+                val expectedOrder = if (pinned != null) listOf(pinned) else if (preferred == "preferred")
+                    listOf("preferred", "default", "slow", "remux") else listOf("default", "preferred", "slow", "remux")
+                assertEquals(expectedOrder, offers.map { it.sourceId })
                 val selected = checkNotNull(offers.single { it.sourceId == expected }.stream)
                 assertTrue(selected.hls)
                 assertEquals(EmbyMethod.DirectPlay, selected.method)
@@ -1199,6 +1200,59 @@ class EmbyBrowsingContractTest {
                     it.queryParameter("EnableImages") == "false" && it.queryParameter("EnableTotalRecordCount") == "true"
             })
         }
+    }
+
+    @Test fun rememberedTracksResolveFreshIndexesWithoutRepeatingDirectPlaybackInfo() {
+        var requests = 0
+        val store = PlaybackTrackPreferences(memoryPreferences())
+        withEmby({
+            requests++
+            assertEquals("/prefix/Items/item/PlaybackInfo", requestUrl?.encodedPath)
+            val payload = JSONObject(body.readUtf8())
+            assertFalse(payload.has("AudioStreamIndex"))
+            json("""{"PlaySessionId":"session","MediaSources":[
+                {"Id":"default","Container":"mp4","SupportsDirectPlay":true},
+                {"Id":"cut","Container":"mp4","SupportsDirectPlay":true,"MediaStreams":[
+                    {"Type":"Audio","Index":12,"Codec":"aac","Language":"eng","Channels":2},
+                    {"Type":"Subtitle","Index":18,"Codec":"srt","Language":"zho","IsExternal":true}]}]}""")
+        }) { client ->
+            val namespace = client.danmakuNamespace
+            store.rememberSource(namespace, "item", "cut")
+            val old = EmbyTrack(2, false, "old", "aac", "eng", 2, null, "audio/mp4a-latm", false, null)
+            store.remember(namespace, "item", "cut", PlaybackOptionGroup.AUDIO, 2, listOf(old))
+            store.remember(namespace, "item", "cut", PlaybackOptionGroup.SUBTITLE, SubtitleOff, emptyList())
+            val offers = client.offers(EmbyItem("item", "影片", 0), JSONObject(),
+                preferredSourceId = store.source(namespace, "item"),
+                rememberedTracks = { source, tracks -> store.resolve(namespace, "item", source, tracks) })
+            val stream = checkNotNull(offers.first().stream)
+            assertEquals("cut", stream.sourceId)
+            assertEquals(EmbyTrackChoice(12, SubtitleOff), stream.choice)
+            assertEquals(EmbyMethod.DirectPlay, stream.method)
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test fun memoryDoesNotMakeUnsupportedRemuxSubtitlesOrSparsePreloadsFail() = withEmby({
+        json("""{"PlaySessionId":"session","MediaSources":[
+            {"Id":"cut","Container":"mkv","SupportsTranscoding":true,
+             "TranscodingUrl":"Videos/item/master.m3u8?VideoCodec=h264&AudioStreamIndex=1","MediaStreams":[
+                {"Type":"Video","Codec":"h264"},
+                {"Type":"Audio","Index":12,"Codec":"aac","Language":"eng","Channels":2},
+                {"Type":"Subtitle","Index":18,"Codec":"pgs","Language":"zho"}]},
+            {"Id":"sparse","Container":"mp4","SupportsDirectPlay":true}]}""")
+    }) { client ->
+        val item = EmbyItem("item", "影片", 0)
+        val profile = JSONObject("""{"DirectPlayProfiles":[{"VideoCodec":"h264"}]}""")
+        val offers = client.offers(item, profile, preferredSourceId = "cut",
+            rememberedTracks = { source, _ -> if (source == "cut") EmbyTrackChoice(12, 18) else EmbyTrackChoice(subtitleIndex = SubtitleOff) })
+        val stream = checkNotNull(offers.first().stream)
+        assertEquals(EmbyMethod.DirectStream, stream.method)
+        assertEquals(EmbyTrackChoice(audioIndex = 12), stream.choice)
+        assertEquals("12", stream.url.queryParameter("AudioStreamIndex"))
+        assertEquals("copy", stream.url.queryParameter("VideoCodec"))
+        val preload = client.offers(item, profile, forPreload = true, preferredSourceId = "sparse",
+            rememberedTracks = { _, _ -> EmbyTrackChoice(subtitleIndex = SubtitleOff) })
+        assertEquals(SubtitleOff, checkNotNull(preload.first().stream).choice.subtitleIndex)
     }
 
     private fun withEmby(handle: RecordedRequest.() -> MockResponse, check: suspend (EmbyClient) -> Unit) {

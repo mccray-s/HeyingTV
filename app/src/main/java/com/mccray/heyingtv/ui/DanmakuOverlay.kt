@@ -153,23 +153,22 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         if (released || !resumed || !visibleToUser || !style.enabled || alpha == 0) return
         val clipBottom = danmakuVisibleBottom(subtitleSafeBottom, height, bottomInset)
         if (clipBottom <= 0f) return
+        val visibleLanes = (clipBottom / laneHeight).toInt()
         val time = position()
         scheduler.advance(time)
         val checkpoint = canvas.save()
         val right = width.toFloat()
         canvas.clipRect(0f, 0f, right, clipBottom)
         for (entry in scheduler.active) {
-            val top = entry.lane * laneHeight
-            if (top >= clipBottom) continue
+            if (entry.lane >= visibleLanes) continue
             val x = scheduler.x(entry, time)
             if (x - strokeWidth >= right || x + entry.width + strokeWidth <= 0f) continue
-            val y = top + baseline
+            val y = entry.lane * laneHeight + baseline
             if (strokeWidth > 0f) canvas.drawText(entry.text, x, y, outlinePaint)
             paint.color = (alpha shl 24) or entry.comment.rgb
             canvas.drawText(entry.text, x, y, paint)
         }
         canvas.restoreToCount(checkpoint)
-        val visibleLanes = ceil(clipBottom / laneHeight).toInt()
         val next = if (player.isPlaying && isAttachedToWindow) scheduler.nextChangeMs(time, visibleLanes) else null
         if (next == null) {
             cancelWakeups()

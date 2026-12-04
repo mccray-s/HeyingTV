@@ -17,6 +17,7 @@ internal data class VideoVersions(
     val options: List<VideoVersion>,
     val selectedId: String? = null,
     val trackChoice: EmbyTrackChoice = EmbyTrackChoice(),
+    val explicitTrackChoice: EmbyTrackChoice = EmbyTrackChoice(),
 ) {
     val confirmedSource: VideoVersion?
         get() = if (selectedId == null) options.singleOrNull() else options.firstOrNull { it.id == selectedId }
@@ -30,7 +31,7 @@ internal data class VideoVersions(
                 add(PlaybackOption("default", "默认", selected = audio.none { it.index == trackChoice.audioIndex }))
                 audio.forEach { add(it.detailOption(trackChoice.audioIndex)) }
             },
-            subtitles = if (subtitles.isEmpty()) emptyList() else buildList {
+            subtitles = if (subtitles.isEmpty() && trackChoice.subtitleIndex != SubtitleOff) emptyList() else buildList {
                 val index = trackChoice.subtitleIndex
                 add(PlaybackOption("default", "默认", selected = index != SubtitleOff && subtitles.none { it.index == index }))
                 add(PlaybackOption(SubtitleOff.toString(), "关闭字幕", selected = index == SubtitleOff))
@@ -39,14 +40,14 @@ internal data class VideoVersions(
         )
     }
 
-    fun validTrackChoice(): EmbyTrackChoice {
-        if (trackChoice == EmbyTrackChoice()) return trackChoice
+    fun validTrackChoice(choice: EmbyTrackChoice = trackChoice): EmbyTrackChoice {
+        if (choice == EmbyTrackChoice()) return choice
         val source = confirmedSource ?: return EmbyTrackChoice()
         return EmbyTrackChoice(
-            audioIndex = trackChoice.audioIndex?.takeIf { index ->
+            audioIndex = choice.audioIndex?.takeIf { index ->
                 source.tracks.any { it.index == index && it.isDetailAudio() }
             },
-            subtitleIndex = trackChoice.subtitleIndex?.takeIf { index ->
+            subtitleIndex = choice.subtitleIndex?.takeIf { index ->
                 index == SubtitleOff || source.tracks.any { it.index == index && it.isDetailSubtitle() }
             },
         )

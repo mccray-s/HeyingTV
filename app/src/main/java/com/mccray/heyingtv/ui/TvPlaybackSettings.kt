@@ -41,6 +41,9 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.MaxPreloadThreshold
 import com.mccray.heyingtv.PlaybackCacheSize
+import com.mccray.heyingtv.PlaybackCaptionBrightness
+import com.mccray.heyingtv.PlaybackCaptionPosition
+import com.mccray.heyingtv.PlaybackCaptionSize
 import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackHudPreferences
 import com.mccray.heyingtv.PlaybackSettings
@@ -77,6 +80,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
     val hudFocus = remember { List(6) { FocusRequester() } }
+    val captionFocus = remember { List(3) { FocusRequester() } }
     val sourceFocus = remember { List(PlaybackSegmentSource.entries.size * 2) { FocusRequester() } }
     val firstSourceFocus = sourceFocus[preferences.segmentSources.intro.order.first().ordinal]
     val lastSourceFocus = sourceFocus[PlaybackSegmentSource.entries.size + preferences.segmentSources.credits.order.last().ordinal]
@@ -85,7 +89,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
         up = if (index == rows.lastIndex) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
         down = when (index) {
             rows.lastIndex - 1 -> clearFocus
-            rows.lastIndex -> hudFocus.first()
+            rows.lastIndex -> captionFocus.first()
             else -> rows[index + 1]
         }
     }
@@ -324,6 +328,44 @@ internal fun ColumnScope.PlaybackSettingsContent(
             ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
         }
         Column(Modifier.fillMaxWidth()) {
+            SettingsSectionHeader(stringResource(R.string.playback_settings_captions))
+            val captions = preferences.captions
+            val labels = listOf(
+                R.string.playback_settings_caption_size,
+                R.string.playback_settings_caption_position,
+                R.string.playback_settings_caption_brightness,
+            )
+            val values = listOf(
+                listOf(R.string.playback_caption_small, R.string.playback_caption_default,
+                    R.string.playback_caption_large, R.string.playback_caption_extra_large),
+                listOf(R.string.playback_caption_default, R.string.playback_caption_lower),
+                listOf(R.string.playback_caption_dim, R.string.playback_caption_soft, R.string.playback_caption_white),
+            )
+            val selected = listOf(captions.size.ordinal, captions.position.ordinal, captions.brightness.ordinal)
+            labels.forEachIndexed { index, label ->
+                PlaybackChoice(
+                    label = label,
+                    value = stringResource(values[index][selected[index]]),
+                    index = selected[index],
+                    last = values[index].lastIndex,
+                    showDivider = index < labels.lastIndex,
+                    modifier = Modifier.focusRequester(captionFocus[index]).focusProperties {
+                        up = captionFocus.getOrNull(index - 1) ?: rows.last()
+                        down = captionFocus.getOrNull(index + 1) ?: hudFocus.first()
+                    },
+                ) { choice ->
+                    val current = settings.value
+                    val next = when (index) {
+                        0 -> current.captions.copy(size = PlaybackCaptionSize.entries[choice])
+                        1 -> current.captions.copy(position = PlaybackCaptionPosition.entries[choice])
+                        else -> current.captions.copy(brightness = PlaybackCaptionBrightness.entries[choice])
+                    }
+                    settings.update(current.copy(captions = next))
+                }
+            }
+            PlaybackSettingsNote(stringResource(R.string.playback_settings_caption_note))
+        }
+        Column(Modifier.fillMaxWidth()) {
             val hud = preferences.hud
             val hudItems = listOf(
                 Triple(R.string.playback_hud_resolution, hud.resolution) { p: PlaybackHudPreferences -> p.copy(resolution = !p.resolution) },
@@ -343,7 +385,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                     enabled = enabled,
                     showDivider = index < hudItems.lastIndex,
                     modifier = Modifier.focusRequester(hudFocus[index]).focusProperties {
-                        up = hudFocus.getOrNull(index - 1) ?: rows.last()
+                        up = hudFocus.getOrNull(index - 1) ?: captionFocus.last()
                         down = hudFocus.getOrNull(index + 1) ?: firstSourceFocus
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel
