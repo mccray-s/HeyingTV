@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.EmbyViewModel
+import com.mccray.heyingtv.PhoneSetupUiState
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.SessionPhase
 
@@ -115,6 +116,7 @@ private class LoginAnchors {
     val username = control("login", "username")
     val password = control("login", "password")
     val submit = control("login", "submit")
+    val phoneSetup = control("login", "phone-setup")
 }
 
 @Composable
@@ -186,9 +188,13 @@ private fun Login(model: EmbyViewModel) {
         if (anchor == anchors.username || anchor == anchors.password) lastAccountAnchor = anchor
     }
     val keyboard = LocalSoftwareKeyboardController.current
+    val input = LocalTvInput.current
     val scrollState = rememberScrollState()
     val ime = WindowInsets.isImeVisible
     val theme = HeyingTheme.colors
+    val phoneSetup = model.phoneSetup
+    val phoneSetupOpen = phoneSetup !is PhoneSetupUiState.Closed
+    var returnToPhoneSetup by remember { mutableStateOf(false) }
 
     fun dismissEditing() {
         active = null
@@ -226,10 +232,31 @@ private fun Login(model: EmbyViewModel) {
         }
     }
 
+    val openPhoneSetup: () -> Unit = {
+        if (!model.busy) {
+            dismissEditing()
+            returnToPhoneSetup = true
+            model.openPhoneSetup()
+        }
+    }
+
     BackHandler(enabled = active != null) { dismissEditing() }
 
     LaunchedEffect(model.busy) {
         if (model.busy && active != null) dismissEditing()
+    }
+    LaunchedEffect(phoneSetupOpen) {
+        if (phoneSetupOpen) {
+            if (active != null) dismissEditing()
+            returnToPhoneSetup = true
+        } else if (returnToPhoneSetup) {
+            returnToPhoneSetup = false
+            last = anchors.phoneSetup
+            if (input.remote) {
+                withFrameNanos { }
+                focus.requester(anchors.phoneSetup)?.requestFocus()
+            }
+        }
     }
     LaunchedEffect(model.error) {
         if (model.error != null) scrollState.animateScrollTo(scrollState.maxValue)
@@ -319,6 +346,7 @@ private fun Login(model: EmbyViewModel) {
                         busy = model.busy,
                         error = model.error,
                         onSubmit = submit,
+                        onOpenPhoneSetup = openPhoneSetup,
                         twoColumnRows = twoColumnRows,
                         focus = focus,
                         anchors = anchors,
@@ -337,7 +365,13 @@ private fun Login(model: EmbyViewModel) {
         }
     }
 
-    RestoreTvFocus(focus, true) {
+    PhoneSetupDialog(
+        state = phoneSetup,
+        onRetry = { if (!model.busy) model.openPhoneSetup() },
+        onClose = model::closePhoneSetup,
+    )
+
+    RestoreTvFocus(focus, enabled = !phoneSetupOpen) {
         val candidate = last
         if (candidate == anchors.pathField && !pathExpanded) anchors.pathToggle
         else candidate ?: anchors.host
@@ -367,6 +401,7 @@ private fun LoginForm(
     busy: Boolean,
     error: String?,
     onSubmit: () -> Unit,
+    onOpenPhoneSetup: () -> Unit,
     twoColumnRows: Boolean,
     focus: TvFocus,
     anchors: LoginAnchors,
@@ -648,19 +683,68 @@ private fun LoginForm(
 
     Spacer(Modifier.height(2.dp))
 
-    LoginSubmitButton(
-        busy = busy,
-        onClick = onSubmit,
-        modifier = Modifier
-            .fillMaxWidth()
-            .anchor(focus, anchors.submit)
-            .focusProperties {
-                up = req(if (twoColumnRows) lastAccountAnchor else anchors.password)
-                left = FocusRequester.Cancel
-                right = FocusRequester.Cancel
-                down = FocusRequester.Cancel
-            },
-    )
+    if (twoColumnRows) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            LoginSubmitButton(
+                busy = busy,
+                onClick = onSubmit,
+                modifier = Modifier
+                    .weight(1.3f)
+                    .anchor(focus, anchors.submit)
+                    .focusProperties {
+                        up = req(lastAccountAnchor)
+                        left = FocusRequester.Cancel
+                        right = req(anchors.phoneSetup)
+                        down = FocusRequester.Cancel
+                    },
+            )
+            LoginPhoneSetupButton(
+                busy = busy,
+                onClick = onOpenPhoneSetup,
+                modifier = Modifier
+                    .weight(1f)
+                    .anchor(focus, anchors.phoneSetup)
+                    .focusProperties {
+                        up = req(anchors.password)
+                        left = req(anchors.submit)
+                        right = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                    },
+            )
+        }
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LoginSubmitButton(
+                busy = busy,
+                onClick = onSubmit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .anchor(focus, anchors.submit)
+                    .focusProperties {
+                        up = req(anchors.password)
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                        down = req(anchors.phoneSetup)
+                    },
+            )
+            LoginPhoneSetupButton(
+                busy = busy,
+                onClick = onOpenPhoneSetup,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .anchor(focus, anchors.phoneSetup)
+                    .focusProperties {
+                        up = req(anchors.submit)
+                        left = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                    },
+            )
+        }
+    }
 }
 
 @Composable

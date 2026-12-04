@@ -11,6 +11,8 @@ import androidx.lifecycle.ViewModelProvider
 import com.mccray.heyingtv.ui.TvApp
 
 class MainActivity : ComponentActivity() {
+    private lateinit var model: EmbyViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -18,8 +20,13 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
         }
-        val model = ViewModelProvider(this)[EmbyViewModel::class.java]
+        model = ViewModelProvider(this)[EmbyViewModel::class.java]
         setContent { TvApp(model, onExit = ::finish) }
+    }
+
+    override fun onStop() {
+        model.closePhoneSetup()
+        super.onStop()
     }
 }
 

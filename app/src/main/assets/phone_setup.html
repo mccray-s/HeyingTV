@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>鹤映 · 扫码登录 Emby</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e1218;
+      --surface: #161d28;
+      --surface-active: #1e2735;
+      --ink: #edf1f7;
+      --muted: #a7b3c2;
+      --primary: #8db4d8;
+      --on-primary: #0b1928;
+      --hairline: rgba(228, 236, 247, 0.10);
+      --border: rgba(228, 236, 247, 0.14);
+      --warn: #f6d9a4;
+      --error: #ffb2a8;
+      --danger-bg: #351e22;
+      --ok: #8fe3c4;
+      --ok-bg: rgba(98, 229, 186, 0.12);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(90% 42% at 20% 0%, rgba(28, 45, 66, 0.72), transparent 72%),
+        radial-gradient(60% 30% at 88% 4%, rgba(127, 166, 204, 0.10), transparent 70%),
+        var(--bg);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 16px;
+      line-height: 1.45;
+    }
+
+    main {
+      width: 100%;
+      max-width: 440px;
+      margin: 0 auto;
+      padding: max(22px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom));
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 13px;
+      margin-bottom: 10px;
+    }
+
+    .mark {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+
+    .brand p {
+      margin: 2px 0 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .lead {
+      margin: 0 0 22px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .section-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 20px 0 12px;
+    }
+
+    .section-head:first-of-type {
+      margin-top: 0;
+    }
+
+    .section-head span {
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      color: var(--primary);
+      white-space: nowrap;
+    }
+
+    .section-head::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--hairline);
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .field label,
+    .control-label {
+      font-size: 14px;
+      color: var(--muted);
+    }
+
+    .input {
+      width: 100%;
+      min-height: 48px;
+      padding: 11px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-size: 16px;
+      outline: none;
+      appearance: none;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .input::placeholder {
+      color: rgba(167, 179, 194, 0.56);
+    }
+
+    .input:focus {
+      border-color: var(--primary);
+      background: var(--surface-active);
+    }
+
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .row-2 .field {
+      margin-bottom: 0;
+    }
+
+    .switch-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 48px;
+      padding: 0 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+
+    .switch-box[data-on="true"] {
+      border-color: rgba(141, 180, 216, 0.44);
+      background: rgba(141, 180, 216, 0.14);
+    }
+
+    .switch-box input {
+      position: absolute;
+      opacity: 0;
+      width: 1px;
+      height: 1px;
+      pointer-events: none;
+    }
+
+    .switch-text {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--ink);
+    }
+
+    .switch-box[data-on="true"] .switch-text {
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .switch-track {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(167, 179, 194, 0.30);
+      padding: 3px;
+      display: flex;
+      align-items: center;
+      transition: background-color 0.15s ease;
+      flex: 0 0 auto;
+    }
+
+    .switch-thumb {
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      background: rgba(237, 241, 247, 0.90);
+      transform: translateX(0);
+      transition: transform 0.15s ease, background-color 0.15s ease;
+    }
+
+    .switch-box[data-on="true"] .switch-track {
+      background: var(--primary);
+    }
+
+    .switch-box[data-on="true"] .switch-thumb {
+      background: var(--on-primary);
+      transform: translateX(16px);
+    }
+
+    .proxy-toggle {
+      width: 100%;
+      min-height: 46px;
+      padding: 0 14px;
+      margin-bottom: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font: inherit;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+    }
+
+    .proxy-toggle[data-configured="true"] {
+      border-color: rgba(141, 180, 216, 0.42);
+      background: rgba(141, 180, 216, 0.12);
+      color: var(--primary);
+    }
+
+    .proxy-summary {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .proxy-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--primary);
+      flex: 0 0 auto;
+      display: none;
+    }
+
+    .proxy-toggle[data-configured="true"] .proxy-dot {
+      display: inline-block;
+    }
+
+    .proxy-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .chevron {
+      flex: 0 0 auto;
+      transition: transform 0.15s ease;
+    }
+
+    .proxy-toggle[aria-expanded="true"] .chevron {
+      transform: rotate(180deg);
+    }
+
+    .protocol-note {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 2px 0 6px;
+      font-size: 13px;
+      line-height: 1.45;
+      color: var(--warn);
+    }
+
+    .protocol-note[data-secure="true"] {
+      color: var(--muted);
+    }
+
+    .protocol-note svg {
+      margin-top: 2px;
+      flex: 0 0 auto;
+    }
+
+    .banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      margin: 14px 0;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    .banner[hidden] {
+      display: none;
+    }
+
+    .banner-error {
+      background: var(--danger-bg);
+      border: 1px solid rgba(255, 178, 168, 0.42);
+      color: var(--error);
+    }
+
+    .banner-success {
+      background: var(--ok-bg);
+      border: 1px solid rgba(143, 227, 196, 0.36);
+      color: var(--ok);
+    }
+
+    .banner svg {
+      margin-top: 2px;
+      flex: 0 0 auto;
+    }
+
+    .submit-btn {
+      width: 100%;
+      min-height: 50px;
+      margin-top: 10px;
+      padding: 12px 18px;
+      border: none;
+      border-radius: 10px;
+      background: var(--primary);
+      color: var(--on-primary);
+      font: inherit;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+
+    .submit-btn:active:not(:disabled) {
+      opacity: 0.78;
+    }
+
+    .submit-btn:disabled {
+      background: var(--surface-active);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      cursor: default;
+    }
+
+    .foot-note {
+      margin: 14px 0 0;
+      font-size: 13px;
+      color: rgba(167, 179, 194, 0.76);
+      text-align: center;
+    }
+
+    .done-panel {
+      margin-top: 24px;
+      padding-top: 22px;
+      border-top: 1px solid var(--hairline);
+    }
+
+    .done-panel[hidden] {
+      display: none;
+    }
+
+    .done-title {
+      margin: 0 0 8px;
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--ok);
+    }
+
+    .done-msg {
+      margin: 0;
+      font-size: 15px;
+      color: var(--ink);
+    }
+
+    .done-sub {
+      margin: 10px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="brand">
+      <div class="mark" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <defs>
+            <linearGradient id="g" x1="4" y1="3" x2="21" y2="20" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#ff859d"/>
+              <stop offset="55%" stop-color="#8b62ff"/>
+              <stop offset="100%" stop-color="#61d7ff"/>
+            </linearGradient>
+          </defs>
+          <path d="M6.5 4.8C6.5 3.6 7.8 2.9 8.8 3.5L19.6 10.7C20.5 11.3 20.5 12.7 19.6 13.3L8.8 20.5C7.8 21.1 6.5 20.4 6.5 19.2V4.8Z" fill="url(#g)"/>
+        </svg>
+      </div>
+      <div>
+        <h1>鹤映 · 连接 Emby</h1>
+        <p>手机端辅助填写，提交后电视直接完成登录</p>
+      </div>
+    </header>
+
+    <p class="lead">点击“登录电视”后电视会立即连接，无需在电视上二次确认。</p>
+
+    <form id="login-form" method="post" novalidate>
+      <div class="section-head"><span>服务器</span></div>
+
+      <div class="field">
+        <label for="host">IP 或域名</label>
+        <input id="host" name="host" class="input" type="text" inputmode="url"
+               autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
+               placeholder="192.168.1.10 或 emby.example.com">
+      </div>
+
+      <div class="row-2">
+        <div class="field">
+          <label for="port">端口</label>
+          <input id="port" name="port" class="input" type="text" inputmode="numeric"
+                 autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
+                 placeholder="默认 8096">
+        </div>
+        <div class="field">
+          <span class="control-label">安全连接</span>
+          <label class="switch-box" id="https-box" data-on="false">
+            <input id="useHttps" name="useHttps" type="checkbox" value="true">
+            <span class="switch-text">HTTPS</span>
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          </label>
+        </div>
+      </div>
+
+      <button type="button" id="proxy-toggle" class="proxy-toggle" aria-expanded="false" aria-controls="proxy-wrap" data-configured="false">
+        <span class="proxy-summary">
+          <span class="proxy-dot" aria-hidden="true"></span>
+          <span id="proxy-label" class="proxy-text">反代路径：未配置</span>
+        </span>
+        <svg class="chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="6 9 12 15 18 9"></polyline>
+        </svg>
+      </button>
+
+      <div id="proxy-wrap" class="field" hidden>
+        <label for="path">反代路径（可选）</label>
+        <input id="path" name="path" class="input" type="text" inputmode="url"
+               autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
+               placeholder="/emby">
+      </div>
+
+      <div id="protocol-note" class="protocol-note" data-secure="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+        <span id="protocol-text">电视将使用 HTTP 不加密连接 Emby，仅建议在可信局域网使用</span>
+      </div>
+
+      <div class="section-head"><span>账号</span></div>
+
+      <div class="field">
+        <label for="username">用户名</label>
+        <input id="username" name="username" class="input" type="text"
+               autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"
+               placeholder="输入用户名">
+      </div>
+
+      <div class="field">
+        <label for="password">密码</label>
+        <input id="password" name="password" class="input" type="password"
+               autocomplete="current-password"
+               placeholder="输入密码（无密码可留空）">
+      </div>
+
+      <div id="error-banner" class="banner banner-error" role="alert" hidden>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+        <span id="error-text"></span>
+      </div>
+
+      <button id="submit-btn" class="submit-btn" type="submit">登录电视</button>
+      <p class="foot-note">仅通过局域网发送到当前电视，不保存密码。</p>
+    </form>
+
+    <section id="done-panel" class="done-panel" aria-live="polite" hidden>
+      <h2 class="done-title">登录成功</h2>
+      <p id="done-msg" class="done-msg"></p>
+      <p class="done-sub">现在可以关闭此页面并回到电视观影。</p>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var form = document.getElementById("login-form");
+      var hostEl = document.getElementById("host");
+      var portEl = document.getElementById("port");
+      var httpsEl = document.getElementById("useHttps");
+      var httpsBox = document.getElementById("https-box");
+      var proxyToggle = document.getElementById("proxy-toggle");
+      var proxyLabel = document.getElementById("proxy-label");
+      var proxyWrap = document.getElementById("proxy-wrap");
+      var pathEl = document.getElementById("path");
+      var userEl = document.getElementById("username");
+      var passEl = document.getElementById("password");
+      var protocolNote = document.getElementById("protocol-note");
+      var protocolText = document.getElementById("protocol-text");
+      var errorBanner = document.getElementById("error-banner");
+      var errorText = document.getElementById("error-text");
+      var submitBtn = document.getElementById("submit-btn");
+      var donePanel = document.getElementById("done-panel");
+      var doneMsg = document.getElementById("done-msg");
+
+      var submitting = false;
+      var completed = false;
+
+      function syncHttps() {
+        var on = httpsEl.checked;
+        httpsBox.setAttribute("data-on", on ? "true" : "false");
+        portEl.placeholder = on ? "默认 443" : "默认 8096";
+        protocolNote.setAttribute("data-secure", on ? "true" : "false");
+        protocolText.textContent = on
+          ? "电视将使用 HTTPS 加密连接 Emby，端口留空默认 443"
+          : "电视将使用 HTTP 不加密连接 Emby，仅建议在可信局域网使用";
+      }
+
+      function syncProxySummary() {
+        var trimmed = pathEl.value.trim().replace(/^\/+/, "");
+        if (trimmed) {
+          proxyToggle.setAttribute("data-configured", "true");
+          proxyLabel.textContent = "反代路径：已配置 · /" + trimmed;
+        } else {
+          proxyToggle.setAttribute("data-configured", "false");
+          proxyLabel.textContent = "反代路径：未配置";
+        }
+      }
+
+      function showError(msg) {
+        errorText.textContent = msg;
+        errorBanner.hidden = false;
+      }
+
+      function clearError() {
+        errorText.textContent = "";
+        errorBanner.hidden = true;
+      }
+
+      httpsEl.addEventListener("change", syncHttps);
+      pathEl.addEventListener("input", syncProxySummary);
+
+      proxyToggle.addEventListener("click", function () {
+        var expanded = proxyToggle.getAttribute("aria-expanded") === "true";
+        proxyToggle.setAttribute("aria-expanded", expanded ? "false" : "true");
+        proxyWrap.hidden = expanded;
+        if (!expanded) {
+          pathEl.focus();
+        }
+      });
+
+      form.addEventListener("submit", function (event) {
+        event.preventDefault();
+        if (submitting || completed) return;
+
+        clearError();
+        submitting = true;
+        submitBtn.disabled = true;
+        submitBtn.textContent = "正在连接电视…";
+
+        var params = new URLSearchParams();
+        params.set("host", hostEl.value);
+        params.set("port", portEl.value);
+        if (httpsEl.checked) {
+          params.set("useHttps", "true");
+        }
+        params.set("path", pathEl.value);
+        params.set("username", userEl.value);
+        params.set("password", passEl.value);
+
+        fetch(window.location.pathname, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            "Accept": "application/json"
+          },
+          body: params.toString(),
+          cache: "no-store",
+          credentials: "same-origin"
+        })
+          .then(function (res) {
+            return res.json().catch(function () {
+              return null;
+            }).then(function (data) {
+              return { status: res.status, ok: res.ok, data: data };
+            });
+          })
+          .then(function (result) {
+            var msg = result.data && typeof result.data.message === "string" && result.data.message.trim()
+              ? result.data.message
+              : "";
+            if (result.ok && result.data && result.data.success === true) {
+              completed = true;
+              passEl.value = "";
+              form.hidden = true;
+              doneMsg.textContent = msg || "电视已成功连接 Emby。";
+              donePanel.hidden = false;
+              return;
+            }
+            if (result.status === 404) {
+              showError(msg || "当前配对链接已失效，请在电视上重新生成二维码。");
+            } else if (result.status === 409) {
+              showError(msg || "电视正在处理登录请求，请稍候再试。");
+            } else {
+              showError(msg || "登录失败，请检查填写内容后重试。");
+            }
+          })
+          .catch(function () {
+            showError("无法连接电视，请确认手机与电视处于同一局域网并仍在扫码页面。");
+          })
+          .finally(function () {
+            submitting = false;
+            if (!completed) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = "登录电视";
+            }
+          });
+      });
+
+      syncHttps();
+      syncProxySummary();
+    })();
+  </script>
+</body>
+</html>
