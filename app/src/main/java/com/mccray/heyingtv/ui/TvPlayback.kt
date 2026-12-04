@@ -263,7 +263,6 @@ internal fun PlaybackSurface(
     val hudActive = hudPreferences.any && foreground && !terminal && !blocked &&
         !state.released && !state.finishing && !session.checkingIntroStart
     val hideHudTopRight = modalOpen
-    val hudTopInsetPx = with(LocalDensity.current) { playbackHudTopInsetDp(hudPreferences).roundToPx() }
     LaunchedEffect(hudActive) {
         if (!hudActive) hudTopRightWidthPx = 0
     }
@@ -1129,13 +1128,6 @@ internal fun PlaybackSurface(
             }
         }, modifier = Modifier.fillMaxSize())
         if (session.checkingIntroStart) Box(Modifier.fillMaxSize().background(Color.Black))
-        if (displayDanmaku && danmaku.comments.isNotEmpty()) {
-            val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
-            DanmakuOverlay(
-                player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed,
-                Modifier.fillMaxSize(), topInsetPx = hudTopInsetPx,
-            )
-        }
         if (panel == null && (!controls || padTouch && !modalOpen)) {
             val picture = Modifier.fillMaxSize().then(
                 if (controls) Modifier else Modifier.focusRequester(focus.getValue(DockTarget.Picture)).focusable(),
@@ -1454,6 +1446,13 @@ internal fun PlaybackSurface(
                 hasDockNotice = state.failure != null || state.ended || state.reportingFailed || model.playbackNotice != null,
                 onTopRightWidthChanged = { if (hudTopRightWidthPx != it) hudTopRightWidthPx = it },
                 modifier = Modifier.fillMaxSize(),
+            )
+        }
+        // Danmaku draws over the HUD, but the side panel (and window popups) stay above it.
+        if (displayDanmaku && danmaku.comments.isNotEmpty()) {
+            val bottomInset = dockTop?.takeIf { controls && panel == null }?.let { (viewportHeight - it).coerceAtLeast(0) } ?: 0
+            DanmakuOverlay(
+                player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed, Modifier.fillMaxSize(),
             )
         }
         panel?.let { current ->

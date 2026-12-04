@@ -199,24 +199,16 @@ internal class DanmakuScheduler(private val measure: (String) -> Float) {
     }
 }
 
-internal data class DanmakuViewport(val left: Float, val top: Float, val width: Float, val height: Float) {
-    fun visibleBottom(windowHeightPx: Int, bottomInsetPx: Int): Float =
-        min(top + height, (windowHeightPx - bottomInsetPx.coerceAtLeast(0)).toFloat()).coerceAtLeast(top)
-}
-
-internal fun danmakuViewport(width: Int, height: Int, aspect: Float, topInsetPx: Int = 0): DanmakuViewport {
+internal fun danmakuSubtitleSafeBottom(width: Int, height: Int, aspect: Float): Float {
     val w = width.coerceAtLeast(0).toFloat()
     val h = height.coerceAtLeast(0).toFloat()
-    val videoW = if (aspect.isFinite() && aspect > 0f) min(w, h * aspect) else w
-    val videoH = if (aspect.isFinite() && aspect > 0f) min(h, w / aspect) else h
-    val left = (w - videoW) / 2f
-    val videoTop = (h - videoH) / 2f
-    // Always leave the lowest fifth for subtitles, even when controls are absent.
-    // Reuse letterbox safe area above the video frame before reducing danmaku height for top HUD.
-    val usableBottom = videoTop + videoH * 0.8f
-    val top = max(videoTop, topInsetPx.coerceAtLeast(0).toFloat()).coerceAtMost(usableBottom)
-    return DanmakuViewport(left, top, videoW, (usableBottom - top).coerceAtLeast(0f))
+    val videoHeight = if (aspect.isFinite() && aspect > 0f) min(h, w / aspect) else h
+    // Tracks start at the screen edge, but the lowest fifth of the video is still reserved for subtitles.
+    return (h - videoHeight) / 2f + videoHeight * 0.8f
 }
+
+internal fun danmakuVisibleBottom(subtitleSafeBottom: Float, windowHeight: Int, dockInset: Int): Float =
+    min(subtitleSafeBottom, (windowHeight - dockInset.coerceAtLeast(0)).coerceAtLeast(0).toFloat())
 
 /** Only the overlay is paced. Entry positions still use Media3's media clock. */
 internal class DanmakuMotionClock {

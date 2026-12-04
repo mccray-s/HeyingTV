@@ -26,14 +26,13 @@ internal fun DanmakuOverlay(
     bottomInsetPx: Int,
     resumed: Boolean,
     modifier: Modifier = Modifier,
-    topInsetPx: Int = 0,
 ) {
     key(player) {
         AndroidView(
             factory = { DanmakuCanvas(it, player) },
             modifier = modifier,
             onRelease = { it.release() },
-            update = { it.update(comments, style, viewportAspect, topInsetPx, bottomInsetPx, resumed) },
+            update = { it.update(comments, style, viewportAspect, bottomInsetPx, resumed) },
         )
     }
 }
@@ -45,9 +44,8 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
     private var source: List<DanmakuComment>? = null
     private var style = DanmakuStyle()
     private var aspect = 0f
-    private var topInset = 0
     private var bottomInset = 0
-    private var viewport = DanmakuViewport(0f, 0f, 0f, 0f)
+    private var subtitleSafeBottom = 0f
     private var laneHeight = 1f
     private var baseline = 0f
     private var strokeWidth = 0f
@@ -102,17 +100,14 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         comments: List<DanmakuComment>,
         nextStyle: DanmakuStyle,
         nextAspect: Float,
-        nextTopInset: Int,
         inset: Int,
         resumed: Boolean,
     ) {
         if (released) return
-        val clampedTop = nextTopInset.coerceAtLeast(0)
-        val layoutChanged = style != nextStyle || aspect != nextAspect || topInset != clampedTop
+        val layoutChanged = style != nextStyle || aspect != nextAspect
         val drawingChanged = bottomInset != inset || this.resumed != resumed
         style = nextStyle
         aspect = nextAspect
-        topInset = clampedTop
         bottomInset = inset
         this.resumed = resumed
         if (layoutChanged) configure()
@@ -143,8 +138,8 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         outlinePaint.textSize = paint.textSize
         outlinePaint.strokeWidth = strokeWidth * 2f
         outlinePaint.color = alpha shl 24
-        viewport = danmakuViewport(width, height, aspect, topInset)
-        scheduler.configure(style, viewport.width, viewport.height, laneHeight, position())
+        subtitleSafeBottom = danmakuSubtitleSafeBottom(width, height, aspect)
+        scheduler.configure(style, width.toFloat(), subtitleSafeBottom, laneHeight, position())
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -156,25 +151,25 @@ private class DanmakuCanvas(context: Context, private val player: Player) : View
         super.onDraw(canvas)
         cancelWakeups()
         if (released || !resumed || !visibleToUser || !style.enabled || alpha == 0) return
-        val clipBottom = viewport.visibleBottom(height, bottomInset)
-        if (clipBottom <= viewport.top) return
+        val clipBottom = danmakuVisibleBottom(subtitleSafeBottom, height, bottomInset)
+        if (clipBottom <= 0f) return
         val time = position()
         scheduler.advance(time)
         val checkpoint = canvas.save()
-        val right = viewport.left + viewport.width
-        canvas.clipRect(viewport.left, viewport.top, right, clipBottom)
+        val right = width.toFloat()
+        canvas.clipRect(0f, 0f, right, clipBottom)
         for (entry in scheduler.active) {
-            val top = viewport.top + entry.lane * laneHeight
+            val top = entry.lane * laneHeight
             if (top >= clipBottom) continue
-            val x = viewport.left + scheduler.x(entry, time)
-            if (x - strokeWidth >= right || x + entry.width + strokeWidth <= viewport.left) continue
+            val x = scheduler.x(entry, time)
+            if (x - strokeWidth >= right || x + entry.width + strokeWidth <= 0f) continue
             val y = top + baseline
             if (strokeWidth > 0f) canvas.drawText(entry.text, x, y, outlinePaint)
             paint.color = (alpha shl 24) or entry.comment.rgb
             canvas.drawText(entry.text, x, y, paint)
         }
         canvas.restoreToCount(checkpoint)
-        val visibleLanes = ceil((clipBottom - viewport.top) / laneHeight).toInt()
+        val visibleLanes = ceil(clipBottom / laneHeight).toInt()
         val next = if (player.isPlaying && isAttachedToWindow) scheduler.nextChangeMs(time, visibleLanes) else null
         if (next == null) {
             cancelWakeups()

@@ -63,13 +63,6 @@ private val hudCpuGraphWidth = 68.dp
 private val hudCpuGraphShortWidth = 44.dp
 private val hudCpuGraphHeight = 16.dp
 
-/**
- * Fixed single-row top clearance for danmaku avoidance, determined solely by top HUD preferences.
- * Network-only keeps 0.dp; never varies with controls, menus, playback rate, or live telemetry.
- */
-internal fun playbackHudTopInsetDp(hud: PlaybackHudPreferences): Dp =
-    if (hud.resolution || hud.dynamicRange || hud.cpu || hud.clock || hud.playbackRate) 50.dp else 0.dp
-
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 internal fun PlaybackHudOverlay(
