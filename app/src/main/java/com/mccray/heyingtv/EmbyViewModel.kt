@@ -173,7 +173,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun connect(address: String, username: String, password: String) = request {
+    fun connect(host: String, port: String, useHttps: Boolean, path: String, username: String, password: String) = request {
+        val address = embyLoginAddress(host, port, useHttps, path)
         val authenticated = EmbyClient.connect(address, username, password, deviceId, Build.MODEL)
         client = authenticated
         val saveWarning = try {

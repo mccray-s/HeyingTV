@@ -1,5 +1,6 @@
 package com.mccray.heyingtv
 
+import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -31,6 +32,50 @@ class EmbyUrlPolicyTest {
             rejected { embyBases(it) }
         }
     }
+
+    @Test fun loginEndpointKeepsProtocolPortAndReverseProxyPathIndependent() {
+        assertEquals("http://192.0.2.10:8096/", loginBase(" 192.0.2.10 ").toString())
+        assertEquals("https://emby.example/", loginBase("emby.example", https = true).toString())
+        assertEquals(listOf("https://emby.example:8920/proxy/emby/"),
+            embyBases(embyLoginAddress("emby.example", " 08920 ", true, "proxy/emby")).map { it.toString() })
+        assertEquals("http://emby.example/", loginBase("emby.example", "80").toString())
+        assertEquals(1, loginBase("emby.example", "1").port)
+        assertEquals(65535, loginBase("emby.example", "65535").port)
+    }
+
+    @Test fun loginAcceptsBareAndBracketedIpv6() {
+        assertEquals("http://[2001:db8::7]:8096/", loginBase("2001:db8::7").toString())
+        assertEquals("https://[::1]:8920/", loginBase("[::1]", "8920", https = true).toString())
+    }
+
+    @Test fun loginRejectsMalformedFieldsInsteadOfChangingTheirMeaning() {
+        for (host in listOf("", "https://emby.example", "emby.example:8096", "emby.example/proxy",
+            "user@emby.example", "emby.example?next", "[::1]:8096", "[invalid]", "1::no-ip", "a\t.example")) {
+            rejected { loginBase(host) }
+        }
+        for (port in listOf("0", "-1", "+80", "65536", "999999999999", "8 096", "８０")) {
+            rejected { loginBase("emby.example", port) }
+        }
+        for (path in listOf("/proxy/../emby", "/a/%2e%2e", "/a%2fb", "/emby?token=x", "/emby#fragment", "/a\\b")) {
+            rejected { loginBase("emby.example", path = path) }
+        }
+    }
+
+    @Test fun loginPostsToTheConfiguredReverseProxyWithoutTrimmingCredentials() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"AccessToken":"token","User":{"Id":"account"}}"""))
+            val address = embyLoginAddress(server.hostName, server.port.toString(), false, "/proxy/emby")
+            val connected = EmbyClient.connect(address, "viewer", " password ", "test-id", "test-device")
+            val request = server.takeRequest()
+            assertEquals("POST", request.method)
+            assertEquals("/proxy/emby/Users/AuthenticateByName", request.path)
+            assertEquals(" password ", org.json.JSONObject(request.body.readUtf8()).getString("Pw"))
+            assertEquals("/proxy/emby/", connected.session().base.encodedPath)
+        }
+    }
+
+    private fun loginBase(host: String, port: String = "", https: Boolean = false, path: String = "") =
+        embyBases(embyLoginAddress(host, port, https, path)).first()
 
     @Test fun strmRedirectStripsAllEmbyHeadersButKeepsSignedCdnQuery() {
         val url = resolveMediaUrl(origin,

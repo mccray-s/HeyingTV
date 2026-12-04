@@ -894,6 +894,31 @@ internal fun playbackDiskCacheKey(
 private val JSON = "application/json; charset=utf-8".toMediaType()
 private class Credentials(val identity: String) { @Volatile var token: String? = null }
 
+internal fun embyLoginAddress(host: String, port: String, useHttps: Boolean, path: String): String {
+    val name = host.trim()
+    if (name.isEmpty()) throw EmbyException("请输入服务器 IP 或域名")
+    if (name.any { it.isWhitespace() || it.isISOControl() || it in "/\\?#@%" }) {
+        throw EmbyException("服务器地址只填 IP 或域名")
+    }
+    val authority = when {
+        name.startsWith('[') && name.endsWith(']') && ':' in name -> name
+        '[' in name || ']' in name -> throw EmbyException("服务器 IP 无效")
+        ':' !in name -> name
+        name.indexOf(':') != name.lastIndexOf(':') -> "[$name]"
+        else -> throw EmbyException("请在端口栏单独填写端口")
+    }
+    val portText = port.trim()
+    val number = if (portText.isEmpty()) {
+        if (useHttps) 443 else 8096
+    } else {
+        portText.takeIf { text -> text.all { it in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 1..65535 }
+            ?: throw EmbyException("端口须为 1 到 65535 的整数")
+    }
+    val scheme = if (useHttps) "https" else "http"
+    val prefix = path.trim()
+    return "$scheme://$authority:$number/${prefix.removePrefix("/")}"
+}
+
 /** Only root and the conventional /emby entry point are eligible for route fallback. */
 internal fun embyBases(address: String): List<HttpUrl> {
     if (address != address.trim() || address.any { it.isWhitespace() || it.code < 32 } || '\\' in address ||
