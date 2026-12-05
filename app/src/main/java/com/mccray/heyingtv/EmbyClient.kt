@@ -4,7 +4,6 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -520,20 +519,6 @@ internal class EmbyClient private constructor(
 
     private suspend fun get(url: HttpUrl): JSONObject = apiClient.json(Request.Builder().url(url).build())
 
-    private suspend fun cacheRevision(itemId: String): String? = withTimeoutOrNull(1_200L) {
-        try {
-            val url = endpoint("Users", userId, "Items", itemId).newBuilder()
-                .addQueryParameter("EnableImages", "false").addQueryParameter("EnableUserData", "false").build()
-            val item = get(url)
-            if (item.stringOrNull("Id") == itemId) item.stringOrNull("DateModified") ?: item.stringOrNull("Etag") else null
-        } catch (error: EmbyException) {
-            if (error.status == 401) throw error
-            null
-        } catch (_: IOException) {
-            null
-        }
-    }
-
     suspend fun offers(
         item: EmbyItem,
         profile: JSONObject,
@@ -545,14 +530,10 @@ internal class EmbyClient private constructor(
         preferredSourceId: String? = null,
         timing: PlaybackTiming? = null,
         rememberedTracks: ((String, List<EmbyTrack>) -> EmbyTrackChoice)? = null,
-    ): List<EmbyOffer> = coroutineScope {
+    ): List<EmbyOffer> {
         // Negotiate every version first; subsequent attempts can pin the user's chosen source.
         // Copy is an explicit codec, not AllowVideoStreamCopy (which is only permission).
         val transcode = minimumMethod == EmbyMethod.Transcode
-        // Emby publishes the revision on BaseItemDto, not on the PlaybackInfo MediaSourceInfo.
-        val revision = if (diskCacheEnabled && minimumMethod == EmbyMethod.DirectPlay && !forPreload) {
-            async(start = CoroutineStart.LAZY) { cacheRevision(item.id) }
-        } else null
         val body = JSONObject().put("UserId", userId).put("DeviceProfile", profile)
             .put("StartTimeTicks", item.positionMs.coerceIn(0, Long.MAX_VALUE / 10_000) * 10_000)
             .put("IsPlayback", true).put("AutoOpenLiveStream", false)
@@ -683,9 +664,8 @@ internal class EmbyClient private constructor(
                 !source.optBoolean("RequiresOpening") && !source.optBoolean("RequiresClosing") &&
                 source.stringOrNull("LiveStreamId") == null
             // The rolling window owns progressive sources; a durable resource key has no reader there.
-            val cacheKey = if (revision != null && !preloadEligible && method == EmbyMethod.DirectPlay && !remote && !hls) {
+            val cacheKey = if (diskCacheEnabled && !forPreload && !preloadEligible && !remote) {
                 playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls)
-                    ?: playbackDiskCacheKey(base, userId, item.id, id, source, method, url, hls, revision.await())
             } else null
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
@@ -696,7 +676,6 @@ internal class EmbyClient private constructor(
                         .takeIf { data -> data.intro != null || data.credits != null }
                 }), null))
         }
-        revision?.cancel()
         if (offers.isEmpty()) throw EmbyException(if (sourceId == null) "没有匹配的媒体版本" else "所选媒体版本已不可用。")
         // Don't move an unverified preload default behind a warmable alternate version.
         if (!forPreload) offers.sortBy { it.stream?.method?.ordinal ?: Int.MAX_VALUE }
@@ -726,7 +705,7 @@ internal class EmbyClient private constructor(
             val preferred = offers.indexOfFirst { it.sourceId == preferredSourceId }
             if (preferred > 0) offers.add(0, offers.removeAt(preferred))
         }
-        offers
+        return offers
     }
 
     suspend fun report(stream: EmbyStream, stage: EmbyReportStage, positionMs: Long, paused: Boolean,

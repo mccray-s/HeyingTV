@@ -1141,7 +1141,7 @@ class EmbyBrowsingContractTest {
         }
     }
 
-    @Test fun rollingPlaybackWindowDoesNotWaitOnAnUnusedDurableCacheRevision() {
+    @Test fun playbackSkipsTheExtraRevisionRequestForRollingAndUncacheableSources() {
         val requests = ConcurrentLinkedQueue<String>()
         withEmby({
             val path = checkNotNull(requestUrl).encodedPath
@@ -1149,6 +1149,8 @@ class EmbyBrowsingContractTest {
             when (path) {
                 "/prefix/Items/item/PlaybackInfo" -> json("""{"PlaySessionId":"session","MediaSources":[
                     {"Id":"direct","Container":"mp4","Protocol":"File","Path":"movie.mp4","IsRemote":false,
+                     "Size":2048,"RunTimeTicks":600000000,"SupportsDirectPlay":true},
+                    {"Id":"unrecognized","Container":"custom","Protocol":"File","Path":"movie.custom","IsRemote":false,
                      "Size":2048,"RunTimeTicks":600000000,"SupportsDirectPlay":true}
                 ]}""")
                 "/prefix/Users/user/Items/item" -> json("{}", 401)
@@ -1156,8 +1158,14 @@ class EmbyBrowsingContractTest {
             }
         }) { client ->
             val item = EmbyItem("item", "影片", 0)
-            val stream = checkNotNull(client.offers(item, JSONObject(), diskCacheEnabled = true).single().stream)
+            val offers = client.offers(item, JSONObject(), diskCacheEnabled = true)
+            val stream = checkNotNull(offers.first().stream)
+            assertEquals("direct", stream.sourceId)
             assertTrue(stream.preloadEligible)
+            val alternate = checkNotNull(offers[1].stream)
+            assertEquals("unrecognized", alternate.sourceId)
+            assertFalse(alternate.preloadEligible)
+            assertNull(alternate.diskCacheKey)
             assertNull(stream.diskCacheKey)
             assertEquals(listOf("/prefix/Items/item/PlaybackInfo"), requests.toList())
         }

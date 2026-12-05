@@ -24,7 +24,6 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
 import javax.net.ssl.SSLHandshakeException
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -126,6 +125,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         private set
     var prompt by mutableStateOf<PlaybackPrompt?>(null)
         private set
+    var openingPlayback by mutableStateOf<EmbyItem?>(null)
+        private set
     var playback by mutableStateOf<PlaybackRun?>(null)
         private set
     var playbackReplacement by mutableStateOf<PlaybackRun?>(null)
@@ -144,7 +145,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private var nextPlaybackId = 1
     private val consentedSources = mutableSetOf<Pair<String, String>>()
 
-    private var profile: JSONObject? = null
+    private val devicePlaybackProfile = viewModelScope.async(Dispatchers.Default, start = CoroutineStart.LAZY) { deviceProfile() }
     private val backStack = ArrayDeque<EmbyRoute>()
     private var nextKey = 1
     private var requestJob: Job? = null
@@ -180,6 +181,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val connected = EmbyClient.restore(session, deviceId, Build.MODEL)
                 client = connected
                 sessionPhase = SessionPhase.SignedIn
+                devicePlaybackProfile.start()
                 requestHome(connected, route as EmbyRoute.Home)
             }
         }
@@ -248,6 +250,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             }
             client = authenticated
             sessionPhase = SessionPhase.SignedIn
+            devicePlaybackProfile.start()
             error = saveWarning
             requestHome(authenticated, route as EmbyRoute.Home)
         }
@@ -544,7 +547,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun enter(destination: EmbyRoute) {
-        if (playback != null || prompt != null) return
+        if (playback != null || openingPlayback != null || prompt != null) return
         cancelRequest()
         backStack.addLast(route)
         route = destination
@@ -611,12 +614,13 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val pinned = versions?.confirmedSource?.id?.takeIf { choice != EmbyTrackChoice() }
         val preferred = trackPreferences.source(connected.danmakuNamespace, item.id)
         val timing = PlaybackTiming()
-        request {
+        request(opening = requested) {
             val profile = playbackProfile()
             val diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off
             val negotiated = connected.offers(requested, profile, sourceId = pinned, choice = choice,
                 diskCacheEnabled = diskCacheEnabled, timing = timing, preferredSourceId = preferred,
                 rememberedTracks = rememberedTracks(connected, item))
+            currentCoroutineContext().ensureActive()
             val selected = negotiated.first()
             val versionsForSession = if (pinned == null) negotiated else versions.options.map {
                 if (it.id == pinned) selected else EmbyOffer(it.id, it.label, null, null, it.sourceItemId)
@@ -631,12 +635,13 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         if (prompt !== confirmation) return
         val pending = swap
         if (pending == null) {
-            request {
+            request(opening = confirmation.item) {
                 val timing = PlaybackTiming()
                 prompt = null
                 val result = connected.offers(confirmation.item, playbackProfile(), confirmation.sourceId,
                     EmbyMethod.Transcode, confirmation.choice, timing = timing,
                     rememberedTracks = rememberedTracks(connected, confirmation.item)).single()
+                currentCoroutineContext().ensureActive()
                 val stream = result.stream ?: throw EmbyException(result.reason ?: "Emby 未提供可用的视频转码流。")
                 openPlayback(connected, stream, confirmation.offers, timing)
                 consentedSources.add(stream.item.id to stream.sourceId)
@@ -1379,29 +1384,36 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         return true
     }
 
-    private suspend fun playbackProfile(): JSONObject = profile ?: withContext(Dispatchers.Default) { deviceProfile() }
-        .also { profile = it }
+    private suspend fun playbackProfile() = devicePlaybackProfile.await()
+
+    fun cancelOpeningPlayback() {
+        if (openingPlayback != null) cancelRequest()
+    }
 
     private fun cancelRequest() {
         requestJob?.cancel()
         requestJob = null
+        openingPlayback = null
         busy = false
     }
 
-    private fun request(work: suspend () -> Unit) {
+    private fun request(opening: EmbyItem? = null, work: suspend () -> Unit) {
         if (busy) return
         busy = true
+        openingPlayback = opening
         error = null
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 work()
             } catch (failure: IOException) {
+                currentCoroutineContext().ensureActive()
                 if (client?.let { handleAuthentication(it, failure) } != true) {
                     error = failure.safeNetworkMessage()
                 }
             } finally {
                 if (requestJob === currentCoroutineContext()[Job]) {
                     requestJob = null
+                    openingPlayback = null
                     busy = false
                 }
             }
@@ -1430,9 +1442,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private fun resetSession() {
         homeRequest?.cancel()
         homeRequest = null
-        requestJob?.cancel()
-        requestJob = null
-        busy = false
+        cancelRequest()
         cancelRoute(route)
         backStack.forEach(::cancelRoute)
         client = null

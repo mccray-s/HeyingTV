@@ -54,9 +54,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -84,6 +86,7 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.danmakuBindingKey
 import com.mccray.heyingtv.EmbyClient
+import com.mccray.heyingtv.EmbyItem
 import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
@@ -1451,6 +1454,9 @@ internal fun PlaybackSurface(
                         .focusProperties { canFocus = false })
             }
         }
+        if (!controls && !state.ready && !terminal && !blocked && !state.finishing) {
+            PlaybackStartupHeader(run.stream.item, ::exit, Modifier.focusProperties { canFocus = false })
+        }
         if (controls && panel == null) {
             val item = run.stream.item
             val title = item.seriesTitle ?: item.title
@@ -1686,24 +1692,15 @@ internal fun PlaybackSurface(
         }
         if (!terminal && !(state.silentAdvance && switching) &&
             (state.buffering || !state.ready || switching || rateChanging || state.finishing || state.awaitingNext)) {
-            val theme = HeyingTheme.colors
-            Row(
-                Modifier.align(Alignment.Center)
-                    .clip(CircleShape)
-                    .background(theme.panelSurface.copy(alpha = 0.88f))
-                    .border(1.dp, theme.panelBorder, CircleShape)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(theme.primary))
-                PlaybackText(stringResource(when {
+            PlaybackStatusBadge(
+                when {
                     state.finishing -> R.string.playback_stopping
                     switching || rateChanging -> R.string.tv_playback_switching
                     !state.ready -> R.string.tv_playback_starting
                     else -> R.string.tv_playback_buffering
-                }), fontSize = 15.sp)
-            }
+                },
+                Modifier.align(Alignment.Center),
+            )
         }
         if (hudActive) {
             val controlsVisible = controls && panel == null
@@ -1742,6 +1739,50 @@ internal fun PlaybackSurface(
                 client = client, queue = queue, onQueueItem = ::selectQueueItem, onRetryQueue = model::retryPlaybackQueue,
                 nextWarmth = { preloader.warmth })
         }
+    }
+}
+
+@Composable
+internal fun PlaybackOpeningScreen(item: EmbyItem, interactive: Boolean, onCancel: () -> Unit) {
+    val focus = rememberTvFocus()
+    val back = control("playback-opening", "back")
+    BackHandler(onBack = onCancel)
+    RestoreTvFocus(focus, interactive) { back }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        PlaybackStartupHeader(item, onCancel, Modifier.anchor(focus, back))
+        PlaybackStatusBadge(R.string.tv_playback_connecting, Modifier.align(Alignment.Center))
+    }
+}
+
+@Composable
+private fun PlaybackStartupHeader(item: EmbyItem, onBack: () -> Unit, backModifier: Modifier) {
+    val title = item.seriesTitle ?: item.title
+    val episode = episodeLabel(item)
+    Row(
+        Modifier.fillMaxWidth().padding(start = TvSafe, end = TvSafe, top = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PlaybackIcon(rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
+            stringResource(R.string.tv_back), onBack, backModifier)
+        PlaybackText(if (episode == null) title else "$title · $episode", Modifier.weight(1f),
+            fontSize = 20.sp, lineHeight = 25.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun PlaybackStatusBadge(label: Int, modifier: Modifier) {
+    val theme = HeyingTheme.colors
+    Row(
+        modifier.clip(CircleShape)
+            .background(theme.panelSurface.copy(alpha = 0.88f))
+            .border(1.dp, theme.panelBorder, CircleShape)
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(theme.primary))
+        PlaybackText(stringResource(label), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 15.sp)
     }
 }
 

@@ -99,7 +99,8 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
             val client = model.client
             val route = model.route
             val run = model.playback
-            val canFocus = model.prompt == null
+            val opening = model.openingPlayback
+            val canFocus = model.prompt == null && opening == null
             val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             val homeInteractive = canFocus && !exitRequested && resumed && windowFocused && !ime
             val menuEnabled = client != null && route is EmbyRoute.Home && run == null && homeInteractive
@@ -135,6 +136,9 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
                     ArtworkScope(client) {
                         if (run != null) {
                             PlaybackSurface(client, run, model, resumed, windowFocused)
+                        } else if (opening != null) {
+                            PlaybackOpeningScreen(opening, interactive = resumed && windowFocused,
+                                onCancel = model::cancelOpeningPlayback)
                         } else {
                             BackHandler(enabled = route !is EmbyRoute.Home && canFocus && !ime, onBack = back)
                             pages.SaveableStateProvider(route.key) {

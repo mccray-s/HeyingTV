@@ -11,6 +11,7 @@
     <string name="tv_playback_seek_thumbnail">跳转画面预览</string>
     <string name="tv_playback_touch_brightness">亮度 %1$d%%</string>
     <string name="tv_playback_touch_volume">媒体音量 %1$d%%</string>
+    <string name="tv_playback_connecting">正在连接片源…</string>
     <string name="tv_playback_starting">正在起播…</string>
     <string name="tv_playback_buffering">正在缓冲…</string>
     <string name="tv_playback_switching">正在重新供流…</string>
