@@ -46,6 +46,7 @@ import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -982,6 +983,8 @@ private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester
     var focused by remember { mutableStateOf(false) }
     val lit = focused && input.remote
     val abis = remember { Build.SUPPORTED_ABIS.joinToString() }
+    val uriHandler = LocalUriHandler.current
+    var linkUnavailable by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxWidth().weight(1f)
@@ -1037,6 +1040,17 @@ private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester
                 stringResource(R.string.tv_settings_android_value, Build.VERSION.RELEASE, Build.VERSION.SDK_INT),
             )
             SettingsDetailRow(stringResource(R.string.device_abis), abis, showDivider = false)
+        }
+        Column(Modifier.fillMaxWidth()) {
+            SettingsSectionHeader(stringResource(R.string.tv_settings_subtitle_credits))
+            Row(Modifier.padding(horizontal = SettingsContentInset), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                fun open(url: String) {
+                    linkUnavailable = try { uriHandler.openUri(url); false } catch (_: IllegalArgumentException) { true }
+                }
+                SettingsActionButton(stringResource(R.string.tv_settings_assrt_credit), { open("https://assrt.net/") })
+                SettingsActionButton(stringResource(R.string.tv_settings_opensubtitles_credit), { open("https://www.opensubtitles.com/") })
+            }
+            if (linkUnavailable) Text(stringResource(R.string.tv_settings_link_unavailable), color = theme.muted)
         }
     }
 }

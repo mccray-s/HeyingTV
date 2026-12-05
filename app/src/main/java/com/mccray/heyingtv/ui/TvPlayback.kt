@@ -89,6 +89,7 @@ import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.NextEpisodePreloader
+import com.mccray.heyingtv.OnlineSubtitleCache
 import com.mccray.heyingtv.PlaybackCheckpoint
 import com.mccray.heyingtv.PlaybackColdStart
 import com.mccray.heyingtv.PlaybackOption
@@ -128,6 +129,10 @@ import com.mccray.heyingtv.playbackUsefulEnd
 import com.mccray.heyingtv.resolvePlaybackSegments
 import com.mccray.heyingtv.segmentKey
 import com.mccray.heyingtv.videoSegmentProviders
+import com.mccray.heyingtv.onlineSubtitleQuery
+import com.mccray.heyingtv.CachedOnlineSubtitle
+import com.mccray.heyingtv.findSeriesRelease
+import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
@@ -265,6 +270,39 @@ internal fun PlaybackSurface(
     val terminal = state.failure != null || state.ended
     val available = !blocked && !state.finishing && !state.released
     val canAdjustPlayback = available && !terminal && !switching && !rateChanging && !session.checkingIntroStart
+    val online = preferences.onlineSubtitles && run.stream.liveStreamId == null
+    val subtitleSources = preferences.onlineSubtitleSources
+    val onlineCache = remember(online, client, run.stream) {
+        if (online) OnlineSubtitleCache(context, client.danmakuNamespace, run.stream) else null
+    }
+    var manualSubtitleSelection by remember(run.id) { mutableStateOf(false) }
+    var attemptedOnlineRestore by remember(run.id) { mutableStateOf(false) }
+    LaunchedEffect(session, onlineCache, subtitleSources, state.ready, state.seekable, canAdjustPlayback, modalOpen, manualSubtitleSelection) {
+        val cache = onlineCache ?: return@LaunchedEffect
+        if (!state.ready || !state.seekable || !canAdjustPlayback || modalOpen || manualSubtitleSelection ||
+            attemptedOnlineRestore || session.hasOnlineSubtitle) return@LaunchedEffect
+        val remembered = model.preferredOnlineSubtitle(run.id) ?: return@LaunchedEffect
+        val cached = try { cache.read() } catch (_: IOException) { null }
+        val applicable = cached?.takeIf { remembered.isEmpty() || it.releaseKey == remembered }
+        val subtitle = applicable ?: if (remembered.isNotEmpty() && subtitleProviders.configured(subtitleSources)) {
+            try {
+                val query = client.onlineSubtitleQuery(run.stream.item)
+                val selected = query?.let { subtitleProviders.findSeriesRelease(it, remembered, subtitleSources) }
+                selected?.let {
+                    val file = subtitleProviders.download(it)
+                    CachedOnlineSubtitle(it.label, it.language, file.extension, file.bytes, remembered)
+                }
+            } catch (_: IOException) { null }
+        } else null
+        attemptedOnlineRestore = true
+        if (subtitle == null || manualSubtitleSelection || model.playback?.id != run.id || model.playbackSwitching ||
+            model.prompt != null || model.preferredOnlineSubtitle(run.id) != remembered || !model.playbackSettings.value.onlineSubtitles) {
+            return@LaunchedEffect
+        }
+        if (session.useOnlineSubtitle(subtitle) && applicable == null) {
+            try { cache.save(subtitle) } catch (_: IOException) { /* Playback uses the in-memory subtitle. */ }
+        }
+    }
     val canSeek = state.seekable && state.duration > 0 && canAdjustPlayback && !modalOpen
     val touchSeekPreview = padTouch && !input.remote
     val seekThumbnail = if (padTouch) {
@@ -782,6 +820,7 @@ internal fun PlaybackSurface(
     }
     fun choose(group: PlaybackOptionGroup, id: String) {
         if (!available || switching || terminal) return
+        if (group == PlaybackOptionGroup.SUBTITLE) manualSubtitleSelection = true
         state.notice = null
         val actual = session.trackState.actual
         when {
@@ -803,7 +842,8 @@ internal fun PlaybackSurface(
             group == PlaybackOptionGroup.SUBTITLE && id == SubtitleOff.toString() && session.trackState.attachedSidecar != null ->
                 switch(run.stream.sourceId, actual.copy(subtitleIndex = SubtitleOff), group)
             else -> session.trackState.select(player, group, id)?.let {
-                model.rememberPlaybackTrack(run.id, group, it.index)
+                if (it.online) model.rememberOnlineSubtitle(run.id, session.onlineSubtitleReleaseKey)
+                else model.rememberPlaybackTrack(run.id, group, it.index)
             }
         }
         touchActivity()
@@ -1158,6 +1198,8 @@ internal fun PlaybackSurface(
                     state.released = true
                     session.finish()
                     model.playbackAuthenticationFailed(client)
+                } else if (session.recoverOnlineSubtitle(error)) {
+                    showControls(DockTarget.Subtitle)
                 } else if (!session.recoverDiskWindow(error) && !session.recoverPlaybackRate() &&
                     !session.retryWithHdr10BaseLayer(error) && !session.recoverIntroStart()) {
                     fail(if (error.errorCode in 4000..4999) R.string.tv_playback_decode_failed else R.string.tv_playback_source_failed,
@@ -1468,6 +1510,8 @@ internal fun PlaybackSurface(
                 if (state.ended) PlaybackText(stringResource(R.string.playback_ended))
                 if (state.reportingFailed) PlaybackText(stringResource(R.string.playback_report_failed))
                 if (state.returnNotice) PlaybackText(stringResource(R.string.segments_return_failed), color = theme.error)
+                if (session.onlineSubtitleLoadFailed)
+                    PlaybackText(stringResource(R.string.tv_playback_online_subtitles_load_failed), color = theme.error)
                 model.playbackNotice?.let { PlaybackText(it, color = theme.error) }
                 if (terminal) {
                     if (showRetry) {
@@ -1504,11 +1548,31 @@ internal fun PlaybackSurface(
                                 { openQuickMenu(QuickMenu.Subtitle) }, dockModifier(DockTarget.Subtitle),
                                 enabled = canAdjustPlayback, selected = subtitlesOn)
                             if (quickMenu == QuickMenu.Subtitle && !blocked) {
-                                PlaybackPopover(subtitleTitle, panelOptions.subtitles, preferAbove = true,
-                                    busy = switching || state.finishing || waitingForTracks, notice = model.playbackNotice ?: state.notice,
-                                    emptyMessage = stringResource(R.string.tv_playback_no_subtitles),
-                                    onSelect = { choose(PlaybackOptionGroup.SUBTITLE, it) },
-                                    onDismiss = { closeQuickMenu(QuickMenu.Subtitle) })
+                                key(run.id) {
+                                    PlaybackSubtitlePopover(
+                                        panelOptions.subtitles,
+                                        tracksBusy = switching || state.finishing || waitingForTracks,
+                                        trackNotice = model.playbackNotice ?: state.notice,
+                                        online = online && state.seekable,
+                                        attached = session.hasOnlineSubtitle,
+                                        cache = onlineCache,
+                                        sources = subtitleSources,
+                                        query = { client.onlineSubtitleQuery(run.stream.item) },
+                                        onTrack = { choose(PlaybackOptionGroup.SUBTITLE, it) },
+                                        onUse = { subtitle ->
+                                            val used = state.active && state.ready && !state.released && model.playback?.id == run.id &&
+                                                !model.playbackSwitching && model.prompt == null && canAdjustPlayback &&
+                                                session.useOnlineSubtitle(subtitle)
+                                            if (used) {
+                                                manualSubtitleSelection = true
+                                                model.rememberOnlineSubtitle(run.id, subtitle.releaseKey)
+                                                closeQuickMenu(QuickMenu.Subtitle)
+                                            }
+                                            used
+                                        },
+                                        onDismiss = { closeQuickMenu(QuickMenu.Subtitle) },
+                                    )
+                                }
                             }
                         }
                         Box {

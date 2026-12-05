@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
@@ -32,13 +33,17 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
+import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.ui.PlayerView
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
@@ -194,6 +199,11 @@ internal class PlaybackSession(
     private var rateTimeout: Job? = null
     var changingPlaybackRate by mutableStateOf(false)
         private set
+    private var onlineSubtitle by mutableStateOf<OnlineSubtitleInput?>(null)
+    val hasOnlineSubtitle: Boolean get() = onlineSubtitle != null
+    val onlineSubtitleReleaseKey: String? get() = onlineSubtitle?.releaseKey
+    var onlineSubtitleLoadFailed by mutableStateOf(false)
+        private set
 
     private data class RateSwitch(
         val target: Float, val previousRate: Float, val positionMs: Long, val complete: (Boolean) -> Unit,
@@ -274,15 +284,45 @@ internal class PlaybackSession(
         next,
     )
 
+    fun useOnlineSubtitle(subtitle: CachedOnlineSubtitle): Boolean {
+        if (closed || !player.isCurrentMediaItemSeekable || player.playbackState == Player.STATE_ENDED) return false
+        val position = player.currentPosition.coerceAtLeast(0)
+        onlineSubtitleLoadFailed = false
+        trackState.reloadOnlineSubtitle(player, attach = true)
+        onlineSubtitle = OnlineSubtitleInput(subtitle)
+        reloadWithOnlineSubtitle(position)
+        return true
+    }
+
+    fun recoverOnlineSubtitle(error: PlaybackException): Boolean {
+        if (closed || onlineSubtitle?.errorPolicy?.owns(error) != true) return false
+        val position = player.currentPosition.coerceAtLeast(0)
+        onlineSubtitle = null
+        onlineSubtitleLoadFailed = true
+        trackState.reloadOnlineSubtitle(player, attach = false)
+        reloadWithOnlineSubtitle(position)
+        return true
+    }
+
+    private fun reloadWithOnlineSubtitle(position: Long) {
+        val extractors = if (triedHdr10BaseLayer) {
+            Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
+        } else null
+        loadSource(position, extractors)
+        player.prepare()
+    }
+
     private fun loadSource(start: Long, extractors: ExtractorsFactory? = null) {
-        val media = playbackMediaItem(stream, trackState.mediaSubtitles())
+        val online = onlineSubtitle
+        val existing = trackState.mediaSubtitles()
+        val media = playbackMediaItem(stream, existing)
         val subtitleUris = if (stream.hls) {
             media.localConfiguration?.subtitleConfigurations.orEmpty().mapTo(HashSet()) { it.uri }
         } else emptySet()
         val source = playbackMediaSourceFactory(client, stream, diskCache, if (diskRejected) 0 else cacheBytes, hudDownload,
             extractors = extractors, disk = disk.takeUnless { diskRejected }, timing = timing,
             subtitleUris = subtitleUris).createMediaSource(media)
-        player.setMediaSource(source, start)
+        player.setMediaSource(if (online == null) source else MergingMediaSource(source, online.mediaSource()), start)
     }
 
     fun recoverDiskWindow(error: PlaybackException): Boolean {
@@ -534,13 +574,48 @@ internal fun playbackMediaItem(stream: EmbyStream, subtitles: List<MediaItem.Sub
         if (subtitles.isNotEmpty()) setSubtitleConfigurations(subtitles)
     }.build()
 
-/** A changed representation needs a fresh source, not repeated reads from its old window. */
+/** When only the subtitle child failed, remove it without recovering/renegotiating the video. */
 @UnstableApi
-internal class PlaybackLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (generateSequence(loadErrorInfo.exception as Throwable?) { it.cause }.take(32)
+internal class PlaybackLoadErrorPolicy(private val subtitleUri: Uri? = null) : DefaultLoadErrorHandlingPolicy() {
+    private val subtitleError = subtitleUri?.let { AtomicReference<IOException>() }
+
+    fun owns(error: PlaybackException): Boolean {
+        val failure = subtitleError?.get() ?: return false
+        return generateSequence(error as Throwable?) { it.cause }.take(32).any { it === failure }
+    }
+
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (subtitleUri != null && loadErrorInfo.loadEventInfo.dataSpec.uri == subtitleUri) {
+            subtitleError?.set(loadErrorInfo.exception)
+            return C.TIME_UNSET
+        }
+        // A changed representation needs a new source rather than another read from the old window.
+        return if (generateSequence(loadErrorInfo.exception as Throwable?) { it.cause }.take(32)
                 .any { it is PlaybackRangeChanged }) C.TIME_UNSET
         else super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
+
+@UnstableApi
+private class OnlineSubtitleInput(private val subtitle: CachedOnlineSubtitle) {
+    private val uri = Uri.parse("heying-subtitle://local/current")
+    val errorPolicy = PlaybackLoadErrorPolicy(uri)
+    val releaseKey: String? get() = subtitle.releaseKey
+
+    fun mediaSource(): MediaSource {
+        val format = Format.Builder().setId(OnlineSubtitleFormatId)
+            .setSampleMimeType(checkNotNull(subtitleMime(subtitle.extension)))
+            .setLabel(subtitle.label)
+            .setLanguage(subtitle.language)
+            .build()
+        val parsers = DefaultSubtitleParserFactory()
+        // The default lazy subtitle child can stay unread after the video satisfies load control.
+        // This child is already in memory, so start its extraction during preparation.
+        val extractors = ExtractorsFactory { arrayOf(SubtitleExtractor(parsers.create(format), format)) }
+        return ProgressiveMediaSource.Factory({ ByteArrayDataSource(subtitle.bytes) }, extractors)
+            .setLoadErrorHandlingPolicy(errorPolicy)
+            .createMediaSource(MediaItem.fromUri(uri))
+    }
 }
 
 @UnstableApi
@@ -562,6 +637,7 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
         gate != null && warmBudget > 0 -> disk.warmInput(gate, warmBudget)
         else -> disk.foreground()
     }
+    val loadPolicy = PlaybackLoadErrorPolicy()
     val mediaUri = Uri.parse(stream.url.toString())
     val download = PlaybackHudTransfer(hudDownload, mediaUri, stream.hls, subtitleUris, gate)
     val startup = timing?.let { StartupMediaTransfer(mediaUri, it) }
@@ -576,11 +652,11 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
     )
     return if (gate != null && !stream.hls) {
         ProgressiveMediaSource.Factory(gate.wrap(measured), factory ?: DefaultExtractorsFactory())
-            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+            .setLoadErrorHandlingPolicy(loadPolicy)
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
     } else {
         DefaultMediaSourceFactory(gate?.wrap(measured) ?: measured, factory ?: DefaultExtractorsFactory())
-            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+            .setLoadErrorHandlingPolicy(loadPolicy)
     }
 }
 

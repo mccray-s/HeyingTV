@@ -78,6 +78,8 @@ internal data class PlaybackPreferences(
     val allowDisplayModeSwitch: Boolean = false,
     val hud: PlaybackHudPreferences = PlaybackHudPreferences(),
     val captions: PlaybackCaptionPreferences = PlaybackCaptionPreferences(),
+    val onlineSubtitles: Boolean = false,
+    val onlineSubtitleSources: OnlineSubtitleSources = OnlineSubtitleSources(),
 )
 
 internal class PlaybackSettings(private val prefs: SharedPreferences) {
@@ -116,6 +118,11 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             brightness = PlaybackCaptionBrightness.entries.firstOrNull { it.name == prefs.getString("caption_brightness", null) }
                 ?: defaults.captions.brightness,
         ),
+        onlineSubtitles = prefs.getBoolean("online_subtitles", defaults.onlineSubtitles),
+        onlineSubtitleSources = OnlineSubtitleSources(
+            assrt = prefs.getBoolean("online_subtitles_assrt", defaults.onlineSubtitleSources.assrt),
+            openSubtitles = prefs.getBoolean("online_subtitles_opensubtitles", defaults.onlineSubtitleSources.openSubtitles),
+        ),
     ))
         private set
 
@@ -145,6 +152,9 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             .putString("caption_size", sanitized.captions.size.name)
             .putString("caption_position", sanitized.captions.position.name)
             .putString("caption_brightness", sanitized.captions.brightness.name)
+            .putBoolean("online_subtitles", sanitized.onlineSubtitles)
+            .putBoolean("online_subtitles_assrt", sanitized.onlineSubtitleSources.assrt)
+            .putBoolean("online_subtitles_opensubtitles", sanitized.onlineSubtitleSources.openSubtitles)
             .remove("segment_intro_order")
             .remove("segment_credits_order")
             .putStringSet("segment_intro_disabled", introOrder.disabled.mapTo(HashSet()) { it.name })

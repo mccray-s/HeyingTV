@@ -954,6 +954,19 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             subtitleSeries(stream.item))
     }
 
+    fun rememberOnlineSubtitle(runId: Int, releaseKey: String?) {
+        val connected = client ?: return
+        val stream = playback?.takeIf { it.id == runId }?.stream ?: return
+        trackPreferences.rememberOnline(connected.danmakuNamespace, stream.item.id, stream.sourceId, releaseKey, subtitleSeries(stream.item))
+    }
+
+    fun preferredOnlineSubtitle(runId: Int): String? {
+        val connected = client ?: return null
+        val stream = playback?.takeIf { it.id == runId }?.stream ?: return null
+        return trackPreferences.preferredOnline(connected.danmakuNamespace, stream.item.id, stream.sourceId,
+            stream.tracks, subtitleSeries(stream.item))
+    }
+
     fun playbackReady(runId: Int) {
         val current = playback?.takeIf { it.id == runId } ?: return
         val connected = client ?: return

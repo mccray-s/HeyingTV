@@ -164,6 +164,25 @@ class PlaybackTrackPreferencesTest {
         assertNull(store.preferredOnline("n", "ep1", "s", tracks, "series"))
     }
 
+    @Test fun reopeningAnEpisodePrefersItsLastOnlinePickOverAnotherEpisodesRelease() {
+        for ((episodeRelease, expected) in listOf("release-B" to "release-B", null to "")) {
+            val prefs = memoryPreferences()
+            val store = PlaybackTrackPreferences(prefs)
+            store.rememberOnline("n", "ep2", "cut", episodeRelease, "series")
+            store.rememberOnline("n", "ep1", "cut", "release-A", "series")
+
+            val reopened = PlaybackTrackPreferences(prefs)
+            assertEquals(expected, reopened.preferredOnline("n", "ep2", "cut", emptyList(), "series"))
+            assertEquals("release-A", reopened.preferredOnline("n", "ep3", "cut", emptyList(), "series"))
+            assertEquals("release-A", reopened.preferredOnline("n", "ep2", "other-cut", emptyList(), "series"))
+
+            reopened.remember("n", "ep2", "cut", PlaybackOptionGroup.SUBTITLE, SubtitleOff, emptyList(), "series")
+            val reopenedOff = PlaybackTrackPreferences(prefs)
+            assertNull(reopenedOff.preferredOnline("n", "ep2", "cut", emptyList(), "series"))
+            assertEquals(SubtitleOff, reopenedOff.resolve("n", "ep2", "cut", emptyList(), "series").subtitleIndex)
+        }
+    }
+
     @Test fun exactOnlineChoiceNeverLeaksAcrossCutsMoviesOrSeries() {
         val store = PlaybackTrackPreferences(memoryPreferences())
         store.rememberOnline("n", "ep1", "s", null, "series")

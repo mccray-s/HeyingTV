@@ -48,9 +48,13 @@ class PlaybackSettingsTest {
         val settings = PlaybackSettings(prefs)
         val desired = settings.value.copy(introMode = PlaybackSegmentMode.Off,
             episodeCreditsMode = PlaybackSegmentMode.Auto, autoplayNextEpisode = false, movieCreditsPrompt = true)
-        settings.update(desired)
+        assertFalse(settings.value.onlineSubtitles)
+        assertTrue(settings.value.onlineSubtitleSources.assrt)
+        assertFalse(settings.value.onlineSubtitleSources.openSubtitles)
+        val updated = desired.copy(onlineSubtitles = true, onlineSubtitleSources = OnlineSubtitleSources(assrt = false, openSubtitles = true))
+        settings.update(updated)
         val restored = PlaybackSettings(prefs).value
-        assertEquals(desired, restored)
+        assertEquals(updated, restored)
         assertEquals(setOf(PlaybackSegmentSource.TheIntroDb), restored.segmentSources.intro.disabled)
         assertEquals(setOf(PlaybackSegmentSource.Emby, PlaybackSegmentSource.Local), restored.segmentSources.credits.disabled)
         for (key in listOf("auto_skip_local_intro", "auto_skip_local_credits", "auto_next_at_fixed_credits",

@@ -28,6 +28,13 @@ internal class PlayerTracks(private val stream: EmbyStream) {
     private val audioOverride = stream.choice.audioIndex.takeIf { stream.method == EmbyMethod.DirectPlay }
     private val subtitleOverride = stream.choice.subtitleIndex?.takeUnless { it == SubtitleOff }
     private var applyingInitialChoice = false
+    private var onlineAttached = false
+    private var reloadChoice: ReloadChoice? = null
+    private var previousText: ReloadTrack? = null
+    private var previousTextDisabled = false
+
+    private data class ReloadTrack(val group: String, val index: Int)
+    private data class ReloadChoice(val audio: ReloadTrack?, val text: ReloadTrack?)
     val waitingForInitialChoice: Boolean
         get() = applyingInitialChoice || (initial && (audioOverride != null || subtitleOverride != null))
 
@@ -52,6 +59,27 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         if (stream.choice.subtitleIndex == SubtitleOff) disableSubtitles(player)
     }
 
+    fun reloadOnlineSubtitle(player: Player, attach: Boolean) {
+        val audio = rows.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.selected }?.reloadKey(onlineAttached)
+        if (attach && !onlineAttached) {
+            previousText = rows.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.selected }?.reloadKey(onlineAttached)
+            previousTextDisabled = C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes
+        }
+        reloadChoice = ReloadChoice(audio, previousText.takeUnless { attach })
+        onlineAttached = attach
+        if (!attach) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, previousTextDisabled).build()
+        }
+    }
+
+    private fun TrackRow.reloadKey(outerMerge: Boolean): ReloadTrack {
+        val id = group.mediaTrackGroup.id
+        // Strip only the online-subtitle merge; any existing Emby sidecar remains in the base source.
+        return ReloadTrack(if (outerMerge) id.substringAfter(':') else id, index)
+    }
+
     fun update(player: Player, tracks: Tracks): String? {
         rows = buildList {
             for ((groupIndex, group) in tracks.groups.withIndex()) {
@@ -70,6 +98,25 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         if (previous.audioIndex != actual.audioIndex) audioChanged = true
         if (previous.subtitleIndex != actual.subtitleIndex) subtitleChanged = true
         if (tracks.isEmpty) return null
+        reloadChoice?.let { pending ->
+            val local = rows.singleOrNull { it.type == C.TRACK_TYPE_TEXT && it.online }
+            if (onlineAttached != (local != null)) return null
+            reloadChoice = null
+            val audio = pending.audio?.let { key ->
+                rows.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.supported && it.reloadKey(onlineAttached) == key }
+            }
+            val text = if (onlineAttached) local?.takeIf { it.supported }
+                else pending.text?.let { key ->
+                    rows.singleOrNull { it.type == C.TRACK_TYPE_TEXT && it.supported && it.reloadKey(onlineAttached) == key }
+                }
+            if (audio?.selected == false || text?.selected == false) {
+                val builder = player.trackSelectionParameters.buildUpon()
+                if (audio?.selected == false) apply(builder, audio)
+                if (text?.selected == false) apply(builder, text)
+                player.trackSelectionParameters = builder.build()
+            }
+            if (onlineAttached && text == null) return "无法启用在线字幕，视频继续播放。"
+        }
         if (!initial) {
             applyingInitialChoice = false
             return null
@@ -137,7 +184,7 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         val type = if (group == PlaybackOptionGroup.AUDIO) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
         val row = rows.firstOrNull { it.id == id && it.type == type && it.supported } ?: return null
         if (!row.selected) player.trackSelectionParameters = apply(player.trackSelectionParameters.buildUpon(), row).build()
-        return ManualTrackSelection(sourceFor(row)?.index)
+        return ManualTrackSelection(sourceFor(row)?.index, online = row.online)
     }
 
     private fun option(row: TrackRow, index: Int, fallback: String, observed: Boolean): PlaybackOption {
@@ -151,31 +198,52 @@ internal class PlayerTracks(private val stream: EmbyStream) {
     }
 
     private fun sourceFor(row: TrackRow): EmbyTrack? {
-        val sidecarIndex = row.format.id?.takeIf { it.startsWith(SidecarPrefix) }
-            ?.removePrefix(SidecarPrefix)?.toIntOrNull()
+        if (row.online) return null
+        val id = row.format.id?.let { if (onlineAttached) it.substringAfter(':') else it }
+        val sidecarIndex = (id?.takeIf { it.startsWith(SidecarPrefix) } ?: id?.substringAfter(':'))
+            ?.takeIf { it.startsWith(SidecarPrefix) }?.removePrefix(SidecarPrefix)?.toIntOrNull()
         if (sidecarIndex != null) return stream.tracks.firstOrNull { it.subtitle && it.index == sidecarIndex }
-        val subtitle = row.type == C.TRACK_TYPE_TEXT
-        val matching = stream.tracks.filter { track ->
-            track.subtitle == subtitle && (!track.external || track.playableAsSidecar) && matches(row.format, track)
+        return matchRenderedServerTrack(row.format, row.type == C.TRACK_TYPE_TEXT, stream.tracks, rows) {
+            if (it.type == row.type) it.format else null
         }
-        val titled = row.format.label?.let { title -> matching.singleOrNull {
-            it.title.equals(title, true) || it.label.equals(title, true)
-        } }
-        val match = titled ?: matching.singleOrNull() ?: return null
-        if (titled != null) return titled.takeIf {
-            rows.count { other -> other.type == row.type && matches(other.format, it) &&
-                (it.title.equals(other.format.label, true) || it.label.equals(other.format.label, true)) } == 1
-        }
-        // Container track IDs are not FFmpeg/Emby stream indexes; don't report a guessed correspondence.
-        return match.takeIf { rows.count { it.type == row.type && matches(it.format, match) } == 1 }
     }
 }
 
 private const val SidecarPrefix = "emby-subtitle:"
+internal const val OnlineSubtitleFormatId = "heying-online-subtitle"
+
+// Container track IDs are not FFmpeg/Emby indexes. Only map a unique rendered match.
+@UnstableApi
+internal inline fun <T> matchRenderedServerTrack(
+    format: Format,
+    subtitle: Boolean,
+    tracks: List<EmbyTrack>,
+    rows: List<T>,
+    formatOfSameType: (T) -> Format?,
+): EmbyTrack? {
+    val matching = tracks.filter { track ->
+        track.subtitle == subtitle && (!track.external || track.playableAsSidecar) && matches(format, track)
+    }
+    val titled = format.label?.let { label -> matching.singleOrNull { it.hasLabel(label) } }
+    val match = titled ?: matching.singleOrNull() ?: return null
+    return match.takeIf {
+        rows.count { row ->
+            val rendered = formatOfSameType(row) ?: return@count false
+            !rendered.isOnlineSubtitle && matches(rendered, match) && (titled == null || match.hasLabel(rendered.label))
+        } == 1
+    }
+}
+
+private fun EmbyTrack.hasLabel(label: String?): Boolean =
+    !label.isNullOrBlank() && (title.equals(label, true) || this.label.equals(label, true))
+
+private val Format.isOnlineSubtitle: Boolean get() =
+    id == OnlineSubtitleFormatId || id?.substringAfter(':') == OnlineSubtitleFormatId
 
 @UnstableApi
 private class TrackRow(val id: String, val group: Tracks.Group, val index: Int) {
     val format: Format get() = group.getTrackFormat(index)
+    val online: Boolean get() = format.isOnlineSubtitle
     val type: Int get() = group.type
     val selected: Boolean get() = group.isTrackSelected(index)
     val supported: Boolean get() = group.isTrackSupported(index)

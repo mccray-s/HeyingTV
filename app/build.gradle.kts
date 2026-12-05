@@ -1,7 +1,32 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+val subtitleProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+fun subtitleCredentialLiteral(key: String): String = buildString {
+    append('"')
+    for (character in subtitleProperties.getProperty(key, "")) {
+        when (character) {
+            '\\' -> append("\\\\")
+            '"' -> append("\\\"")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (character < ' ') {
+                append('\\')
+                append(character.code.toString(8).padStart(3, '0'))
+            } else append(character)
+        }
+    }
+    append('"')
 }
 
 android {
@@ -15,6 +40,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
+        buildConfigField("String", "ASSRT_SUBTITLE_TOKEN", subtitleCredentialLiteral("heying.subtitles.assrtToken"))
+        buildConfigField("String", "OPEN_SUBTITLES_API_KEY", subtitleCredentialLiteral("heying.subtitles.openSubtitlesApiKey"))
+
         ndk {
             // 实机默认 32 位，ARM64 模拟器可用 -PheyingAbi=arm64-v8a 构建。
             abiFilters += providers.gradleProperty("heyingAbi").getOrElse("armeabi-v7a")
@@ -23,6 +51,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {

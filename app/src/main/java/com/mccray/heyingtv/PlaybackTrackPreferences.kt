@@ -50,12 +50,16 @@ internal class PlaybackTrackPreferences(private val prefs: SharedPreferences) {
 
     private fun savedSubtitle(namespace: String, item: String, source: String, tracks: List<EmbyTrack>,
         seriesId: String?): String? {
+        val itemChoice = prefs.getString("${PlaybackOptionGroup.SUBTITLE.name}.${key(namespace, item, source)}", null)
         val series = seriesId?.takeIf { it.isNotBlank() }?.let { prefs.getString(seriesKey(namespace, it), null) }
+        // A remembered online pick for this cut takes precedence over a release inherited from another episode.
+        if (series?.startsWith("online:") == true &&
+            (itemChoice?.startsWith("online:") == true || itemChoice?.startsWith("online-exact:") == true)) return itemChoice
         if (series != null && (series == "off" || series == "default" ||
                 series.startsWith("online:") ||
                 series == exactOnline(item, source) ||
                 tracks.count { it.subtitle && seriesTrackFingerprint(it) == series } == 1)) return series
-        return prefs.getString("${PlaybackOptionGroup.SUBTITLE.name}.${key(namespace, item, source)}", null)
+        return itemChoice
     }
 
     fun resolve(namespace: String, item: String, source: String, tracks: List<EmbyTrack>,
@@ -159,6 +163,6 @@ private fun seriesTrackFingerprint(track: EmbyTrack): String? {
 internal val EmbyItem.subtitleSeriesId: String?
     get() = seriesId?.takeIf { kind == EmbyKind.EPISODE && it.isNotBlank() }
 
-internal data class ManualTrackSelection(val index: Int?)
+internal data class ManualTrackSelection(val index: Int?, val online: Boolean = false)
 
 internal data class PlaybackTrackIntent(val group: PlaybackOptionGroup, val choice: EmbyTrackChoice)
