@@ -78,6 +78,7 @@ private enum class SettingsCategory(val label: Int, val title: Int, val summary:
     Account(R.string.tv_settings_account, R.string.tv_settings_account, R.string.tv_settings_account_summary),
     Theme(R.string.tv_settings_theme, R.string.tv_settings_theme, R.string.tv_settings_theme_summary),
     Playback(R.string.tv_settings_playback, R.string.playback_settings_title, R.string.tv_settings_playback_summary),
+    Subtitles(R.string.tv_settings_subtitles, R.string.tv_settings_subtitles, R.string.tv_settings_subtitles_summary),
     Danmaku(R.string.danmaku, R.string.danmaku_apis, R.string.tv_settings_danmaku_summary),
     About(R.string.tv_settings_about, R.string.tv_settings_about, R.string.tv_settings_about_summary),
 }
@@ -343,7 +344,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                             SettingsCategory.About -> if (appVersion.isNotBlank()) {
                                 SettingsBadge("v$appVersion", accent = theme.muted)
                             }
-                            SettingsCategory.Playback -> Unit
+                            SettingsCategory.Playback, SettingsCategory.Subtitles -> Unit
                         }
                     }
                     Spacer(Modifier.height(14.dp))
@@ -359,6 +360,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                                 model.playbackDiskCache,
                                 entryFocus = entry,
                             )
+                            SettingsCategory.Subtitles -> SubtitleSettingsContent(model.playbackSettings, entry)
                             SettingsCategory.Danmaku -> DanmakuApiSettings(model.danmaku, editor, entry)
                             SettingsCategory.About -> AboutSettings(appVersion, entry)
                         }
@@ -427,6 +429,7 @@ private fun SettingsRailItem(
         } else {
             val icon = when (category) {
                 SettingsCategory.Playback -> rememberVectorPainter(Icons.Default.PlayArrow)
+                SettingsCategory.Subtitles -> painterResource(R.drawable.ic_playback_subtitles)
                 SettingsCategory.Danmaku -> painterResource(R.drawable.ic_playback_danmaku)
                 SettingsCategory.Account -> rememberVectorPainter(Icons.Default.Person)
                 SettingsCategory.About -> rememberVectorPainter(Icons.Default.Info)

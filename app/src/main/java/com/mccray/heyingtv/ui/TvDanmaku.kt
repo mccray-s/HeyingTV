@@ -66,7 +66,7 @@ private val danmakuMenuLayout = CompactPlaybackMenu(
     ),
 )
 private val danmakuChoiceLayout = CompactPlaybackMenu(showChecks = true, isSubmenu = true)
-private val danmakuSideWidth = 420.dp
+internal val playbackSettingsSideWidth = 420.dp
 
 @Composable
 internal fun DanmakuMenu(
@@ -122,7 +122,7 @@ internal fun DanmakuMenu(
             PlaybackPopover(
                 stringResource(R.string.danmaku),
                 options,
-                preferredWidth = danmakuSideWidth,
+                preferredWidth = playbackSettingsSideWidth,
                 dockToEnd = true,
                 onSelect = { option ->
                     val submenu = danmakuSubmenus[option]
@@ -147,7 +147,7 @@ internal fun DanmakuMenu(
             settings.apis.map { api ->
                 PlaybackOption(api.id, api.name, selected = api.id == currentApi?.id)
             },
-            preferredWidth = danmakuSideWidth,
+            preferredWidth = playbackSettingsSideWidth,
             dockToEnd = true,
             emptyMessage = stringResource(R.string.danmaku_no_api),
             onSelect = { playback.switchApi(it, style.enabled && !muted); backToMenu() },
@@ -161,7 +161,7 @@ internal fun DanmakuMenu(
                 PlaybackOption("top", stringResource(R.string.danmaku_top), selected = style.top),
                 PlaybackOption("bottom", stringResource(R.string.danmaku_bottom), selected = style.bottom),
             ),
-            preferredWidth = danmakuSideWidth,
+            preferredWidth = playbackSettingsSideWidth,
             dockToEnd = true,
             onSelect = {
                 settings.setDisplay(
@@ -536,7 +536,7 @@ internal fun DanmakuPanel(onClose: () -> Unit, side: Boolean = false, content: @
             Column(
                 Modifier.align(if (side) Alignment.CenterEnd else Alignment.Center)
                     .padding(horizontal = playbackSideInset, vertical = 18.dp)
-                    .width(if (side) danmakuSideWidth else 520.dp)
+                    .width(if (side) playbackSettingsSideWidth else 520.dp)
                     .clip(playbackMenuShape)
                     .background(theme.panelSurface)
                     .border(1.dp, theme.panelBorder, playbackMenuShape)

@@ -61,6 +61,130 @@ class PlaybackSettingsTest {
             "segment_intro_order", "segment_credits_order")) assertFalse(key, values.containsKey(key))
     }
 
+    @Test fun legacyCaptionSelectionsMigrateAndSurviveUnrelatedUpdates() {
+        for ((brightness, color) in listOf(
+            "Dim" to PlaybackCaptionColor.Gray,
+            "Soft" to PlaybackCaptionColor.SoftWhite,
+            "White" to PlaybackCaptionColor.White,
+        )) {
+            val values = mutableMapOf<String, Any>(
+                "caption_size" to "ExtraLarge",
+                "caption_position" to "Lower",
+                "caption_brightness" to brightness,
+            )
+            val prefs = settingsPreferences(values)
+            val settings = PlaybackSettings(prefs)
+            val expected = PlaybackCaptionPreferences().withStyle(PlaybackCaptionStyle(
+                size = PlaybackCaptionSize.ExtraLarge,
+                position = PlaybackCaptionPosition.Lower,
+                color = color,
+            ))
+            assertEquals(expected, settings.value.captions)
+            settings.update(settings.value.copy(seekStepSeconds = 30))
+            assertEquals(expected, PlaybackSettings(prefs).value.captions)
+            for (key in listOf("caption_size", "caption_position", "caption_brightness")) {
+                assertFalse(key, values.containsKey(key))
+            }
+        }
+    }
+
+    @Test fun eachNonDefaultLegacyCaptionSelectionActivatesCustomTheme() {
+        for ((key, selection) in listOf(
+            "caption_size" to "Small",
+            "caption_position" to "Lower",
+            "caption_brightness" to "Dim",
+            "caption_brightness" to "Soft",
+        )) {
+            val captions = PlaybackSettings(settingsPreferences(mutableMapOf(key to selection))).value.captions
+            assertEquals(PlaybackCaptionTheme.Custom, captions.theme)
+            assertEquals(captions.customStyle, captions.effectiveStyle)
+        }
+    }
+
+    @Test fun defaultLegacyCaptionsStayOutlinedAndSameValueSaveRemovesOldKeys() {
+        val values = mutableMapOf<String, Any>(
+            "caption_size" to "Default",
+            "caption_position" to "Default",
+            "caption_brightness" to "White",
+        )
+        val prefs = settingsPreferences(values)
+        val settings = PlaybackSettings(prefs)
+        assertEquals(PlaybackCaptionPreferences(), settings.value.captions)
+        settings.update(settings.value)
+        assertFalse(values.containsKey("caption_size"))
+        assertFalse(values.containsKey("caption_position"))
+        assertFalse(values.containsKey("caption_brightness"))
+        assertEquals(PlaybackCaptionPreferences(), PlaybackSettings(prefs).value.captions)
+    }
+
+    @Test fun customStyleAndOverrideSurvivePresetSwitchesAndReloads() {
+        val prefs = settingsPreferences(mutableMapOf())
+        var settings = PlaybackSettings(prefs)
+        val custom = PlaybackCaptionStyle(
+            font = PlaybackCaptionFont.Monospace,
+            size = PlaybackCaptionSize.Large,
+            position = PlaybackCaptionPosition.Higher,
+            color = PlaybackCaptionColor.Cyan,
+            background = PlaybackCaptionColor.Gray,
+            opacity = PlaybackCaptionOpacity.High,
+            edge = PlaybackCaptionEdge.Shadow,
+            edgeColor = PlaybackCaptionColor.SoftWhite,
+        )
+        val customized = PlaybackCaptionPreferences(overrideStyledText = true).withStyle(custom)
+        assertEquals(PlaybackCaptionTheme.Custom, customized.theme)
+        settings.update(settings.value.copy(captions = customized))
+        for (theme in PlaybackCaptionTheme.entries) {
+            settings.update(settings.value.copy(captions = settings.value.captions.copy(theme = theme)))
+            settings = PlaybackSettings(prefs)
+            assertEquals(customized.copy(theme = theme), settings.value.captions)
+        }
+        assertEquals(custom, settings.value.captions.effectiveStyle)
+    }
+
+    @Test fun invalidCaptionEnumsAndTypesUseDefaultsWithoutRevivingLegacySelections() {
+        val values = mutableMapOf<String, Any>(
+            "caption_theme" to 7,
+            "caption_custom_font" to "unknown",
+            "caption_custom_size" to "unknown",
+            "caption_custom_position" to false,
+            "caption_custom_color" to 7,
+            "caption_custom_background" to "unknown",
+            "caption_custom_opacity" to "unknown",
+            "caption_custom_edge" to "unknown",
+            "caption_custom_edge_color" to "unknown",
+            "caption_override_styled_text" to "true",
+            "caption_size" to "ExtraLarge",
+            "caption_brightness" to "Dim",
+        )
+        assertEquals(PlaybackCaptionPreferences(), PlaybackSettings(settingsPreferences(values)).value.captions)
+        assertEquals(PlaybackCaptionPreferences(), PlaybackSettings(settingsPreferences(mutableMapOf(
+            "caption_size" to 7, "caption_position" to "unknown", "caption_brightness" to false,
+        ))).value.captions)
+    }
+
+    @Test fun playbackResetPreservesCaptionAndOnlineSubtitlePreferences() {
+        val prefs = settingsPreferences(mutableMapOf())
+        val settings = PlaybackSettings(prefs)
+        val captions = PlaybackCaptionPreferences(overrideStyledText = true).withStyle(PlaybackCaptionStyle(
+            color = PlaybackCaptionColor.Yellow,
+            size = PlaybackCaptionSize.ExtraLarge,
+        ))
+        val sources = OnlineSubtitleSources(assrt = false, openSubtitles = true)
+        settings.update(settings.value.copy(
+            seekStepSeconds = 60,
+            hideAfterSeconds = 0,
+            introMode = PlaybackSegmentMode.Auto,
+            autoplayNextEpisode = false,
+            captions = captions,
+            onlineSubtitles = true,
+            onlineSubtitleSources = sources,
+        ))
+        settings.resetPlayback()
+        val expected = PlaybackPreferences(captions = captions, onlineSubtitles = true, onlineSubtitleSources = sources)
+        assertEquals(expected, settings.value)
+        assertEquals(expected, PlaybackSettings(prefs).value)
+    }
+
     private fun settingsPreferences(values: MutableMap<String, Any>): SharedPreferences {
         val editor = Proxy.newProxyInstance(SharedPreferences.Editor::class.java.classLoader,
             arrayOf(SharedPreferences.Editor::class.java)) { proxy, method, args ->

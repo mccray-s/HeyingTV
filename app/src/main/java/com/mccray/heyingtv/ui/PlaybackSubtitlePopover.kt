@@ -67,6 +67,7 @@ internal val subtitleProviders by lazy {
 }
 private const val SearchOption = "online-search"
 private const val CachedOption = "online-cached"
+private const val StyleOption = "subtitle-style"
 
 @Composable
 internal fun PlaybackSubtitlePopover(
@@ -80,17 +81,20 @@ internal fun PlaybackSubtitlePopover(
     query: suspend () -> OnlineSubtitleQuery?,
     onTrack: (String) -> Unit,
     onUse: (CachedOnlineSubtitle) -> Boolean,
+    stylePanel: @Composable (onDismiss: () -> Unit) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val useSubtitle by rememberUpdatedState(onUse)
     var cached by remember(cache) { mutableStateOf<CachedOnlineSubtitle?>(null) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var restoreSearch by remember { mutableStateOf(false) }
+    var subPanel by remember { mutableStateOf<String?>(null) }
+    var restoreFocusId by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(cache, online, attached) {
         cached = if (online && !attached) try { cache?.read() } catch (_: IOException) { null } else null
     }
-    if (searchOpen) {
+    if (subPanel == StyleOption) {
+        stylePanel { subPanel = null; restoreFocusId = StyleOption }
+    } else if (subPanel == SearchOption) {
         OnlineSubtitleSearchPanel(
             cache = cache,
             sources = sources,
@@ -99,23 +103,26 @@ internal fun PlaybackSubtitlePopover(
                 cached = subtitle
                 useSubtitle(subtitle)
             },
-            onBack = { searchOpen = false; restoreSearch = true },
+            onBack = { subPanel = null; restoreFocusId = SearchOption },
         )
     } else {
         PlaybackPopover(
             stringResource(R.string.tv_playback_subtitles),
-            if (!online) tracks else buildList {
+            buildList {
                 addAll(tracks)
-                cached?.let { add(PlaybackOption(CachedOption, stringResource(R.string.tv_playback_online_subtitles_saved), it.label)) }
-                add(PlaybackOption(SearchOption, stringResource(R.string.tv_playback_online_subtitles)))
+                if (online) {
+                    cached?.let { add(PlaybackOption(CachedOption, stringResource(R.string.tv_playback_online_subtitles_saved), it.label)) }
+                    add(PlaybackOption(SearchOption, stringResource(R.string.tv_playback_online_subtitles)))
+                }
+                add(PlaybackOption(StyleOption, stringResource(R.string.subtitle_settings_style)))
             },
             busy = tracksBusy,
             notice = notice?.let { stringResource(it) } ?: trackNotice,
-            emptyMessage = stringResource(R.string.tv_playback_no_subtitles),
-            initialFocusId = SearchOption.takeIf { restoreSearch },
+            footer = if (tracks.isEmpty() && !tracksBusy && !online) stringResource(R.string.tv_playback_no_subtitles) else null,
+            initialFocusId = restoreFocusId,
             onSelect = { id ->
                 when (id) {
-                    SearchOption -> { notice = null; searchOpen = true }
+                    SearchOption, StyleOption -> { notice = null; subPanel = id }
                     CachedOption -> cached?.let { if (!useSubtitle(it)) notice = R.string.tv_playback_online_subtitles_use_failed }
                     else -> onTrack(id)
                 }

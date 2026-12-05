@@ -98,6 +98,7 @@ import com.mccray.heyingtv.PlaybackColdStart
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackOptionGroup
 import com.mccray.heyingtv.PlaybackOptions
+import com.mccray.heyingtv.PlaybackCaptionPreferences
 import com.mccray.heyingtv.PlaybackReadAheadGate
 import com.mccray.heyingtv.PlaybackReadAheadMode
 import com.mccray.heyingtv.PlaybackReportFailure
@@ -181,7 +182,7 @@ private class SurfaceState {
     var speedAvailable by mutableStateOf(false)
     var speedRejected by mutableStateOf(false)
     var observedTracks by mutableStateOf(false)
-    var plainTextCaptions by mutableStateOf(false)
+    var captionTrackStyle by mutableStateOf(PlaybackCaptionTrackStyle.None)
     var subtitleCues by mutableStateOf<List<Cue>>(emptyList())
     var bottomTextCues by mutableStateOf(false)
     var videoAspect by mutableFloatStateOf(0f)
@@ -207,6 +208,9 @@ internal fun PlaybackSurface(
     var captionProtectedTop by remember { mutableStateOf<Int?>(null) }
     val captionLayout = remember { PlaybackCaptionLayout { captionProtectedTop = it } }
     val captionGap = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val captionPreviewReservedWidth = with(LocalDensity.current) {
+        (playbackSettingsSideWidth + playbackSideInset + 8.dp).roundToPx()
+    }
     val window = LocalActivity.current?.window
     val viewport = LocalWindowInfo.current.containerSize
     val padTouch = viewport.width > viewport.height &&
@@ -226,6 +230,7 @@ internal fun PlaybackSurface(
     var playbackRate by remember(run.id) { mutableFloatStateOf(1f) }
     val frameCapture = rememberPlaybackFrameCapture()
     var panel by remember { mutableStateOf<PlaybackPanel?>(null) }
+    var captionDraft by remember(run.id) { mutableStateOf<PlaybackCaptionPreferences?>(null) }
     var pictureFocused by remember(run.id) { mutableStateOf(false) }
     var segmentOrigin by remember(run.id) { mutableStateOf<PlaybackCheckpoint?>(null) }
     var segmentSeeking by remember(run.id) { mutableStateOf(false) }
@@ -1153,17 +1158,14 @@ internal fun PlaybackSurface(
             }
             override fun onTracksChanged(tracks: Tracks) {
                 if (!valid()) return
-                state.plainTextCaptions = tracks.groups.any { group ->
-                    group.type == C.TRACK_TYPE_TEXT && (0 until group.length).any { index ->
-                        if (!group.isTrackSelected(index)) false
-                        else {
-                            val format = group.getTrackFormat(index)
-                            val mime = if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs
-                                else format.sampleMimeType
-                            mime == MimeTypes.TEXT_VTT || mime == MimeTypes.APPLICATION_SUBRIP
-                        }
-                    }
-                }
+                state.captionTrackStyle = tracks.groups.firstNotNullOfOrNull { group ->
+                    if (group.type != C.TRACK_TYPE_TEXT) return@firstNotNullOfOrNull null
+                    val index = (0 until group.length).firstOrNull(group::isTrackSelected) ?: return@firstNotNullOfOrNull null
+                    val format = group.getTrackFormat(index)
+                    val mime = if (format.sampleMimeType == MimeTypes.APPLICATION_MEDIA3_CUES) format.codecs
+                        else format.sampleMimeType
+                    playbackCaptionTrackStyle(mime)
+                } ?: PlaybackCaptionTrackStyle.None
                 state.notice = session.trackState.update(player, tracks)
                 session.trackState.consumeEvents(session::progress)
             }
@@ -1416,9 +1418,13 @@ internal fun PlaybackSurface(
                 session.view = view
             }
             view.subtitleView?.let { subtitles ->
-                val plainText = !state.released && state.plainTextCaptions
+                val trackStyle = if (state.released) PlaybackCaptionTrackStyle.None else state.captionTrackStyle
                 val ceiling = if (controls && panel == null && !terminal) dockTop?.minus(captionGap) else null
-                captionLayout.update(subtitles, plainText, state.subtitleCues, ceiling, preferences.captions)
+                val draft = captionDraft
+                captionLayout.update(
+                    subtitles, trackStyle, state.subtitleCues, ceiling, draft ?: preferences.captions,
+                    previewRightEdge = if (draft == null) null else viewport.width - captionPreviewReservedWidth,
+                )
             }
         }, onRelease = { view -> view.subtitleView?.let(captionLayout::release) },
             modifier = Modifier.fillMaxSize())
@@ -1576,6 +1582,18 @@ internal fun PlaybackSurface(
                                             }
                                             used
                                         },
+                                        stylePanel = { dismiss ->
+                                            PlaybackSubtitleStylePanel(
+                                                initial = preferences.captions,
+                                                trackStyle = state.captionTrackStyle,
+                                                onPreview = { captionDraft = it },
+                                                onSave = { captions ->
+                                                    val settings = model.playbackSettings
+                                                    settings.update(settings.value.copy(captions = captions))
+                                                },
+                                                onDismiss = dismiss,
+                                            )
+                                        },
                                         onDismiss = { closeQuickMenu(QuickMenu.Subtitle) },
                                     )
                                 }
@@ -1724,7 +1742,7 @@ internal fun PlaybackSurface(
         // Danmaku draws over the HUD, but the side panel (and window popups) stay above it.
         if (displayDanmaku && danmaku.comments.isNotEmpty()) {
             val dockLimit = dockTop.takeIf { controls && panel == null }
-            val captionLimit = if (state.plainTextCaptions && state.bottomTextCues) captionProtectedTop?.minus(captionGap) else null
+            val captionLimit = if (state.bottomTextCues) captionProtectedTop?.minus(captionGap) else null
             val bottom = minOf(dockLimit ?: viewportHeight, captionLimit ?: viewportHeight)
             val bottomInset = (viewportHeight - bottom).coerceAtLeast(0)
             DanmakuOverlay(

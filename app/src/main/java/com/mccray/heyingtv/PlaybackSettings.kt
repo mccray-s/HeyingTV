@@ -49,18 +49,60 @@ internal enum class PlaybackCaptionSize(val scale: Float) {
 }
 
 internal enum class PlaybackCaptionPosition(val bottomFraction: Float) {
-    Default(0.08f), Lower(0.04f);
+    Default(0.08f), Lower(0.04f), Higher(0.14f);
 }
 
-internal enum class PlaybackCaptionBrightness(val channel: Int) {
-    Dim(175), Soft(215), White(255);
+internal enum class PlaybackCaptionFont { System, Bold, Serif, Monospace }
+
+internal enum class PlaybackCaptionColor(val rgb: Int) {
+    White(0xFFFFFF), SoftWhite(0xD7D7D7), Gray(0xAFAFAF), Yellow(0xFFFF00), Cyan(0x00FFFF), Black(0x000000);
 }
 
-internal data class PlaybackCaptionPreferences(
+internal enum class PlaybackCaptionOpacity(val alpha: Int) {
+    Transparent(0), Low(64), Medium(128), High(192), Opaque(255);
+}
+
+internal enum class PlaybackCaptionEdge { None, Outline, Shadow }
+
+internal enum class PlaybackCaptionTheme { Outlined, BlackBackground, HighContrast, Custom }
+
+internal data class PlaybackCaptionStyle(
+    val font: PlaybackCaptionFont = PlaybackCaptionFont.System,
     val size: PlaybackCaptionSize = PlaybackCaptionSize.Default,
     val position: PlaybackCaptionPosition = PlaybackCaptionPosition.Default,
-    val brightness: PlaybackCaptionBrightness = PlaybackCaptionBrightness.White,
+    val color: PlaybackCaptionColor = PlaybackCaptionColor.White,
+    val background: PlaybackCaptionColor = PlaybackCaptionColor.Black,
+    val opacity: PlaybackCaptionOpacity = PlaybackCaptionOpacity.Transparent,
+    val edge: PlaybackCaptionEdge = PlaybackCaptionEdge.Outline,
+    val edgeColor: PlaybackCaptionColor = PlaybackCaptionColor.Black,
 )
+
+private val outlinedCaptionStyle = PlaybackCaptionStyle()
+private val blackBackgroundCaptionStyle = PlaybackCaptionStyle(
+    opacity = PlaybackCaptionOpacity.Medium,
+    edge = PlaybackCaptionEdge.None,
+)
+private val highContrastCaptionStyle = PlaybackCaptionStyle(
+    color = PlaybackCaptionColor.Yellow,
+    opacity = PlaybackCaptionOpacity.Opaque,
+)
+
+internal data class PlaybackCaptionPreferences(
+    val theme: PlaybackCaptionTheme = PlaybackCaptionTheme.Outlined,
+    val customStyle: PlaybackCaptionStyle = PlaybackCaptionStyle(),
+    val overrideStyledText: Boolean = false,
+) {
+    val effectiveStyle: PlaybackCaptionStyle
+        get() = when (theme) {
+            PlaybackCaptionTheme.Outlined -> outlinedCaptionStyle
+            PlaybackCaptionTheme.BlackBackground -> blackBackgroundCaptionStyle
+            PlaybackCaptionTheme.HighContrast -> highContrastCaptionStyle
+            PlaybackCaptionTheme.Custom -> customStyle
+        }
+
+    fun withStyle(style: PlaybackCaptionStyle): PlaybackCaptionPreferences =
+        copy(theme = PlaybackCaptionTheme.Custom, customStyle = style)
+}
 
 internal enum class PlaybackSegmentMode { Off, Prompt, Auto }
 
@@ -86,6 +128,9 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("playback_settings", Context.MODE_PRIVATE))
     private val defaults = PlaybackPreferences()
     private val legacyIntro = prefs.all["auto_skip_local_intro"] == true
+    private var hasLegacyCaptions = prefs.all.keys.any {
+        it == "caption_size" || it == "caption_position" || it == "caption_brightness"
+    }
     var value by mutableStateOf(PlaybackPreferences(
         seekStepSeconds = prefs.getInt("seek_seconds", defaults.seekStepSeconds)
             .takeIf { it in playbackSeekSteps } ?: defaults.seekStepSeconds,
@@ -110,14 +155,7 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             network = prefs.getBoolean("hud_network", defaults.hud.network),
             cpu = prefs.getBoolean("hud_cpu", defaults.hud.cpu),
         ),
-        captions = PlaybackCaptionPreferences(
-            size = PlaybackCaptionSize.entries.firstOrNull { it.name == prefs.getString("caption_size", null) }
-                ?: defaults.captions.size,
-            position = PlaybackCaptionPosition.entries.firstOrNull { it.name == prefs.getString("caption_position", null) }
-                ?: defaults.captions.position,
-            brightness = PlaybackCaptionBrightness.entries.firstOrNull { it.name == prefs.getString("caption_brightness", null) }
-                ?: defaults.captions.brightness,
-        ),
+        captions = readCaptions(),
         onlineSubtitles = prefs.getBoolean("online_subtitles", defaults.onlineSubtitles),
         onlineSubtitleSources = OnlineSubtitleSources(
             assrt = prefs.getBoolean("online_subtitles_assrt", defaults.onlineSubtitleSources.assrt),
@@ -129,7 +167,7 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
     fun update(next: PlaybackPreferences) {
         val preload = next.nextEpisodePreload.normalized()
         val sanitized = if (preload === next.nextEpisodePreload) next else next.copy(nextEpisodePreload = preload)
-        if (sanitized == value) return
+        if (sanitized == value && !hasLegacyCaptions) return
         value = sanitized
         val introOrder = sanitized.segmentSources.intro
         val creditsOrder = sanitized.segmentSources.credits
@@ -149,9 +187,19 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             .putBoolean("hud_clock", sanitized.hud.clock)
             .putBoolean("hud_network", sanitized.hud.network)
             .putBoolean("hud_cpu", sanitized.hud.cpu)
-            .putString("caption_size", sanitized.captions.size.name)
-            .putString("caption_position", sanitized.captions.position.name)
-            .putString("caption_brightness", sanitized.captions.brightness.name)
+            .remove("caption_size")
+            .remove("caption_position")
+            .remove("caption_brightness")
+            .putString("caption_theme", sanitized.captions.theme.name)
+            .putString("caption_custom_font", sanitized.captions.customStyle.font.name)
+            .putString("caption_custom_size", sanitized.captions.customStyle.size.name)
+            .putString("caption_custom_position", sanitized.captions.customStyle.position.name)
+            .putString("caption_custom_color", sanitized.captions.customStyle.color.name)
+            .putString("caption_custom_background", sanitized.captions.customStyle.background.name)
+            .putString("caption_custom_opacity", sanitized.captions.customStyle.opacity.name)
+            .putString("caption_custom_edge", sanitized.captions.customStyle.edge.name)
+            .putString("caption_custom_edge_color", sanitized.captions.customStyle.edgeColor.name)
+            .putBoolean("caption_override_styled_text", sanitized.captions.overrideStyledText)
             .putBoolean("online_subtitles", sanitized.onlineSubtitles)
             .putBoolean("online_subtitles_assrt", sanitized.onlineSubtitleSources.assrt)
             .putBoolean("online_subtitles_opensubtitles", sanitized.onlineSubtitleSources.openSubtitles)
@@ -161,9 +209,53 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             .putStringSet("segment_credits_disabled", creditsOrder.disabled.mapTo(HashSet()) { it.name })
             .putInt("next_preload_threshold_percent", preload.thresholdPercent)
             .apply()
+        hasLegacyCaptions = false
     }
 
-    fun reset() = update(defaults)
+    fun resetPlayback() = update(defaults.copy(
+        captions = value.captions,
+        onlineSubtitles = value.onlineSubtitles,
+        onlineSubtitleSources = value.onlineSubtitleSources,
+    ))
+
+    private inline fun <reified T : Enum<T>> Map<String, *>.captionEnum(key: String, fallback: T): T {
+        val stored = this[key]
+        return enumValues<T>().firstOrNull { it.name == stored } ?: fallback
+    }
+
+    private fun readCaptions(): PlaybackCaptionPreferences {
+        val stored = prefs.all
+        val style = PlaybackCaptionStyle()
+        if ("caption_theme" !in stored) {
+            val migrated = style.copy(
+                size = stored.captionEnum("caption_size", style.size),
+                position = stored.captionEnum("caption_position", style.position),
+                color = when (stored["caption_brightness"]) {
+                    "Dim" -> PlaybackCaptionColor.Gray
+                    "Soft" -> PlaybackCaptionColor.SoftWhite
+                    else -> PlaybackCaptionColor.White
+                },
+            )
+            return PlaybackCaptionPreferences(
+                theme = if (migrated == style) PlaybackCaptionTheme.Outlined else PlaybackCaptionTheme.Custom,
+                customStyle = migrated,
+            )
+        }
+        return PlaybackCaptionPreferences(
+            theme = stored.captionEnum("caption_theme", PlaybackCaptionTheme.Outlined),
+            customStyle = PlaybackCaptionStyle(
+                font = stored.captionEnum("caption_custom_font", style.font),
+                size = stored.captionEnum("caption_custom_size", style.size),
+                position = stored.captionEnum("caption_custom_position", style.position),
+                color = stored.captionEnum("caption_custom_color", style.color),
+                background = stored.captionEnum("caption_custom_background", style.background),
+                opacity = stored.captionEnum("caption_custom_opacity", style.opacity),
+                edge = stored.captionEnum("caption_custom_edge", style.edge),
+                edgeColor = stored.captionEnum("caption_custom_edge_color", style.edgeColor),
+            ),
+            overrideStyledText = stored["caption_override_styled_text"] as? Boolean ?: false,
+        )
+    }
 
     private fun mode(key: String, missing: PlaybackSegmentMode): PlaybackSegmentMode {
         val stored = prefs.all[key] ?: return missing

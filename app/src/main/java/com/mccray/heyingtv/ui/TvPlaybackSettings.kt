@@ -41,9 +41,6 @@ import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.MaxPreloadThreshold
 import com.mccray.heyingtv.PlaybackCacheSize
-import com.mccray.heyingtv.PlaybackCaptionBrightness
-import com.mccray.heyingtv.PlaybackCaptionPosition
-import com.mccray.heyingtv.PlaybackCaptionSize
 import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackHudPreferences
 import com.mccray.heyingtv.PlaybackSettings
@@ -81,10 +78,6 @@ internal fun ColumnScope.PlaybackSettingsContent(
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
     val hudFocus = remember { List(6) { FocusRequester() } }
-    val captionFocus = remember { List(3) { FocusRequester() } }
-    val onlineSubtitleFocus = remember { FocusRequester() }
-    val assrtFocus = remember { FocusRequester() }
-    val openSubtitlesFocus = remember { FocusRequester() }
     val sourceFocus = remember { List(segmentSettingsSources.size * 3) { FocusRequester() } }
     var expandedSource by remember { mutableStateOf<PlaybackSegmentSource?>(null) }
     val firstSourceFocus = sourceFocus.first()
@@ -94,7 +87,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
         up = if (index == 6) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
         down = when (index) {
             5 -> clearFocus
-            rows.lastIndex -> captionFocus.first()
+            rows.lastIndex -> hudFocus.first()
             else -> rows[index + 1]
         }
     }
@@ -361,90 +354,6 @@ internal fun ColumnScope.PlaybackSettingsContent(
             PlaybackSettingsNote(stringResource(R.string.playback_settings_segment_note))
         }
         Column(Modifier.fillMaxWidth()) {
-            SettingsSectionHeader(stringResource(R.string.playback_settings_captions))
-            val captions = preferences.captions
-            val labels = listOf(
-                R.string.playback_settings_caption_size,
-                R.string.playback_settings_caption_position,
-                R.string.playback_settings_caption_brightness,
-            )
-            val values = listOf(
-                listOf(R.string.playback_caption_small, R.string.playback_caption_default,
-                    R.string.playback_caption_large, R.string.playback_caption_extra_large),
-                listOf(R.string.playback_caption_default, R.string.playback_caption_lower),
-                listOf(R.string.playback_caption_dim, R.string.playback_caption_soft, R.string.playback_caption_white),
-            )
-            val selected = listOf(captions.size.ordinal, captions.position.ordinal, captions.brightness.ordinal)
-            labels.forEachIndexed { index, label ->
-                PlaybackChoice(
-                    label = label,
-                    value = stringResource(values[index][selected[index]]),
-                    index = selected[index],
-                    last = values[index].lastIndex,
-                    showDivider = index < labels.lastIndex,
-                    modifier = Modifier.focusRequester(captionFocus[index]).focusProperties {
-                        up = captionFocus.getOrNull(index - 1) ?: rows.last()
-                        down = captionFocus.getOrNull(index + 1) ?: onlineSubtitleFocus
-                    },
-                ) { choice ->
-                    val current = settings.value
-                    val next = when (index) {
-                        0 -> current.captions.copy(size = PlaybackCaptionSize.entries[choice])
-                        1 -> current.captions.copy(position = PlaybackCaptionPosition.entries[choice])
-                        else -> current.captions.copy(brightness = PlaybackCaptionBrightness.entries[choice])
-                    }
-                    settings.update(current.copy(captions = next))
-                }
-            }
-            PlaybackSettingsNote(stringResource(R.string.playback_settings_caption_note))
-            PlaybackHudToggleRow(
-                label = stringResource(R.string.playback_settings_online_subtitles),
-                enabled = preferences.onlineSubtitles,
-                showDivider = true,
-                modifier = Modifier.focusRequester(onlineSubtitleFocus).focusProperties {
-                    up = captionFocus.last()
-                    down = assrtFocus
-                    left = FocusRequester.Cancel
-                    right = FocusRequester.Cancel
-                },
-            ) {
-                settings.update(settings.value.copy(onlineSubtitles = !settings.value.onlineSubtitles))
-            }
-            PlaybackHudToggleRow(
-                label = stringResource(R.string.playback_settings_assrt_subtitles),
-                enabled = preferences.onlineSubtitleSources.assrt,
-                showDivider = true,
-                modifier = Modifier.focusRequester(assrtFocus).focusProperties {
-                    up = onlineSubtitleFocus
-                    down = openSubtitlesFocus
-                    left = FocusRequester.Cancel
-                    right = FocusRequester.Cancel
-                },
-            ) {
-                val current = settings.value
-                settings.update(current.copy(onlineSubtitleSources = current.onlineSubtitleSources.copy(
-                    assrt = !current.onlineSubtitleSources.assrt,
-                )))
-            }
-            PlaybackHudToggleRow(
-                label = stringResource(R.string.playback_settings_opensubtitles),
-                enabled = preferences.onlineSubtitleSources.openSubtitles,
-                showDivider = false,
-                modifier = Modifier.focusRequester(openSubtitlesFocus).focusProperties {
-                    up = assrtFocus
-                    down = hudFocus.first()
-                    left = FocusRequester.Cancel
-                    right = FocusRequester.Cancel
-                },
-            ) {
-                val current = settings.value
-                settings.update(current.copy(onlineSubtitleSources = current.onlineSubtitleSources.copy(
-                    openSubtitles = !current.onlineSubtitleSources.openSubtitles,
-                )))
-            }
-            PlaybackSettingsNote(stringResource(R.string.playback_settings_online_subtitles_note))
-        }
-        Column(Modifier.fillMaxWidth()) {
             val hud = preferences.hud
             val hudItems = listOf(
                 Triple(R.string.playback_hud_resolution, hud.resolution) { p: PlaybackHudPreferences -> p.copy(resolution = !p.resolution) },
@@ -464,7 +373,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                     enabled = enabled,
                     showDivider = index < hudItems.lastIndex,
                     modifier = Modifier.focusRequester(hudFocus[index]).focusProperties {
-                        up = hudFocus.getOrNull(index - 1) ?: openSubtitlesFocus
+                        up = hudFocus.getOrNull(index - 1) ?: rows.last()
                         down = hudFocus.getOrNull(index + 1) ?: firstSourceFocus
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel
@@ -489,7 +398,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     ) {
         SettingsActionButton(
             label = stringResource(R.string.playback_settings_defaults),
-            onClick = settings::reset,
+            onClick = settings::resetPlayback,
             modifier = Modifier.focusRequester(resetFocus).focusProperties {
                 up = lastSourceFocus
                 down = FocusRequester.Cancel
@@ -525,7 +434,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
 }
 
 @Composable
-private fun PlaybackHudToggleRow(
+internal fun PlaybackHudToggleRow(
     label: String,
     enabled: Boolean,
     showDivider: Boolean,

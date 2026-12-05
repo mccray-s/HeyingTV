@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tv_settings_subtitles">字幕</string>
+    <string name="tv_settings_subtitles_summary">字幕外观、实时预览与在线字幕来源</string>
+    <string name="subtitle_settings_style">字幕样式</string>
+    <string name="subtitle_settings_draft_note">调整后可立即预览，选择「应用」保存外观。离开页面不保存未应用的修改。</string>
+    <string name="subtitle_settings_theme">外观主题</string>
+    <string name="subtitle_settings_size">字号</string>
+    <string name="subtitle_settings_font">字体</string>
+    <string name="subtitle_settings_color">文字颜色</string>
+    <string name="subtitle_settings_background">背景颜色</string>
+    <string name="subtitle_settings_opacity">背景不透明度</string>
+    <string name="subtitle_settings_edge">描边与阴影</string>
+    <string name="subtitle_settings_edge_color">边缘颜色</string>
+    <string name="subtitle_settings_position">垂直位置</string>
+    <string name="subtitle_settings_override">覆盖作者样式</string>
+    <string name="subtitle_settings_override_in_player">在影片字幕上应用样式</string>
+    <string name="subtitle_settings_override_note">默认保留 ASS、SSA、TTML、tx3g 的作者样式。开启后覆盖文字样式；图形字幕与画面内嵌字幕不受影响。</string>
+    <string name="subtitle_settings_accessibility_enabled">系统无障碍字幕已开启：系统字幕外观优先于此处设置，预览也遵循系统设置。</string>
+    <string name="subtitle_settings_accessibility_note">系统无障碍字幕开启时，优先使用系统字幕外观。</string>
+    <string name="subtitle_settings_example">预览画面</string>
+    <string name="subtitle_settings_bright">明亮</string>
+    <string name="subtitle_settings_dark">暗色</string>
+    <string name="subtitle_settings_sample">山海相逢，光影同行\nEvery story brings us closer.</string>
+    <string name="subtitle_settings_sample_preview">当前没有可调整的文字字幕，使用样例预览。保存后用于文字字幕。</string>
+    <string name="subtitle_settings_authored_preview">当前保留字幕原样。调节外观会在影片上同步预览，取消则还原。</string>
+    <string name="subtitle_settings_video_preview">影片字幕出现时会同步预览。保存后应用全局，取消则还原。</string>
+    <string name="subtitle_settings_apply">应用</string>
+    <string name="subtitle_settings_save">保存</string>
+    <string name="subtitle_settings_cancel">取消</string>
+    <string name="subtitle_settings_reset">恢复默认</string>
+    <string name="subtitle_settings_applied">字幕外观已应用</string>
+    <string name="subtitle_settings_online">在线字幕来源</string>
+    <string name="subtitle_settings_online_note">来源开关立即保存，不受上方外观草稿影响。关闭总开关会保留来源选择。</string>
+    <string name="subtitle_settings_online_enabled">启用在线字幕</string>
+    <string name="subtitle_settings_assrt">Assrt 字幕库</string>
+    <string name="subtitle_settings_opensubtitles">OpenSubtitles</string>
+    <string-array name="subtitle_settings_themes">
+        <item>清晰描边</item><item>黑色背景</item><item>高对比度</item><item>自定义</item>
+    </string-array>
+    <string-array name="subtitle_settings_sizes">
+        <item>小</item><item>标准</item><item>大</item><item>特大</item>
+    </string-array>
+    <string-array name="subtitle_settings_fonts">
+        <item>系统默认</item><item>粗体</item><item>衬线体</item><item>等宽体</item>
+    </string-array>
+    <string-array name="subtitle_settings_colors">
+        <item>白色</item><item>柔白</item><item>灰色</item><item>黄色</item><item>青色</item><item>黑色</item>
+    </string-array>
+    <string-array name="subtitle_settings_opacities">
+        <item>透明</item><item>较淡</item><item>适中</item><item>较浓</item><item>不透明</item>
+    </string-array>
+    <string-array name="subtitle_settings_edges">
+        <item>无</item><item>描边</item><item>阴影</item>
+    </string-array>
+    <string-array name="subtitle_settings_positions">
+        <item>默认</item><item>偏低</item><item>偏高</item>
+    </string-array>
+</resources>
