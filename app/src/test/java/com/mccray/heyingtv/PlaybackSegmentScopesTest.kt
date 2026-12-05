@@ -152,9 +152,73 @@ class PlaybackSegmentScopesTest {
         val draft = PlaybackSegment(2_000)
         val local = PlaybackSegmentRules(season = PlaybackSegmentMarks(intro = saved),
             sharedDrafts = mapOf(season to PlaybackSegmentMarks(intro = draft, pendingKind = intro)))
-        assertEquals(draft, local.editingAt(season).intro)
+        assertEquals(PlaybackSegmentDraft(startMs = 2_000), local.draft(intro))
+        assertEquals(saved, local.at(season).intro)
         val resolved = resolvePlaybackSegments(duration, local, emptyMap(), order)
         assertEquals(saved, resolved.actionAt(5_000, true, true, false)?.range)
+    }
+
+    @Test fun independentEndFirstDraftNeverReplacesConfirmedRulesOrPlayback() {
+        val saved = PlaybackSegment(0, 15_000)
+        val draft = PlaybackSegmentDraft(endMs = 20_000)
+        val local = PlaybackSegmentRules(
+            season = PlaybackSegmentMarks(intro = saved),
+            editorDrafts = mapOf(intro to draft),
+        )
+        assertEquals(draft, local.draft(intro))
+        assertNull(draft.complete(intro, duration, true))
+        assertEquals(saved, local.at(season).intro)
+        assertEquals(saved, resolvePlaybackSegments(duration, local, emptyMap(), order)
+            .actionAt(5_000, true, true, false)?.range)
+        assertEquals(PlaybackSegment(1_000, 20_000), draft.copy(startMs = 1_000).complete(intro, duration, true))
+    }
+
+    @Test fun explicitEditorDraftWinsLegacyStartsWithoutLeakingEitherIntoSavedMarks() {
+        val local = PlaybackSegmentRules(
+            episode = PlaybackSegmentMarks(intro = PlaybackSegment(2_000), pendingKind = intro),
+            sharedDrafts = mapOf(season to PlaybackSegmentMarks(intro = PlaybackSegment(3_000), pendingKind = intro)),
+            editorDrafts = mapOf(intro to PlaybackSegmentDraft(endMs = 10_000)),
+        )
+        assertEquals(PlaybackSegmentDraft(endMs = 10_000), local.draft(intro))
+        assertNull(local.at(PlaybackSegmentScope.Episode).intro)
+        assertNull(local.at(season).intro)
+        assertNull(resolvePlaybackSegments(duration, local, emptyMap(), order).actionAt(5_000, true, true, false))
+    }
+
+    @Test fun terminalDraftRequiresExplicitEpisodeCreditsAndBoundedEndRemainsBounded() {
+        val terminal = PlaybackSegmentDraft(startMs = 90_000, toEnd = true)
+        assertEquals(PlaybackSegment(90_000, toEnd = true), terminal.complete(credits, 100_000, true))
+        assertNull(terminal.complete(intro, 100_000, true))
+        assertNull(terminal.complete(credits, 100_000, false))
+        assertNull(terminal.copy(endMs = 100_000).complete(credits, 100_000, true))
+        val bounded = PlaybackSegmentDraft(90_000, 100_000)
+        assertEquals(PlaybackSegment(90_000, 100_000), bounded.complete(credits, 100_000, true))
+        assertNull(bounded.copy(startMs = 100_000).complete(credits, 100_000, true))
+        assertNull(bounded.copy(startMs = -1).complete(credits, 100_000, true))
+        assertNull(bounded.copy(endMs = 89_000).complete(credits, 100_000, true))
+    }
+
+    @Test fun independentDraftPersistenceRoundTripsBothEndpointsAndRejectsCorruption() {
+        for (draft in listOf(PlaybackSegmentDraft(), PlaybackSegmentDraft(endMs = 25_000),
+            PlaybackSegmentDraft(startMs = 30_000), PlaybackSegmentDraft(30_000, 25_000),
+            PlaybackSegmentDraft(90_000, toEnd = true))) {
+            assertEquals(draft, PlaybackSegmentRecord.decodeDraft(
+                PlaybackSegmentRecord.encodeDraft(draft), credits, 100_000, true))
+        }
+        for (raw in listOf("""{"version":2,"endMs":20000}""", """{"version":1,"endMs":"20000"}""",
+            """{"version":1,"startMs":-1}""", """{"version":1,"endMs":100001}""",
+            """{"version":1,"toEnd":"true"}""", """{"version":1,"toEnd":true,"endMs":100000}""")) {
+            assertNull(raw, PlaybackSegmentRecord.decodeDraft(raw, credits, 100_000, true))
+        }
+    }
+
+    @Test fun editorDraftIdentityDoesNotBorrowRoundedDurationsOrAnotherSourceOrAccount() {
+        val key = first.editorDraftKey(intro)
+        assertNotEquals(key, first.copy(durationMs = duration + 1).editorDraftKey(intro))
+        assertNotEquals(key, first.copy(sourceId = "cut-other").editorDraftKey(intro))
+        assertNotEquals(key, first.copy(namespace = "another-account").editorDraftKey(intro))
+        assertNotEquals(key, first.copy(itemId = "another-item").editorDraftKey(intro))
+        assertNotEquals(key, first.editorDraftKey(credits))
     }
 
     @Test fun confirmedLocalScopeDoesNotWaitForLowerPriorityProviders() {

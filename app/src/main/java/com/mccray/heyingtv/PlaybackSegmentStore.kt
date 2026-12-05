@@ -1,6 +1,7 @@
 package com.mccray.heyingtv
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +24,8 @@ internal data class PlaybackSegmentKey(
     fun durationIndexKey(): String = danmakuBindingKey("playback-segment-duration", namespace, itemId, sourceId)
     fun disabledKey(kind: PlaybackSegmentKind): String =
         danmakuBindingKey("playback-segment-disabled", namespace, itemId, kind.name)
+    fun editorDraftKey(kind: PlaybackSegmentKind): String =
+        danmakuBindingKey("playback-segment-editor-draft-v1", namespace, itemId, sourceId, durationMs.toString(), kind.name)
 
     // Player and Emby can round the same timeline differently. Never borrow timings from another cut.
     fun canReuseDuration(other: Long): Boolean = other > 0 && kotlin.math.abs(durationMs - other) <= 1_000
@@ -30,7 +33,7 @@ internal data class PlaybackSegmentKey(
     val scopes: List<PlaybackSegmentScope>
         get() = when {
             seriesId == null || seasonNumber == 0 -> listOf(PlaybackSegmentScope.Episode)
-            seasonNumber == null -> listOf(PlaybackSegmentScope.Episode, PlaybackSegmentScope.Series)
+            seasonNumber == null || seasonNumber < 0 -> listOf(PlaybackSegmentScope.Episode, PlaybackSegmentScope.Series)
             else -> PlaybackSegmentScope.entries
         }
 
@@ -50,18 +53,21 @@ internal fun EmbyItem.segmentKey(namespace: String, sourceId: String, durationMs
     PlaybackSegmentKey = PlaybackSegmentKey(namespace, id, sourceId, durationMs,
         seriesId.takeIf { kind == EmbyKind.EPISODE }, seasonNumber, reportedDurationMs, kind == EmbyKind.EPISODE)
 
-internal class PlaybackSegmentStore(context: Context) {
-    private val application = context.applicationContext
+internal class PlaybackSegmentStore(private val preferences: SharedPreferences) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences("playback_segments", Context.MODE_PRIVATE),
+    )
     var revision by mutableIntStateOf(0)
         private set
 
+    private fun record(storageKey: String): String? = try {
+        preferences.getString(storageKey, null)
+    } catch (_: ClassCastException) {
+        null
+    }
+
     suspend fun load(key: PlaybackSegmentKey): PlaybackSegmentRules = withContext(Dispatchers.IO) {
-        val prefs = application.getSharedPreferences("playback_segments", Context.MODE_PRIVATE)
-        fun record(storageKey: String): String? = try {
-            prefs.getString(storageKey, null)
-        } catch (_: ClassCastException) {
-            null
-        }
+        val prefs = preferences
         val digest = key.storageKey()
         fun readEpisode(duration: Long): PlaybackSegmentMarks? {
             val raw = record(key.copy(durationMs = duration).storageKey()) ?: return null
@@ -72,6 +78,10 @@ internal class PlaybackSegmentStore(context: Context) {
             ?: key.reportedDurationMs.takeIf(key::canReuseDuration)?.let(::readEpisode)
             ?: PlaybackSegmentMarks()
         val drafts = mutableMapOf<PlaybackSegmentScope, PlaybackSegmentMarks>()
+        val exactEpisode = record(digest)?.let { PlaybackSegmentRecord.decode(it, key.durationMs, key.isEpisode) }
+        if (exactEpisode != null && exactEpisode != exactEpisode.confirmed()) {
+            drafts[PlaybackSegmentScope.Episode] = exactEpisode
+        }
         fun shared(scope: PlaybackSegmentScope): PlaybackSegmentMarks {
             var pendingIntro: PlaybackSegment? = null
             var pendingCredits: PlaybackSegment? = null
@@ -94,11 +104,15 @@ internal class PlaybackSegmentStore(context: Context) {
         }
 
         PlaybackSegmentRules(
-            episode,
+            episode.confirmed(),
             shared(PlaybackSegmentScope.Season),
             shared(PlaybackSegmentScope.Series),
             PlaybackSegmentKind.entries.filterTo(mutableSetOf()) { prefs.contains(key.disabledKey(it)) },
             drafts,
+            PlaybackSegmentKind.entries.mapNotNull { kind ->
+                PlaybackSegmentRecord.decodeDraft(record(key.editorDraftKey(kind)), kind, key.durationMs, key.isEpisode)
+                    ?.let { kind to it }
+            }.toMap(),
         )
     }
 
@@ -108,27 +122,37 @@ internal class PlaybackSegmentStore(context: Context) {
         kind: PlaybackSegmentKind,
         marks: PlaybackSegmentMarks,
     ): Boolean {
-        if (scope !in key.scopes || !marks.isValid(key.durationMs)) return false
-        if (scope == PlaybackSegmentScope.Episode && !key.isEpisode && marks.credits?.toEnd == true) return false
+        val segment = marks.get(kind)
+        if (segment?.isDraft == true) {
+            if (scope !in key.scopes) return false
+            return saveDraft(key, kind, PlaybackSegmentDraft(startMs = segment.startMs))
+        }
+        if (scope !in key.scopes || !marks.isValid(key.durationMs) || marks != marks.confirmed()) return false
+        if (!key.isEpisode && marks.credits?.toEnd == true) return false
         val saved = withContext(Dispatchers.IO) {
-            val prefs = application.getSharedPreferences("playback_segments", Context.MODE_PRIVATE)
-            val editor = prefs.edit()
+            val editor = preferences.edit()
             val digest = key.storageKey()
+            if (segment != null) editor.clearDraft(key, kind, replacingEpisode = scope == PlaybackSegmentScope.Episode)
             if (scope == PlaybackSegmentScope.Episode) {
+                val exact = PlaybackSegmentRecord.decode(record(digest), key.durationMs, key.isEpisode)
+                for (entry in PlaybackSegmentKind.entries) {
+                    if (entry == kind && segment != null) continue
+                    val draft = exact.get(entry)?.takeIf { it.isDraft } ?: continue
+                    val draftKey = key.editorDraftKey(entry)
+                    if (!preferences.contains(draftKey)) {
+                        editor.putString(draftKey, PlaybackSegmentRecord.encodeDraft(PlaybackSegmentDraft(startMs = draft.startMs)))
+                    }
+                }
                 // Keep an empty record when deleting old markers so a rounded duration can't resurrect them.
                 editor.putString(digest, PlaybackSegmentRecord.encode(marks))
                 editor.putString(key.durationIndexKey(), key.durationMs.toString())
             } else {
                 val storageKey = requireNotNull(key.templateKey(scope, kind))
-                val draftKey = key.draftKey(storageKey, digest)
-                val segment = marks.get(kind)
-                when {
-                    segment == null -> editor.remove(if (prefs.contains(draftKey)) draftKey else storageKey)
-                    segment.isDraft -> editor.putString(draftKey, segment.startMs.toString())
-                    else -> editor.remove(draftKey).putString(storageKey, PlaybackSegmentRecord.encodeTemplate(
-                        PlaybackSegmentTemplate(segment, key.durationMs), kind,
-                    ))
-                }
+                val value = marks.get(kind)
+                if (value == null) editor.remove(storageKey)
+                else editor.putString(storageKey, PlaybackSegmentRecord.encodeTemplate(
+                    PlaybackSegmentTemplate(value, key.durationMs), kind,
+                ))
             }
             editor.commit()
         }
@@ -136,9 +160,47 @@ internal class PlaybackSegmentStore(context: Context) {
         return saved
     }
 
+    suspend fun saveDraft(key: PlaybackSegmentKey, kind: PlaybackSegmentKind, draft: PlaybackSegmentDraft): Boolean {
+        if (!draft.isValid(kind, key.durationMs, key.isEpisode)) return false
+        val saved = withContext(Dispatchers.IO) {
+            preferences.edit().putString(key.editorDraftKey(kind), PlaybackSegmentRecord.encodeDraft(draft)).commit()
+        }
+        if (saved) revision++
+        return saved
+    }
+
+    suspend fun discardDraft(key: PlaybackSegmentKey, kind: PlaybackSegmentKind): Boolean {
+        val saved = withContext(Dispatchers.IO) {
+            preferences.edit().apply { clearDraft(key, kind, replacingEpisode = false) }.commit()
+        }
+        if (saved) revision++
+        return saved
+    }
+
+    private fun SharedPreferences.Editor.clearDraft(
+        key: PlaybackSegmentKey, kind: PlaybackSegmentKind, replacingEpisode: Boolean,
+    ) {
+        remove(key.editorDraftKey(kind))
+        val digest = key.storageKey()
+        for (scope in listOf(PlaybackSegmentScope.Season, PlaybackSegmentScope.Series)) {
+            key.templateKey(scope, kind)?.let { remove(key.draftKey(it, digest)) }
+        }
+        // Do not let an older start-only record reappear after the separate draft is removed.
+        val candidates = listOfNotNull(key.durationMs, key.reportedDurationMs.takeIf(key::canReuseDuration),
+            record(key.durationIndexKey())?.toLongOrNull()?.takeIf(key::canReuseDuration)).distinct()
+        for (duration in candidates) {
+            if (replacingEpisode && duration == key.durationMs) continue
+            val storageKey = key.copy(durationMs = duration).storageKey()
+            val marks = PlaybackSegmentRecord.decode(record(storageKey), duration, key.isEpisode)
+            if (marks.get(kind)?.isDraft == true) {
+                putString(storageKey, PlaybackSegmentRecord.encode(marks.without(kind)))
+            }
+        }
+    }
+
     suspend fun setEpisodeDisabled(key: PlaybackSegmentKey, kind: PlaybackSegmentKind, disabled: Boolean): Boolean {
         val saved = withContext(Dispatchers.IO) {
-            val editor = application.getSharedPreferences("playback_segments", Context.MODE_PRIVATE).edit()
+            val editor = preferences.edit()
             val name = key.disabledKey(kind)
             if (disabled) editor.putBoolean(name, true) else editor.remove(name)
             editor.commit()
@@ -150,6 +212,32 @@ internal class PlaybackSegmentStore(context: Context) {
 
 /** Media identities are hashed; shared records retain the reference duration for safe projection. */
 internal object PlaybackSegmentRecord {
+    fun encodeDraft(draft: PlaybackSegmentDraft): String = JSONObject().apply {
+        put("version", 1)
+        draft.startMs?.let { put("startMs", it) }
+        draft.endMs?.let { put("endMs", it) }
+        if (draft.toEnd) put("toEnd", true)
+    }.toString()
+
+    fun decodeDraft(raw: String?, kind: PlaybackSegmentKind, durationMs: Long, isEpisode: Boolean): PlaybackSegmentDraft? {
+        if (raw == null) return null
+        return try {
+            val json = JSONObject(raw)
+            if (json.get("version") != 1) return null
+            val terminal = if (json.has("toEnd")) {
+                if (json.get("toEnd") !is Boolean) return null
+                json.getBoolean("toEnd")
+            } else false
+            PlaybackSegmentDraft(
+                if (json.has("startMs")) integer(json, "startMs") else null,
+                if (json.has("endMs")) integer(json, "endMs") else null,
+                terminal,
+            ).takeIf { it.isValid(kind, durationMs, isEpisode) }
+        } catch (_: JSONException) {
+            null
+        }
+    }
+
     fun encodeTemplate(template: PlaybackSegmentTemplate, kind: PlaybackSegmentKind): String = JSONObject().apply {
         put("durationMs", template.referenceDurationMs)
         val marks = if (kind == PlaybackSegmentKind.Intro) PlaybackSegmentMarks(intro = template.segment)

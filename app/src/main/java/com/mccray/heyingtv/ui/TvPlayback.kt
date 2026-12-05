@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.MimeTypes
@@ -193,6 +195,7 @@ internal fun PlaybackSurface(
     resumed: Boolean, windowFocused: Boolean,
 ) {
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var captionProtectedTop by remember { mutableStateOf<Int?>(null) }
     val captionLayout = remember { PlaybackCaptionLayout { captionProtectedTop = it } }
     val captionGap = with(LocalDensity.current) { 16.dp.roundToPx() }
@@ -564,8 +567,6 @@ internal fun PlaybackSurface(
             if (!canSeek) return
             segmentOrigin = session.checkpoint()
             segmentSeeking = false
-            val position = checkNotNull(segmentOrigin).positionMs
-            segmentPass.onUserSeek(position, position, emptyList())
             session.beginSegmentPreview()
         }
         preloader.pause()
@@ -578,42 +579,56 @@ internal fun PlaybackSurface(
     fun previewSegment(positionMs: Long?, play: Boolean) {
         val origin = segmentOrigin ?: return
         if (state.released || quickMenu != QuickMenu.Segments || positionMs == null && !segmentSeeking) return
-        val target = (positionMs ?: origin.positionMs).coerceIn(0, (state.duration - 1).coerceAtLeast(0))
-        segmentPass.onUserSeek(player.currentPosition, target,
-            resolved.intro?.candidate?.segments.orEmpty() + resolved.credits?.candidate?.segments.orEmpty())
+        val target = if (positionMs == null) origin.positionMs
+            else positionMs.coerceIn(0, (state.duration - 1).coerceAtLeast(0))
+        if (target < state.duration) {
+            state.reachedEnd = false
+            state.naturalEndAtMs = null
+        }
         session.pause()
         player.seekTo(target)
         segmentSeeking = positionMs != null
         if (play && foreground) player.play()
     }
 
-    fun saveSegment(kind: PlaybackSegmentKind, range: PlaybackSegment, target: PlaybackSegmentScope?, once: Boolean): Boolean {
+    fun saveSegment(
+        kind: PlaybackSegmentKind, range: PlaybackSegment, target: PlaybackSegmentScope, once: Boolean,
+        onSaved: () -> Unit = {},
+    ): Boolean {
         val edits = segmentEdits ?: return false
         segmentSaveRejected = true
-        if (state.released || !range.fits(duration) ||
+        if (state.released || range.isDraft || !range.fits(duration) ||
             range.toEnd && (!isEpisode || kind != PlaybackSegmentKind.Credits)) return false
         val actual = if (range.toEnd) range.copy(endMs = duration) else range
-        val finish = actual.endMs
+        val finish = checkNotNull(actual.endMs)
         val opposite = if (kind == PlaybackSegmentKind.Intro) PlaybackSegmentKind.Credits else PlaybackSegmentKind.Intro
-        if (finish != null && resolved[opposite]?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty().any {
+        if (resolved[opposite]?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty().any {
                 actual.startMs < (it.endMs ?: it.startMs) && it.startMs < finish
             }) return false
-        val updated = if (once) {
-            if (range.isDraft) return false
-            val next = (overrideMarks ?: PlaybackSegmentMarks()).withRange(kind, range, duration) ?: return false
-            sourceOverrides[run.stream.sourceId] = next
-            true
-        } else edits.saveRange(segmentScope, kind, range, target ?: edits.selectedScope)
-        if (updated) {
-            segmentSaveRejected = false
-            resolved[kind]?.candidate?.segments?.forEach(segmentPass::suppress)
-            if (!actual.isDraft) segmentPass.suppress(actual)
-            if (overrideMarks != null && !once && (target ?: edits.selectedScope) == PlaybackSegmentScope.Episode) {
+        fun applied() {
+            if (!state.active || state.released || model.playback?.id != run.id) return
+            // Recording inside a range must not jump as soon as the editor closes. Preview seeking is not playback seeking.
+            val original = segmentOrigin?.positionMs
+            if (original != null) {
+                if (original in actual.startMs until finish) segmentPass.suppress(actual)
+                resolved[kind]?.candidate?.segments?.forEach {
+                    if (original in it.startMs until (it.endMs ?: it.startMs)) segmentPass.suppress(it)
+                }
+            }
+            if (!once && target == PlaybackSegmentScope.Episode && overrideMarks != null) {
                 sourceOverrides[run.stream.sourceId] = overrideMarks.without(kind)
             }
             previewSegment(null, play = false)
+            onSaved()
         }
-        return updated
+        val accepted = if (once) {
+            val next = (overrideMarks ?: PlaybackSegmentMarks()).withRange(kind, range, duration) ?: return false
+            sourceOverrides[run.stream.sourceId] = next
+            applied()
+            true
+        } else edits.saveRange(segmentScope, kind, range, target, onSaved = ::applied)
+        if (accepted) segmentSaveRejected = false
+        return accepted
     }
 
     fun closeQuickMenu(menu: QuickMenu) {
@@ -621,6 +636,7 @@ internal fun PlaybackSurface(
         if ((menu == QuickMenu.Subtitle || menu == QuickMenu.Audio) && model.playbackSwitching) model.cancelPlaybackSwitch(run.id)
         if (menu == QuickMenu.Speed) state.speedRejected = false
         if (menu == QuickMenu.Segments) {
+            if (!state.active || model.playback?.id != run.id) return
             otherSourceKind = null
             previewSegment(null, play = false)
             val origin = segmentOrigin
@@ -629,7 +645,8 @@ internal fun PlaybackSurface(
             segmentEdits?.clearNotice()
             if (!state.released) {
                 session.endSegmentPreview()
-                if (origin?.play == true && !switching && !blocked && resumed) player.play()
+                if (origin?.play == true && lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    !model.playbackSwitching && model.playbackReplacement == null && model.prompt == null) player.play()
             }
         }
         quickMenu = null
@@ -1529,25 +1546,28 @@ internal fun PlaybackSurface(
                                 { openQuickMenu(QuickMenu.Segments) }, dockModifier(DockTarget.Segment), enabled = canAdjustPlayback)
                             if (quickMenu == QuickMenu.Segments && !blocked && segmentEdits != null) {
                                 PlaybackSegmentPopover(
-                                    marks = segmentEdits.editMarks,
                                     rules = rules,
                                     resolved = resolved,
                                     providers = providerResults,
                                     sourcePreferences = sourcePreferences,
+                                    preferences = preferences,
                                     scopes = segmentEdits.scopes,
-                                    selectedScope = segmentEdits.selectedScope,
-                                    onSelectScope = {
-                                        segmentSaveRejected = false
-                                        segmentEdits.selectScope(it)
-                                    },
+                                    defaultScope = segmentEdits.defaultScope,
                                     durationMs = duration,
                                     isEpisode = isEpisode,
-                                    currentPosition = { if (state.released) state.position else player.currentPosition },
+                                    currentPosition = { segmentOrigin?.positionMs ?: state.position },
                                     saving = segmentEdits.saving,
                                     notice = (segmentEdits.notice ?: R.string.segments_invalid_boundary.takeIf { segmentSaveRejected })
                                         ?.let { stringResource(it) },
-                                    onSave = { kind, range -> saveSegment(kind, range, target = null, once = false) },
-                                    onDelete = { kind -> segmentEdits.edit(segmentScope, kind) { it.without(kind) } },
+                                    onSave = { kind, range, scope, saved ->
+                                        saveSegment(kind, range, scope, once = false, onSaved = saved)
+                                    },
+                                    onSaveDraft = { kind, draft, saved ->
+                                        segmentSaveRejected = false
+                                        segmentEdits.saveDraft(segmentScope, kind, draft, onSaved = saved)
+                                    },
+                                    onDiscardDraft = { kind -> segmentEdits.discardDraft(segmentScope, kind) },
+                                    onDelete = { kind, scope -> segmentEdits.delete(segmentScope, kind, scope) },
                                     onToggleEpisodePrompt = { kind -> segmentEdits.toggleEpisodeDisabled(segmentScope, kind) },
                                     onOtherSources = { otherSourceKind = it },
                                     onPreview = ::previewSegment,

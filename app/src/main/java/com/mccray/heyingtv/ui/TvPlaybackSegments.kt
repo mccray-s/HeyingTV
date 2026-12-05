@@ -24,21 +24,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
+import com.mccray.heyingtv.PlaybackPreferences
 import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.PlaybackSegment
 import com.mccray.heyingtv.PlaybackSegmentData
+import com.mccray.heyingtv.PlaybackSegmentDraft
 import com.mccray.heyingtv.PlaybackSegmentKind
-import com.mccray.heyingtv.PlaybackSegmentMarks
+import com.mccray.heyingtv.PlaybackSegmentMode
 import com.mccray.heyingtv.PlaybackSegmentRules
 import com.mccray.heyingtv.PlaybackSegmentScope
 import com.mccray.heyingtv.PlaybackSegmentSource
 import com.mccray.heyingtv.PlaybackSegmentSourcePreferences
 import com.mccray.heyingtv.PlaybackSegmentStatus
 import com.mccray.heyingtv.R
+import com.mccray.heyingtv.segmentEditorDraft
 import com.mccray.heyingtv.videoSegmentProviders
-import kotlinx.coroutines.delay
 
-private enum class SegmentPage { Root, Scope, Detail, Edit, Sources, Candidate }
+private enum class SegmentPage { Root, ManageKinds, Manage, Scope, Edit, Sources, Candidate }
 
 private data class SegmentPanelAction(
     val id: String,
@@ -46,7 +48,6 @@ private data class SegmentPanelAction(
     val detail: String? = null,
     val enabled: Boolean = true,
     val destructive: Boolean = false,
-    val step: ((Int) -> Unit)? = null,
     val invoke: () -> Unit,
 )
 
@@ -57,25 +58,24 @@ private data class SegmentPanelCandidate(
     val status: String,
 )
 
-private data class SegmentPendingSave(val kind: PlaybackSegmentKind, val segment: PlaybackSegment)
-
 @Composable
 internal fun PlaybackSegmentPopover(
-    marks: PlaybackSegmentMarks?,
     rules: PlaybackSegmentRules?,
     resolved: PlaybackResolvedSegments,
     providers: Map<PlaybackSegmentSource, PlaybackSegmentData>,
     sourcePreferences: PlaybackSegmentSourcePreferences,
+    preferences: PlaybackPreferences,
     scopes: List<PlaybackSegmentScope>,
-    selectedScope: PlaybackSegmentScope,
-    onSelectScope: (PlaybackSegmentScope) -> Unit,
+    defaultScope: PlaybackSegmentScope,
     durationMs: Long,
     isEpisode: Boolean,
     currentPosition: () -> Long,
     saving: Boolean,
     notice: String?,
-    onSave: (PlaybackSegmentKind, PlaybackSegment) -> Boolean,
-    onDelete: (PlaybackSegmentKind) -> Unit,
+    onSave: (PlaybackSegmentKind, PlaybackSegment, PlaybackSegmentScope, () -> Unit) -> Boolean,
+    onSaveDraft: (PlaybackSegmentKind, PlaybackSegmentDraft, () -> Unit) -> Boolean,
+    onDiscardDraft: (PlaybackSegmentKind) -> Unit,
+    onDelete: (PlaybackSegmentKind, PlaybackSegmentScope) -> Unit,
     onToggleEpisodePrompt: (PlaybackSegmentKind) -> Unit,
     onOtherSources: (PlaybackSegmentKind?) -> Unit,
     onPreview: (Long?, Boolean) -> Unit,
@@ -85,25 +85,22 @@ internal fun PlaybackSegmentPopover(
     var page by remember { mutableStateOf(SegmentPage.Root) }
     var kind by remember { mutableStateOf(PlaybackSegmentKind.Intro) }
     var candidate by remember { mutableStateOf<SegmentPanelCandidate?>(null) }
-    var pendingSave by remember { mutableStateOf<SegmentPendingSave?>(null) }
-    var confirmCandidateSave by remember { mutableStateOf(false) }
-    var confirmDelete by remember { mutableStateOf(false) }
-    var editStart by remember { mutableLongStateOf(0L) }
-    var editEnd by remember { mutableStateOf<Long?>(null) }
-    var editTerminal by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf(PlaybackSegmentDraft()) }
+    var cursor by remember { mutableLongStateOf(0L) }
+    var saveScope by remember { mutableStateOf(defaultScope) }
+    var deleteScope by remember { mutableStateOf<PlaybackSegmentScope?>(null) }
+    var confirmDiscardDraft by remember { mutableStateOf(false) }
+    var confirmSave by remember { mutableStateOf(false) }
+    var confirmCandidate by remember { mutableStateOf<Boolean?>(null) }
     var invalid by remember { mutableStateOf(false) }
     var previewing by remember { mutableStateOf(false) }
-    var sampledPosition by remember { mutableLongStateOf(currentPosition()) }
-    val positionNow by rememberUpdatedState(currentPosition)
     val focusHistory = remember { mutableMapOf<String, String>() }
-    val scopeLabel = if (!isEpisode) stringResource(R.string.segments_scope_movie) else segmentScopeLabel(selectedScope)
-    val terminal = isEpisode && kind == PlaybackSegmentKind.Credits
+    val terminalAllowed = isEpisode && kind == PlaybackSegmentKind.Credits
+    val complete = draft.complete(kind, durationMs, isEpisode)
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            sampledPosition = positionNow()
-            delay(300)
-        }
+    fun dismiss() {
+        onOtherSources(null)
+        onDismiss()
     }
 
     fun restorePreview() {
@@ -114,51 +111,67 @@ internal fun PlaybackSegmentPopover(
     }
 
     fun back() {
-        if (pendingSave != null || confirmDelete || confirmCandidateSave) {
-            pendingSave = null
-            confirmDelete = false
-            confirmCandidateSave = false
-            return
+        if (saving) return
+        when {
+            confirmSave -> confirmSave = false
+            deleteScope != null -> deleteScope = null
+            confirmDiscardDraft -> confirmDiscardDraft = false
+            confirmCandidate != null -> confirmCandidate = null
+            page == SegmentPage.Edit || page == SegmentPage.Root -> dismiss()
+            page == SegmentPage.Scope -> page = SegmentPage.Edit
+            page == SegmentPage.Candidate -> {
+                restorePreview()
+                page = SegmentPage.Sources
+            }
+            page == SegmentPage.Sources -> {
+                restorePreview()
+                onOtherSources(null)
+                page = SegmentPage.Manage
+            }
+            page == SegmentPage.Manage -> page = SegmentPage.ManageKinds
+            else -> page = SegmentPage.Root
         }
         invalid = false
-        restorePreview()
-        when (page) {
-            SegmentPage.Root -> {
-                onOtherSources(null)
-                onDismiss()
-            }
-            SegmentPage.Scope, SegmentPage.Detail -> page = SegmentPage.Root
-            SegmentPage.Edit -> page = SegmentPage.Detail
-            SegmentPage.Candidate -> page = SegmentPage.Sources
-            SegmentPage.Sources -> {
-                onOtherSources(null)
-                page = SegmentPage.Root
-            }
-        }
     }
 
-    fun saveNow(proposed: SegmentPendingSave) {
-        if (!saving) {
-            invalid = !onSave(proposed.kind, proposed.segment)
-            if (!invalid) {
-                pendingSave = null
-                restorePreview()
-                page = SegmentPage.Detail
-            }
-        }
+    fun openEditor(entry: PlaybackSegmentKind) {
+        kind = entry
+        draft = segmentEditorDraft(rules, resolved, entry)
+        cursor = currentPosition().coerceIn(0L, durationMs.coerceAtLeast(0L))
+        invalid = false
+        page = SegmentPage.Edit
     }
 
-    fun save(segment: PlaybackSegment) {
+    fun moveCursor(position: Long) {
         if (saving) return
-        val previous = marks?.get(kind)
-        if (previous != null && !previous.isDraft && previous != segment) {
-            pendingSave = SegmentPendingSave(kind, segment)
-        } else saveNow(SegmentPendingSave(kind, segment))
+        cursor = position.coerceIn(0L, durationMs.coerceAtLeast(0L))
+        previewing = true
+        onPreview(cursor, false)
     }
 
-    fun preview(position: Long, play: Boolean) {
-        previewing = true
-        onPreview(position, play)
+    fun overlaps(segment: PlaybackSegment, scope: PlaybackSegmentScope): Boolean {
+        val otherKind = if (kind == PlaybackSegmentKind.Intro) PlaybackSegmentKind.Credits else PlaybackSegmentKind.Intro
+        val other = rules?.at(scope)?.get(otherKind)?.takeUnless { it.isDraft } ?: return false
+        val end = if (segment.toEnd) durationMs else segment.endMs ?: return false
+        val otherEnd = if (other.toEnd) durationMs else other.endMs ?: return false
+        return segment.startMs < otherEnd && other.startMs < end
+    }
+
+    fun saveNow() {
+        val segment = complete ?: return
+        if (saving || overlaps(segment, saveScope)) return
+        invalid = !onSave(kind, segment, saveScope, ::dismiss)
+    }
+
+    fun useCandidate(remember: Boolean) {
+        candidate?.let {
+            invalid = !onUse(kind, it.segment, remember)
+            if (!invalid) {
+                confirmCandidate = null
+                restorePreview()
+                page = SegmentPage.Sources
+            }
+        }
     }
 
     val actions = mutableListOf<SegmentPanelAction>()
@@ -168,122 +181,107 @@ internal fun PlaybackSegmentPopover(
         detail: String? = null,
         enabled: Boolean = true,
         destructive: Boolean = false,
-        step: ((Int) -> Unit)? = null,
         invoke: () -> Unit,
     ) {
-        actions += SegmentPanelAction(id, label, detail, enabled && !saving, destructive, step, invoke)
+        actions += SegmentPanelAction(id, label, detail, enabled && !saving, destructive, invoke)
     }
 
-    val current = marks?.get(kind)
+    val scopeLabel = if (isEpisode) segmentScopeLabel(saveScope) else stringResource(R.string.segments_scope_movie)
     val title = when (page) {
         SegmentPage.Root -> stringResource(R.string.segments_title)
-        SegmentPage.Scope -> stringResource(R.string.segments_scope)
-        SegmentPage.Detail -> segmentKindLabel(kind)
-        SegmentPage.Edit -> stringResource(R.string.segments_edit_times)
+        SegmentPage.ManageKinds -> stringResource(R.string.segments_manage)
+        SegmentPage.Manage -> stringResource(R.string.segments_manage_kind, segmentKindLabel(kind))
+        SegmentPage.Scope -> stringResource(R.string.segments_save_scope)
+        SegmentPage.Edit -> stringResource(R.string.segments_edit_kind, segmentKindLabel(kind))
         SegmentPage.Sources -> stringResource(R.string.segments_other_sources_kind, segmentKindLabel(kind))
         SegmentPage.Candidate -> candidate?.source.orEmpty()
     }
+    val missing = when {
+        draft.startMs == null && draft.endMs == null && !draft.toEnd -> stringResource(R.string.segments_missing_both)
+        draft.startMs == null -> stringResource(R.string.segments_missing_start)
+        draft.endMs == null && !draft.toEnd -> stringResource(
+            if (terminalAllowed) R.string.segments_missing_end_terminal else R.string.segments_missing_end,
+        )
+        complete == null -> stringResource(R.string.segments_invalid_boundary)
+        else -> null
+    }
     when {
-        pendingSave != null -> {
-            val pending = pendingSave!!
-            action("confirm", stringResource(R.string.segments_confirm_overwrite, scopeLabel, segmentKindLabel(pending.kind)),
-                segmentTimeLabel(pending.segment)) { saveNow(pending) }
-            action("cancel", stringResource(R.string.emby_cancel)) { pendingSave = null }
+        confirmSave -> {
+            action("confirm", stringResource(R.string.segments_confirm_overwrite, scopeLabel, segmentKindLabel(kind)),
+                segmentTimeLabel(complete)) { saveNow() }
+            action("cancel", stringResource(R.string.emby_cancel)) { confirmSave = false }
         }
-        confirmDelete -> {
+        deleteScope != null -> {
+            val scope = deleteScope!!
             action("confirmDelete", stringResource(R.string.segments_confirm_delete),
-                destructive = true) {
-                if (!saving) {
-                    onDelete(kind)
-                    confirmDelete = false
-                }
+                segmentScopeLabel(scope), destructive = true) {
+                onDelete(kind, scope)
+                deleteScope = null
             }
-            action("cancel", stringResource(R.string.emby_cancel)) { confirmDelete = false }
+            action("cancel", stringResource(R.string.emby_cancel)) { deleteScope = null }
         }
-        confirmCandidateSave -> {
-            action("confirmCandidate", stringResource(R.string.segments_confirm_overwrite,
-                if (isEpisode) segmentScopeLabel(PlaybackSegmentScope.Episode) else scopeLabel,
-                segmentKindLabel(kind)), candidate?.let { segmentTimeLabel(it.segment) }) {
-                candidate?.let {
-                    if (onUse(kind, it.segment, true)) {
-                        confirmCandidateSave = false
-                        restorePreview()
-                        page = SegmentPage.Sources
-                    }
-                }
+        confirmDiscardDraft -> {
+            action("discardDraft", stringResource(R.string.segments_confirm_discard_draft), destructive = true) {
+                onDiscardDraft(kind)
+                confirmDiscardDraft = false
             }
-            action("cancel", stringResource(R.string.emby_cancel)) { confirmCandidateSave = false }
+            action("cancel", stringResource(R.string.emby_cancel)) { confirmDiscardDraft = false }
+        }
+        confirmCandidate != null -> {
+            action("confirmCandidate", stringResource(R.string.segments_confirm_adoption),
+                candidate?.let { "${it.source} · ${segmentTimeLabel(it.segment)}" }) {
+                useCandidate(confirmCandidate!!)
+            }
+            action("cancel", stringResource(R.string.emby_cancel)) { confirmCandidate = null }
         }
         page == SegmentPage.Root -> {
-            action("scope", stringResource(R.string.segments_scope_value, scopeLabel), enabled = scopes.size > 1) {
-                page = SegmentPage.Scope
-            }
             PlaybackSegmentKind.entries.forEach { entry ->
-                val label = segmentKindLabel(entry)
                 val selected = resolved[entry]
                 val chosen = selected?.candidate
-                val summary = when {
+                val status = if (entry == PlaybackSegmentKind.Intro) resolved.introStatus else resolved.creditsStatus
+                val effectiveMode = when {
+                    entry == PlaybackSegmentKind.Intro -> preferences.introMode
+                    isEpisode -> preferences.episodeCreditsMode
+                    preferences.movieCreditsPrompt -> PlaybackSegmentMode.Prompt
+                    else -> PlaybackSegmentMode.Off
+                }
+                val selectedSummary = when {
                     chosen?.noSegment == true -> stringResource(R.string.segments_explicit_none)
-                    chosen != null -> segmentSourceLabel(selected.source) + " · " +
-                        chosen.segments.map { segmentTimeLabel(it) }.joinToString(" / ")
-                    else -> segmentStatusLabel(
-                        if (entry == PlaybackSegmentKind.Intro) resolved.introStatus else resolved.creditsStatus,
-                    )
-                }
-                action(entry.name, label, summary) {
-                    kind = entry
-                    page = SegmentPage.Detail
-                }
-                action("sources${entry.name}", stringResource(R.string.segments_other_sources_kind, label)) {
-                    kind = entry
-                    onOtherSources(entry)
-                    page = SegmentPage.Sources
-                }
-            }
-        }
-        page == SegmentPage.Scope -> {
-            scopes.forEach { scope ->
-                action(scope.name, segmentScopeLabel(scope) + if (scope == selectedScope) " ✓" else "") {
-                    onSelectScope(scope)
-                    page = SegmentPage.Root
-                }
-            }
-        }
-        page == SegmentPage.Detail -> {
-            if (terminal) {
-                action("terminal", stringResource(R.string.segments_save_terminal_scope, scopeLabel,
-                    clock((durationMs - sampledPosition).coerceAtLeast(0L))),
-                    stringResource(R.string.segments_current_terminal, clock(sampledPosition))) {
-                    save(PlaybackSegment(currentPosition(), toEnd = true))
-                }
-            } else {
-                action("start", stringResource(if (current == null) R.string.segments_set_start else R.string.segments_correct_start),
-                    stringResource(R.string.segments_draft_position, clock(sampledPosition))) {
-                    save(PlaybackSegment(currentPosition()))
-                }
-                if (kind == PlaybackSegmentKind.Intro) {
-                    action("zero", stringResource(R.string.segments_from_zero)) {
-                        save(PlaybackSegment(0L, current?.endMs))
+                    selected != null && chosen?.allowsPrompt == true -> {
+                        val source = selected.scope?.let { segmentScopeLabel(it) } ?: segmentSourceLabel(selected.source)
+                        val mode = when {
+                            effectiveMode == PlaybackSegmentMode.Off -> stringResource(R.string.segments_mode_off)
+                            effectiveMode == PlaybackSegmentMode.Auto && chosen.allowsAutoSkip &&
+                                entry !in rules?.episodeDisabled.orEmpty() -> stringResource(R.string.segments_mode_auto)
+                            else -> stringResource(R.string.segments_mode_prompt)
+                        }
+                        source + " · " + chosen.segments.map { segmentTimeLabel(it) }.joinToString(" / ") + " · " + mode
                     }
+                    status == PlaybackSegmentStatus.NoData -> segmentStatusLabel(status)
+                    else -> stringResource(R.string.segments_no_adopted_mark, segmentStatusLabel(status))
                 }
-                action("end", stringResource(R.string.segments_save_scope_kind, scopeLabel, segmentKindLabel(kind)),
-                    current?.let { stringResource(R.string.segments_start_value, clock(it.startMs)) }
-                        ?: stringResource(R.string.segments_needs_start),
-                    enabled = current != null && !current.toEnd) {
-                    current?.let { save(PlaybackSegment(it.startMs, currentPosition())) }
+                val savedDraft = rules?.draft(entry)
+                val draftSummary = if (savedDraft == null) stringResource(R.string.segments_no_draft)
+                    else segmentDraftLabel(savedDraft)
+                action(entry.name, stringResource(R.string.segments_edit_kind, segmentKindLabel(entry)),
+                    stringResource(R.string.segments_overview, selectedSummary, draftSummary)) { openEditor(entry) }
+            }
+            action("manage", stringResource(R.string.segments_manage), stringResource(R.string.segments_manage_hint)) {
+                page = SegmentPage.ManageKinds
+            }
+        }
+        page == SegmentPage.ManageKinds -> {
+            PlaybackSegmentKind.entries.forEach { entry ->
+                action(entry.name, stringResource(R.string.segments_manage_kind, segmentKindLabel(entry))) {
+                    kind = entry
+                    page = SegmentPage.Manage
                 }
             }
-            action("edit", stringResource(R.string.segments_edit_times), segmentTimeLabel(current)) {
-                editStart = current?.startMs ?: currentPosition()
-                editEnd = current?.endMs
-                editTerminal = terminal
-                page = SegmentPage.Edit
-                preview(editStart, false)
-            }
-            if (current != null) {
-                action("delete", stringResource(R.string.segments_delete), destructive = true) {
-                    confirmDelete = true
-                }
+        }
+        page == SegmentPage.Manage -> {
+            action("sources", stringResource(R.string.segments_other_sources_kind, segmentKindLabel(kind))) {
+                onOtherSources(kind)
+                page = SegmentPage.Sources
             }
             if (isEpisode) {
                 val prompt = kind in rules?.episodeDisabled.orEmpty()
@@ -291,44 +289,75 @@ internal fun PlaybackSegmentPopover(
                     stringResource(if (prompt) R.string.segments_enabled else R.string.segments_disabled),
                     stringResource(R.string.segments_prompt_hint)) { onToggleEpisodePrompt(kind) }
             }
+            rules?.draft(kind)?.let {
+                action("discardDraft", stringResource(R.string.segments_discard_draft), segmentDraftLabel(it),
+                    destructive = true) { confirmDiscardDraft = true }
+            }
+            scopes.forEach { scope ->
+                rules?.at(scope)?.get(kind)?.let { segment ->
+                    action("delete${scope.name}", stringResource(R.string.segments_delete_scope,
+                        if (isEpisode) segmentScopeLabel(scope) else stringResource(R.string.segments_scope_movie)),
+                        segmentTimeLabel(segment), destructive = true) { deleteScope = scope }
+                }
+            }
         }
         page == SegmentPage.Edit -> {
-            action("start", stringResource(R.string.segments_editor_boundary,
-                stringResource(R.string.segments_editor_start_label), clock(editStart)), step = { direction ->
-                editStart += direction * 1_000L
+            action("start", stringResource(R.string.segments_mark_start),
+                draft.startMs?.let { clock(it) } ?: stringResource(R.string.segments_not_set)) {
+                draft = draft.copy(startMs = cursor)
                 invalid = false
-                if (editStart in 0 until durationMs) preview(editStart, false)
-            }) { preview(editStart, false) }
-            if (kind == PlaybackSegmentKind.Intro) {
-                action("zero", stringResource(R.string.segments_from_zero)) {
-                    editStart = 0L
-                    preview(0L, false)
+            }
+            action("end", stringResource(R.string.segments_mark_end),
+                if (draft.toEnd) stringResource(R.string.segments_until_end)
+                else draft.endMs?.let { clock(it) } ?: stringResource(R.string.segments_not_set)) {
+                draft = draft.copy(endMs = cursor, toEnd = false)
+                invalid = false
+            }
+            action("zero", stringResource(R.string.segments_from_zero)) {
+                draft = draft.copy(startMs = 0L)
+                invalid = false
+            }
+            if (terminalAllowed) {
+                action("terminal", stringResource(R.string.segments_until_end) + if (draft.toEnd) " ✓" else "",
+                    stringResource(R.string.segments_until_end_hint)) {
+                    draft = draft.copy(endMs = null, toEnd = true)
+                    invalid = false
                 }
             }
-            if (!editTerminal) {
-                action("end", stringResource(R.string.segments_editor_boundary,
-                    stringResource(R.string.segments_editor_end_label),
-                    editEnd?.let { clock(it) } ?: stringResource(R.string.segments_not_set)),
-                    stringResource(R.string.segments_editor_record_hint), step = { direction ->
-                        editEnd = (editEnd ?: currentPosition()) + direction * 1_000L
-                        invalid = false
-                        editEnd?.takeIf { it in 0..durationMs }?.let { preview(it, false) }
-                    }) {
-                    editEnd = currentPosition()
-                    preview(editEnd!!, false)
+            action("save", stringResource(R.string.segments_save_complete),
+                missing ?: segmentTimeLabel(complete), enabled = complete != null) {
+                saveScope = defaultScope
+                confirmSave = false
+                page = SegmentPage.Scope
+            }
+            action("draft", stringResource(R.string.segments_keep_draft), stringResource(R.string.segments_draft_hint),
+                enabled = draft.startMs != null || draft.endMs != null || draft.toEnd) {
+                invalid = !onSaveDraft(kind, draft, ::dismiss)
+            }
+            action("cancel", stringResource(R.string.segments_cancel_edit)) { dismiss() }
+        }
+        page == SegmentPage.Scope -> {
+            scopes.forEach { scope ->
+                action(scope.name,
+                    (if (isEpisode) segmentScopeLabel(scope) else stringResource(R.string.segments_scope_movie)) +
+                        if (scope == saveScope) " ✓" else "") {
+                    saveScope = scope
+                    invalid = false
                 }
             }
+            val overlap = complete?.let { overlaps(it, saveScope) } == true
             action("save", stringResource(R.string.segments_save_scope_kind, scopeLabel, segmentKindLabel(kind)),
-                if (editTerminal) stringResource(R.string.segments_last_duration,
-                    clock((durationMs - editStart).coerceAtLeast(0L))) else null,
-                enabled = editTerminal || editEnd != null) {
-                save(PlaybackSegment(editStart, if (editTerminal) null else editEnd, editTerminal))
+                if (overlap) stringResource(R.string.segments_invalid_boundary) else segmentTimeLabel(complete),
+                enabled = complete != null && !overlap) {
+                val previous = rules?.at(saveScope)?.get(kind)
+                if (previous != null && !previous.isDraft && previous != complete) confirmSave = true
+                else saveNow()
             }
-            action("cancel", stringResource(R.string.segments_cancel_edit)) { back() }
+            action("edit", stringResource(R.string.segments_continue_edit)) { page = SegmentPage.Edit }
         }
         page == SegmentPage.Sources -> {
             val entries = mutableListOf<SegmentPanelCandidate>()
-            listOf(PlaybackSegmentScope.Episode, PlaybackSegmentScope.Season, PlaybackSegmentScope.Series).forEach { scope ->
+            scopes.forEach { scope ->
                 val source = if (scope == PlaybackSegmentScope.Episode) PlaybackSegmentSource.Episode else PlaybackSegmentSource.Local
                 if (source !in sourcePreferences[kind].disabled) {
                     rules?.at(scope)?.get(kind)?.takeUnless { it.isDraft }?.let { segment ->
@@ -337,7 +366,6 @@ internal fun PlaybackSegmentPopover(
                     }
                 }
             }
-            val localCount = entries.size
             for (source in videoSegmentProviders) {
                 if (source in sourcePreferences[kind].disabled) continue
                 val data = providers[source]
@@ -362,54 +390,44 @@ internal fun PlaybackSegmentPopover(
                 val end = entry.segment.endMs ?: durationMs.takeIf { entry.segment.toEnd }
                 val length = end?.let { " · " + stringResource(R.string.segments_skip_duration,
                     clock((it - entry.segment.startMs).coerceAtLeast(0L))) }.orEmpty()
-                action(entry.id, "${entry.source} · ${segmentTimeLabel(entry.segment)}",
-                    entry.status + length) {
+                action(entry.id, "${entry.source} · ${segmentTimeLabel(entry.segment)}", entry.status + length) {
                     candidate = entry
                     page = SegmentPage.Candidate
                 }
-            }
-            if (entries.isEmpty() && providers.isEmpty() && localCount == 0) {
-                action("empty", stringResource(R.string.segments_no_data), enabled = false) {}
             }
         }
         page == SegmentPage.Candidate -> {
             candidate?.let { entry ->
                 val segment = entry.segment
-                val end = segment.endMs ?: durationMs.takeIf { segment.toEnd }
-                val complete = segment.startMs in 0 until durationMs &&
-                    end != null && end > segment.startMs && end <= durationMs &&
-                    (!segment.toEnd || terminal)
+                val valid = PlaybackSegmentDraft(segment.startMs, segment.endMs.takeUnless { segment.toEnd },
+                    segment.toEnd).complete(kind, durationMs, isEpisode) != null
                 action("preview", stringResource(R.string.segments_preview_candidate),
                     "${segmentTimeLabel(segment)} · ${entry.status}",
-                    enabled = segment.startMs in 0 until durationMs) { preview(segment.startMs, true) }
+                    enabled = segment.startMs in 0 until durationMs) {
+                    previewing = true
+                    onPreview(segment.startMs, true)
+                }
                 action("once", stringResource(R.string.segments_use_once),
-                    stringResource(R.string.segments_candidate_once_hint), enabled = complete) {
-                    if (onUse(kind, segment, false)) {
-                        restorePreview()
-                        page = SegmentPage.Sources
-                    }
+                    stringResource(R.string.segments_candidate_once_hint), enabled = valid) {
+                    if (resolved[kind] != null) confirmCandidate = false else useCandidate(false)
                 }
                 action("episode", stringResource(if (isEpisode) R.string.segments_save_episode else R.string.segments_save_movie),
                     stringResource(if (isEpisode) R.string.segments_candidate_episode_hint else R.string.segments_local_confirmed),
-                    enabled = complete) {
-                    val previous = rules?.episode?.get(kind)
-                    if (previous != null && !previous.isDraft && previous != segment) {
-                        confirmCandidateSave = true
-                    } else if (onUse(kind, segment, true)) {
-                        restorePreview()
-                        page = SegmentPage.Sources
-                    }
+                    enabled = valid) {
+                    if (resolved[kind] != null || rules?.episode?.get(kind)?.isDraft == false)
+                        confirmCandidate = true else useCandidate(true)
                 }
-                if (!complete) {
+                if (!valid) {
                     action("incomplete", stringResource(R.string.segments_candidate_incomplete), enabled = false) {}
                 }
             }
         }
     }
 
+    val editing = page == SegmentPage.Edit
     PlaybackMenuPopup(
-        preferredWidth = 408.dp,
-        maxHeight = 468.dp,
+        preferredWidth = if (editing) 480.dp else 408.dp,
+        maxHeight = if (editing) 520.dp else 468.dp,
         dockToEnd = true,
         onDismiss = ::back,
         onKeyEvent = { event ->
@@ -420,18 +438,23 @@ internal fun PlaybackSegmentPopover(
             } else event.confirmation
         },
     ) {
-        val pageKey = "${page.name}:${if (page == SegmentPage.Root || page == SegmentPage.Scope) "" else kind.name}:" +
-            "${if (page == SegmentPage.Candidate) candidate?.id else ""}:${pendingSave != null}:$confirmDelete:$confirmCandidateSave"
+        val pageKey = "${page.name}:${kind.name}:${candidate?.id}:$confirmSave:$deleteScope:$confirmDiscardDraft:$confirmCandidate"
         key(pageKey) {
             PlaybackSegmentsMenuContent(
                 title = title,
-                subtitle = scopeLabel,
+                subtitle = if (editing) stringResource(R.string.segments_editor_record_hint)
+                    else if (page == SegmentPage.Scope) segmentTimeLabel(complete)
+                    else stringResource(R.string.segments_management_hint),
                 actions = actions,
-                initialFocus = focusHistory[pageKey],
+                initialFocus = focusHistory[pageKey] ?: if (editing) "timeline" else
+                    if (page == SegmentPage.Scope) saveScope.name else null,
                 onFocus = { focusHistory[pageKey] = it },
                 saving = saving,
                 notice = notice ?: if (invalid) stringResource(R.string.segments_invalid_boundary) else null,
                 onBack = ::back,
+                editor = if (editing) { modifier ->
+                    SegmentPreviewTimeline(durationMs, cursor, draft, ::moveCursor, modifier)
+                } else null,
             )
         }
     }
@@ -447,11 +470,13 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
     saving: Boolean,
     notice: String?,
     onBack: () -> Unit,
+    editor: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val theme = HeyingTheme.colors
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(id: String) = requesters.getOrPut(id) { FocusRequester() }
     val enabled = actions.filter { it.enabled }
+    val focusIds = (if (editor != null && !saving) listOf("timeline") else emptyList()) + enabled.map { it.id }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var initialized by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(initialFocus) }
@@ -462,7 +487,7 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
             onBack,
             Modifier.focusRequester(requester("back")).focusProperties {
                 up = FocusRequester.Cancel
-                down = enabled.firstOrNull()?.let { requester(it.id) } ?: FocusRequester.Cancel
+                down = focusIds.firstOrNull()?.let { requester(it) } ?: FocusRequester.Cancel
                 left = FocusRequester.Cancel
                 right = FocusRequester.Cancel
             }.onFocusChanged {
@@ -483,9 +508,21 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
             .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        editor?.invoke(Modifier.fillMaxWidth().focusRequester(requester("timeline")).focusProperties {
+            canFocus = !saving
+            up = requester("back")
+            down = enabled.firstOrNull()?.let { requester(it.id) } ?: FocusRequester.Cancel
+            left = FocusRequester.Cancel
+            right = FocusRequester.Cancel
+        }.onFocusChanged {
+            if (it.isFocused) {
+                focused = "timeline"
+                onFocus("timeline")
+            }
+        })
         actions.forEach { action ->
             key(action.id) {
-                val index = enabled.indexOfFirst { it.id == action.id }
+                val index = focusIds.indexOf(action.id)
                 PlaybackSurfaceRow(
                     onClick = action.invoke,
                     enabled = action.enabled,
@@ -493,8 +530,8 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
                     minHeight = 44.dp,
                     modifier = Modifier.focusRequester(requester(action.id)).focusProperties {
                         canFocus = action.enabled
-                        up = enabled.getOrNull(index - 1)?.let { requester(it.id) } ?: requester("back")
-                        down = enabled.getOrNull(index + 1)?.let { requester(it.id) } ?: FocusRequester.Cancel
+                        up = focusIds.getOrNull(index - 1)?.let { requester(it) } ?: requester("back")
+                        down = focusIds.getOrNull(index + 1)?.let { requester(it) } ?: FocusRequester.Cancel
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel
                     }.onFocusChanged {
@@ -505,9 +542,7 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
                     }.onKeyEvent { event ->
                         if (event.key == Key.DirectionLeft || event.key == Key.DirectionRight) {
                             if (event.type == KeyEventType.KeyDown) {
-                                val step = action.step
-                                if (step != null) step(if (event.key == Key.DirectionLeft) -1 else 1)
-                                else if (event.nativeKeyEvent.repeatCount == 0) {
+                                if (event.nativeKeyEvent.repeatCount == 0) {
                                     if (event.key == Key.DirectionLeft) onBack() else action.invoke()
                                 }
                             }
@@ -529,10 +564,10 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
         Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = theme.error, fontSize = 12.sp)
     }
-    LaunchedEffect(windowFocused, enabled.map { it.id }) {
-        if (windowFocused && (!initialized || focused != "back" && enabled.none { it.id == focused })) {
-            val target = focused?.takeIf { id -> id == "back" || enabled.any { it.id == id } }
-                ?: enabled.firstOrNull()?.id ?: "back"
+    LaunchedEffect(windowFocused, focusIds) {
+        if (windowFocused && (!initialized || focused != "back" && focused !in focusIds)) {
+            val target = focused?.takeIf { it == "back" || it in focusIds }
+                ?: focusIds.firstOrNull() ?: "back"
             initialized = requester(target).requestFocus()
         }
     }
@@ -566,4 +601,12 @@ internal fun segmentTimeLabel(segment: PlaybackSegment?): String = when {
     segment.toEnd -> stringResource(R.string.segments_terminal_range, clock(segment.startMs))
     segment.endMs == null -> stringResource(R.string.segments_start_only, clock(segment.startMs))
     else -> stringResource(R.string.segments_range, clock(segment.startMs), clock(segment.endMs))
+}
+
+@Composable
+private fun segmentDraftLabel(draft: PlaybackSegmentDraft): String {
+    val start = draft.startMs?.let { clock(it) } ?: stringResource(R.string.segments_not_set)
+    val end = if (draft.toEnd) stringResource(R.string.segments_until_end)
+        else draft.endMs?.let { clock(it) } ?: stringResource(R.string.segments_not_set)
+    return stringResource(R.string.segments_draft_summary, start, end)
 }
