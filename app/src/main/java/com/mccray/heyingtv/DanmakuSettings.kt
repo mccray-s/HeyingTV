@@ -1,6 +1,7 @@
 package com.mccray.heyingtv
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,10 +29,88 @@ internal data class DanmakuBinding(
     val apiId: String, val keyword: String, val title: String, val source: String, val episode: String,
 )
 
-internal class DanmakuSettings(context: Context) {
-    private val prefs = context.getSharedPreferences("danmaku", Context.MODE_PRIVATE)
+internal data class DanmakuSeriesBinding(
+    val binding: DanmakuBinding,
+    val season: Int?,
+    val episode: Int?,
+    val itemId: String,
+)
+
+internal data class DanmakuEpisodeNumber(val season: Int?, val episode: Int)
+
+private val danmakuSeasonEpisode = Regex("""(?i)(?<![a-z0-9])S(\d{1,3})E(\d{1,5})(?![a-z0-9])""")
+private val danmakuChineseEpisode = Regex("""第\s*(\d{1,5})\s*[集话話]""")
+private val danmakuChineseSeason = Regex("""第\s*(\d{1,3})\s*季""")
+private val danmakuPlainEpisode = Regex("""\d{1,5}""")
+private val danmakuAmbiguousEpisode = Regex("""第[^·]*[集话話季]|[上下中前后後]篇|[上下中]半|[上下中]$|[上下中][集话話]|[（(\[【]\s*[上下中]|[上下中]\s*[）)\]】]|(?i)\bpart\b|[~～/／+＋&＆]""")
+
+/** Only explicit, unambiguous coordinates; dates, ranges and multi-part labels are not episodes. */
+internal fun danmakuEpisodeNumber(title: String): DanmakuEpisodeNumber? {
+    val text = title.trim()
+    if (text.matches(danmakuPlainEpisode)) {
+        return text.toIntOrNull()?.takeIf { it > 0 }?.let { DanmakuEpisodeNumber(null, it) }
+    }
+    val combined = danmakuSeasonEpisode.findAll(text).toList()
+    val chinese = danmakuChineseEpisode.findAll(text).toList()
+    val seasons = danmakuChineseSeason.findAll(text).toList()
+    if (combined.size + chinese.size != 1 || seasons.size > 1 || combined.isNotEmpty() && seasons.isNotEmpty()) return null
+    val episodeMatch = (combined + chinese).single()
+    val rest = text.removeRange(episodeMatch.range).let {
+        if (seasons.isEmpty()) it else danmakuChineseSeason.replace(it, "")
+    }
+    // A second number or part/range marker could denote a date, compilation or split episode.
+    if (rest.any(Char::isDigit) || danmakuAmbiguousEpisode.containsMatchIn(rest)) return null
+    val season = if (combined.isNotEmpty()) episodeMatch.groupValues[1].toIntOrNull()
+        else seasons.singleOrNull()?.groupValues?.get(1)?.toIntOrNull()
+    val episode = episodeMatch.groupValues[if (combined.isNotEmpty()) 2 else 1].toIntOrNull() ?: return null
+    if (episode <= 0 || season != null && season <= 0) return null
+    return DanmakuEpisodeNumber(season, episode)
+}
+
+internal fun danmakuSeriesKey(namespace: String, item: EmbyItem): String? =
+    item.seriesId?.takeIf { namespace.isNotBlank() && it.isNotBlank() && item.kind == EmbyKind.EPISODE }
+        ?.let { danmakuBindingKey("series", namespace, it) }
+
+internal fun danmakuSeriesBinding(binding: DanmakuBinding, item: EmbyItem): DanmakuSeriesBinding =
+    DanmakuSeriesBinding(binding, item.seasonNumber?.takeIf { it > 0 }, item.episodeNumber?.takeIf { it > 0 }, item.id)
+
+internal fun danmakuBoundAnime(binding: DanmakuBinding, candidates: List<DanmakuAnime>): DanmakuAnime? =
+    candidates.singleOrNull { it.title == binding.title && it.source == binding.source }
+
+internal fun danmakuSeriesEpisode(
+    remembered: DanmakuSeriesBinding,
+    item: EmbyItem,
+    episodes: List<DanmakuEpisode>,
+): DanmakuEpisode? {
+    if (remembered.itemId == item.id) return episodes.singleOrNull { it.title == remembered.binding.episode }
+    val season = item.seasonNumber?.takeIf { it > 0 } ?: return null
+    val episode = item.episodeNumber?.takeIf { it > 0 } ?: return null
+    val anchorSeason = remembered.season ?: return null
+    val anchorEpisode = remembered.episode ?: return null
+    val anchor = danmakuEpisodeNumber(remembered.binding.episode) ?: return null
+    if (anchor.season != null && anchor.season != anchorSeason) return null
+    val expected = if (season == anchorSeason) {
+        anchor.episode.toLong() + episode.toLong() - anchorEpisode
+    } else {
+        // An offset confirmed within one season says nothing about another season.
+        if (anchor.season == null || anchor.episode != anchorEpisode) return null
+        episode.toLong()
+    }
+    if (expected <= 0) return null
+    return episodes.singleOrNull {
+        val number = danmakuEpisodeNumber(it.title)
+        number != null && number.episode.toLong() == expected &&
+            (number.season == season || number.season == null && season == anchorSeason)
+    }
+}
+
+internal class DanmakuSettings(
+    private val prefs: SharedPreferences,
+    val client: LogVarClient = LogVarClient(),
+) {
+    constructor(context: Context) : this(context.getSharedPreferences("danmaku", Context.MODE_PRIVATE))
     private val bindings = jsonObject(prefs.getString("bindings", null))
-    val client = LogVarClient()
+    private val seriesBindings = jsonObject(prefs.getString("series_bindings", null))
     var apis by mutableStateOf(readApis(prefs.getString("apis", null)))
         private set
     var defaultId by mutableStateOf(prefs.getString("default", null))
@@ -84,16 +163,36 @@ internal class DanmakuSettings(context: Context) {
         prefs.edit().putString("bindings", bindings.toString()).apply()
     }
 
+    fun seriesBinding(key: String): DanmakuSeriesBinding? = seriesBindings.optJSONObject(key)?.let {
+        val binding = it.optJSONObject("binding") ?: return@let null
+        val season = it.optInt("season", -1).takeIf { number -> number > 0 }
+        val episode = it.optInt("episode", -1).takeIf { number -> number > 0 }
+        DanmakuSeriesBinding(DanmakuBinding(binding.optString("api"), binding.optString("keyword"),
+            binding.optString("title"), binding.optString("source"), binding.optString("episode")), season, episode, it.optString("item"))
+    }
+
+    fun rememberSeriesBinding(key: String, value: DanmakuSeriesBinding) {
+        seriesBindings.remove(key)
+        if (seriesBindings.length() >= 500) seriesBindings.keys().let { if (it.hasNext()) { it.next(); it.remove() } }
+        val binding = value.binding
+        seriesBindings.put(key, JSONObject().put("season", value.season).put("episode", value.episode).put("item", value.itemId)
+            .put("binding", JSONObject().put("api", binding.apiId).put("keyword", binding.keyword)
+                .put("title", binding.title).put("source", binding.source).put("episode", binding.episode)))
+        prefs.edit().putString("series_bindings", seriesBindings.toString()).apply()
+    }
+
     private fun removeBindings(id: String) {
         val keys = bindings.keys()
         while (keys.hasNext()) if (binding(keys.next())?.apiId == id) keys.remove()
+        val seriesKeys = seriesBindings.keys()
+        while (seriesKeys.hasNext()) if (seriesBinding(seriesKeys.next())?.binding?.apiId == id) seriesKeys.remove()
     }
 
     private fun saveApis() {
         val data = JSONArray()
         apis.forEach { data.put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)) }
         prefs.edit().putString("apis", data.toString()).putString("default", defaultId)
-            .putString("bindings", bindings.toString()).apply()
+            .putString("bindings", bindings.toString()).putString("series_bindings", seriesBindings.toString()).apply()
     }
 }
 

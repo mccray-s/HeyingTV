@@ -12,6 +12,12 @@ import com.mccray.heyingtv.DanmakuComment
 import com.mccray.heyingtv.DanmakuEpisode
 import com.mccray.heyingtv.DanmakuException
 import com.mccray.heyingtv.DanmakuSettings
+import com.mccray.heyingtv.DanmakuSeriesBinding
+import com.mccray.heyingtv.danmakuBoundAnime
+import com.mccray.heyingtv.danmakuSeriesBinding
+import com.mccray.heyingtv.danmakuSeriesEpisode
+import com.mccray.heyingtv.danmakuEpisodeNumber
+import com.mccray.heyingtv.danmakuSeriesKey
 import com.mccray.heyingtv.EmbyItem
 import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.R
@@ -23,12 +29,15 @@ import kotlinx.coroutines.launch
 internal class DanmakuPlaybackState(
     private val settings: DanmakuSettings,
     private val bindingKey: String,
+    namespace: String,
     val item: EmbyItem,
     private val scope: CoroutineScope,
 ) {
     val query = (item.seriesTitle ?: item.title).takeUnless(::containsUrl).orEmpty()
     private val filename = item.matchName()
-    private val remembered = settings.binding(bindingKey)
+    private val seriesKey = danmakuSeriesKey(namespace, item)
+    private val series = seriesKey?.let(settings::seriesBinding)
+    private val remembered = series?.binding ?: settings.binding(bindingKey)
     private var apiId by mutableStateOf(remembered?.apiId?.takeIf { id -> settings.apis.any { it.id == id } }
         ?: settings.defaultId)
     val api get() = settings.apis.firstOrNull { it.id == apiId }
@@ -48,7 +57,10 @@ internal class DanmakuPlaybackState(
     fun start() {
         if (attempted || busy) return
         val current = api ?: return
-        autoLoad(current, settings.binding(bindingKey)?.takeIf { it.apiId == current.id })
+        val series = seriesKey?.let(settings::seriesBinding)
+        val remembered = series?.binding ?: settings.binding(bindingKey)
+        autoLoad(current, remembered?.takeIf { it.apiId == current.id },
+            series?.takeIf { it.binding.apiId == current.id })
     }
 
     fun stop() {
@@ -76,10 +88,11 @@ internal class DanmakuPlaybackState(
 
     fun select(api: DanmakuApi, keyword: String, anime: DanmakuAnime, episode: DanmakuEpisode) {
         load {
-            val data = settings.client.comments(api, episode.id)
-            if (data.isEmpty()) { notice = R.string.danmaku_no_comments; return@load }
             apiId = api.id
-            settings.rememberBinding(bindingKey, DanmakuBinding(api.id, keyword, anime.title, anime.source, episode.title))
+            val binding = DanmakuBinding(api.id, keyword, anime.title, anime.source, episode.title)
+            settings.rememberBinding(bindingKey, binding)
+            rememberSeries(binding)
+            val data = settings.client.comments(api, episode.id)
             display(data, listOf(anime.source, anime.title, episode.title).filter(String::isNotBlank).distinct().joinToString(" · "))
         }
     }
@@ -93,16 +106,27 @@ internal class DanmakuPlaybackState(
         notice = R.string.danmaku_picker_unavailable
     }
 
-    private fun autoLoad(api: DanmakuApi, binding: DanmakuBinding?) {
+    private fun rememberSeries(binding: DanmakuBinding, seed: Boolean = false) {
+        val key = seriesKey ?: return
+        val value = danmakuSeriesBinding(binding, item)
+        if (seed) {
+            val number = danmakuEpisodeNumber(binding.episode) ?: return
+            if (value.season == null || value.episode == null || number.season != null && number.season != value.season) return
+        }
+        settings.rememberSeriesBinding(key, value)
+    }
+
+    private fun autoLoad(api: DanmakuApi, binding: DanmakuBinding?, series: DanmakuSeriesBinding? = null) {
         load {
             if (binding != null) {
                 // LogVar may rebuild its ID cache. Resolve the confirmed titles against this deployment again.
-                val anime = settings.client.search(api, binding.keyword).singleOrNull {
-                    it.title == binding.title && it.source == binding.source
-                }
-                val episode = anime?.let { selected -> settings.client.episodes(api, selected.id).singleOrNull { it.title == binding.episode } }
+                val anime = danmakuBoundAnime(binding, settings.client.search(api, binding.keyword))
+                val episodes = anime?.let { settings.client.episodes(api, it.id) }.orEmpty()
+                val episode = if (series != null) danmakuSeriesEpisode(series, item, episodes)
+                    else episodes.singleOrNull { it.title == binding.episode }
                 if (episode == null) { notice = R.string.danmaku_saved_missing; return@load }
-                display(settings.client.comments(api, episode.id), "${binding.title} · ${binding.episode}")
+                if (series == null) rememberSeries(binding, seed = true)
+                display(settings.client.comments(api, episode.id), "${binding.title} · ${episode.title}")
             } else {
                 val title = filename
                 if (title == null) { notice = R.string.danmaku_match_missing; return@load }
@@ -125,6 +149,8 @@ internal class DanmakuPlaybackState(
         busy = true
         notice = null
         error = null
+        comments = emptyList()
+        source = null
         request = scope.launch(start = CoroutineStart.LAZY) {
             try { action() }
             catch (failure: DanmakuException) { error = failure.message }

@@ -274,7 +274,17 @@ internal fun PlaybackSurface(
         danmakuBindingKey(client.danmakuNamespace, itemId, run.stream.sourceId)
     }
     val danmakuScope = rememberCoroutineScope()
-    val danmaku = remember(danmakuKey) { DanmakuPlaybackState(model.danmaku, danmakuKey, run.stream.item, danmakuScope) }
+    val danmakuItem = remember(run.stream.item, queue.items) {
+        val item = run.stream.item
+        if (item.seriesId != null && item.seriesTitle != null && item.seasonNumber != null && item.episodeNumber != null) item
+        else queue.items.firstOrNull { it.id == item.id && it.seriesId != null }?.let {
+            item.copy(seriesId = item.seriesId ?: it.seriesId, seriesTitle = item.seriesTitle ?: it.seriesTitle,
+                seasonNumber = item.seasonNumber ?: it.seasonNumber, episodeNumber = item.episodeNumber ?: it.episodeNumber)
+        } ?: item
+    }
+    val danmaku = remember(danmakuKey, danmakuItem.seriesId, danmakuItem.seriesTitle, danmakuItem.seasonNumber, danmakuItem.episodeNumber) {
+        DanmakuPlaybackState(model.danmaku, danmakuKey, client.danmakuNamespace, danmakuItem, danmakuScope)
+    }
     var mutedDanmaku by remember(itemId) { mutableStateOf(false) }
     val danmakuStyle = model.danmaku.style
     val displayDanmaku = danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released

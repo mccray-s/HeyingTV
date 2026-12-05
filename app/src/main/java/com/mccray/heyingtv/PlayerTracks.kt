@@ -158,11 +158,13 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         val matching = stream.tracks.filter { track ->
             track.subtitle == subtitle && (!track.external || track.playableAsSidecar) && matches(row.format, track)
         }
-        val titled = row.format.label?.let { title -> matching.singleOrNull { it.title.equals(title, true) } }
+        val titled = row.format.label?.let { title -> matching.singleOrNull {
+            it.title.equals(title, true) || it.label.equals(title, true)
+        } }
         val match = titled ?: matching.singleOrNull() ?: return null
         if (titled != null) return titled.takeIf {
             rows.count { other -> other.type == row.type && matches(other.format, it) &&
-                it.title.equals(other.format.label, true) } == 1
+                (it.title.equals(other.format.label, true) || it.label.equals(other.format.label, true)) } == 1
         }
         // Container track IDs are not FFmpeg/Emby stream indexes; don't report a guessed correspondence.
         return match.takeIf { rows.count { it.type == row.type && matches(it.format, match) } == 1 }
@@ -202,8 +204,9 @@ private fun matches(format: Format, track: EmbyTrack): Boolean {
     return track.channels == null || format.channelCount <= 0 || track.channels == format.channelCount
 }
 
-private fun normalizedTrackLanguage(language: String?): String? {
-    val code = language?.lowercase()?.substringBefore('-')?.takeUnless { it == "und" || it.isEmpty() } ?: return null
+internal fun normalizedTrackLanguage(language: String?): String? {
+    val code = language?.trim()?.lowercase(Locale.ROOT)?.substringBefore('-')?.substringBefore('_')
+        ?.takeUnless { it == "und" || it.isEmpty() } ?: return null
     return if (code.length == 2) try { Locale.forLanguageTag(code).isO3Language } catch (_: MissingResourceException) { code }
     else when (code) { "chi" -> "zho"; "ger" -> "deu"; "fre" -> "fra"; else -> code }
 }

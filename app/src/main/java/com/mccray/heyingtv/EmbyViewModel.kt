@@ -100,8 +100,11 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private val libraryPreferences = LibraryBrowsePreferences(application)
     private val trackPreferences = PlaybackTrackPreferences(application)
 
-    private fun rememberedTracks(connected: EmbyClient, itemId: String): (String, List<EmbyTrack>) -> EmbyTrackChoice =
-        { source, tracks -> trackPreferences.resolve(connected.danmakuNamespace, itemId, source, tracks) }
+    private fun subtitleSeries(item: EmbyItem): String? =
+        item.subtitleSeriesId ?: playbackQueue.items.firstOrNull { it.id == item.id }?.subtitleSeriesId
+
+    private fun rememberedTracks(connected: EmbyClient, item: EmbyItem): (String, List<EmbyTrack>) -> EmbyTrackChoice =
+        { source, tracks -> trackPreferences.resolve(connected.danmakuNamespace, item.id, source, tracks, subtitleSeries(item)) }
 
     fun preferredPlaybackSource(itemId: String): String? = client?.let {
         trackPreferences.source(it.danmakuNamespace, itemId)
@@ -558,7 +561,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             val selected = versions.copy(selectedId = id, explicitTrackChoice = EmbyTrackChoice())
             val source = selected.confirmedSource
             details.page = details.page.copy(videoVersions = selected.copy(trackChoice =
-                source?.let { trackPreferences.resolve(connected.danmakuNamespace, versions.itemId, it.id, it.tracks) }
+                source?.let { trackPreferences.resolve(connected.danmakuNamespace, versions.itemId, it.id, it.tracks,
+                    details.page.playItem?.subtitleSeriesId) }
                     ?: EmbyTrackChoice()))
             if (versionUnavailable) error = null
         }
@@ -577,7 +581,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val index = optionId.toIntOrNull()
         val connected = client ?: return
         val source = versions.confirmedSource ?: return
-        trackPreferences.remember(connected.danmakuNamespace, versions.itemId, source.id, group, index, source.tracks)
+        trackPreferences.remember(connected.danmakuNamespace, versions.itemId, source.id, group, index, source.tracks,
+            details.page.playItem?.subtitleSeriesId)
         fun EmbyTrackChoice.withSelection() = if (group == PlaybackOptionGroup.AUDIO) copy(audioIndex = index)
             else copy(subtitleIndex = index)
         details.page = details.page.copy(videoVersions = versions.copy(
@@ -611,7 +616,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             val diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off
             val negotiated = connected.offers(requested, profile, sourceId = pinned, choice = choice,
                 diskCacheEnabled = diskCacheEnabled, timing = timing, preferredSourceId = preferred,
-                rememberedTracks = rememberedTracks(connected, item.id))
+                rememberedTracks = rememberedTracks(connected, item))
             val selected = negotiated.first()
             val versionsForSession = if (pinned == null) negotiated else versions.options.map {
                 if (it.id == pinned) selected else EmbyOffer(it.id, it.label, null, null, it.sourceItemId)
@@ -631,7 +636,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 prompt = null
                 val result = connected.offers(confirmation.item, playbackProfile(), confirmation.sourceId,
                     EmbyMethod.Transcode, confirmation.choice, timing = timing,
-                    rememberedTracks = rememberedTracks(connected, confirmation.item.id)).single()
+                    rememberedTracks = rememberedTracks(connected, confirmation.item)).single()
                 val stream = result.stream ?: throw EmbyException(result.reason ?: "Emby 未提供可用的视频转码流。")
                 openPlayback(connected, stream, confirmation.offers, timing)
                 consentedSources.add(stream.item.id to stream.sourceId)
@@ -695,7 +700,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val stream = plan.stream
         return plan.owner === connected && pending.item.id == target.itemId &&
             plan.matches(target, pending.initialPosition.positionMs, pending.initialPosition.play) &&
-            stream.choice == rememberedTracks(connected, pending.item.id)(stream.sourceId, stream.tracks) &&
+            stream.choice == rememberedTracks(connected, pending.item)(stream.sourceId, stream.tracks) &&
             playbackSidecarTrack(stream) == null
     }
 
@@ -735,14 +740,14 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             connected.offers(next.forQueuePlayback(), playbackProfile(),
                 diskCacheEnabled = target.cacheSize != PlaybackCacheSize.Off, forPreload = true,
                 preferredSourceId = target.preferredSourceId,
-                rememberedTracks = rememberedTracks(connected, next.id))
+                rememberedTracks = rememberedTracks(connected, next))
         } catch (_: IOException) {
             return null
         }
         val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible && playbackSidecarTrack(it) == null } ?: return null
         val startup = startupPlan(connected, stream, offers.size, target)
         if (client !== connected || playback?.let(::nextEpisodeTarget) != target ||
-            stream.choice != rememberedTracks(connected, next.id)(stream.sourceId, stream.tracks)) return null
+            stream.choice != rememberedTracks(connected, next)(stream.sourceId, stream.tracks)) return null
         return PreparedNextEpisode(target, stream, offers, startup.intro, startup.seed, connected)
     }
 
@@ -878,13 +883,13 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val offers = connected.offers(item, profile, sourceId, method, choice,
                     diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off, timing = pending.timing,
                     preferredSourceId = if (sourceId == null) trackPreferences.source(connected.danmakuNamespace, item.id) else null,
-                    rememberedTracks = if (pending.restoredRange == null) rememberedTracks(connected, item.id) else null)
+                    rememberedTracks = if (pending.restoredRange == null) rememberedTracks(connected, item) else null)
                 if (sourceId == null || pending.restoredRange != null) pending.offers = offers
                 var offer = if (sourceId == null) offers.first() else offers.single()
                 val consent = item.id to offer.sourceId
                 if (offer.stream == null && method != EmbyMethod.Transcode && consent in consentedSources) {
                     offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice, timing = pending.timing,
-                        rememberedTracks = if (pending.restoredRange == null) rememberedTracks(connected, item.id) else null).single()
+                        rememberedTracks = if (pending.restoredRange == null) rememberedTracks(connected, item) else null).single()
                 }
                 if (swap !== pending || client !== connected) return@launch
                 val stream = offer.stream
@@ -944,7 +949,9 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     fun rememberPlaybackTrack(runId: Int, group: PlaybackOptionGroup, index: Int?) {
         val connected = client ?: return
         val stream = playback?.takeIf { it.id == runId }?.stream ?: return
-        trackPreferences.remember(connected.danmakuNamespace, stream.item.id, stream.sourceId, group, index, stream.tracks)
+        if (index == null) return // Unmapped player rows are not the detail page's explicit Default.
+        trackPreferences.remember(connected.danmakuNamespace, stream.item.id, stream.sourceId, group, index, stream.tracks,
+            subtitleSeries(stream.item))
     }
 
     fun playbackReady(runId: Int) {
@@ -957,6 +964,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val index = if (intent.group == PlaybackOptionGroup.AUDIO) intent.choice.audioIndex else intent.choice.subtitleIndex
                 rememberPlaybackTrack(runId, intent.group, index)
             }
+        }
+        if (current.stream.choice == rememberedTracks(connected, current.stream.item)(current.stream.sourceId, current.stream.tracks)) {
+            trackPreferences.seedSeries(connected.danmakuNamespace, current.stream.item.id, current.stream.sourceId,
+                current.stream.tracks, subtitleSeries(current.stream.item))
         }
         if (current.recovery != null || current.trackIntent != null) {
             playback = current.copy(recovery = null, recoveryItem = null, recoveryOffers = null, trackIntent = null)
@@ -986,7 +997,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val connected = client ?: return
         val detailRoute = route as? EmbyRoute.Details
         detailRoute?.page?.videoVersions?.let { versions ->
-            detailRoute.page = detailRoute.page.copy(videoVersions = trackPreferences.restoreVersions(connected.danmakuNamespace, versions))
+            detailRoute.page = detailRoute.page.copy(videoVersions = trackPreferences.restoreVersions(connected.danmakuNamespace,
+                versions, detailRoute.page.playItem?.subtitleSeriesId))
         }
         resumeRefresh?.cancel()
         resumeRefresh = viewModelScope.launch {
@@ -1146,7 +1158,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                     val old = details.page.videoVersions
                     val versions = info.videoVersions
                         ?.takeIf { details.entry.kind != EmbyKind.SERIES || it.itemId == details.page.playItem?.id }
-                        ?.let { fresh -> trackPreferences.restoreVersions(connected.danmakuNamespace, fresh) }
+                        ?.let { fresh -> trackPreferences.restoreVersions(connected.danmakuNamespace, fresh,
+                            (details.page.playItem?.takeIf { it.id == fresh.itemId } ?: info.playItem)?.subtitleSeriesId) }
                     val current = details.page
                     val watchedChanged = current.item.played != itemAtRequest.played ||
                         current.item.positionMs != itemAtRequest.positionMs
@@ -1207,7 +1220,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val versions = withTimeoutOrNull(8_000) { connected.videoVersions(item.id) } ?: return@launch
                 val page = details.page
                 if (owns(connected, details) && page.playItem?.id == item.id && versions.isNotEmpty()) {
-                    val discovered = trackPreferences.restoreVersions(connected.danmakuNamespace, VideoVersions(item.id, versions))
+                    val discovered = trackPreferences.restoreVersions(connected.danmakuNamespace, VideoVersions(item.id, versions),
+                        item.subtitleSeriesId)
                     details.page = page.copy(videoVersions = discovered)
                 }
             } catch (failure: IOException) {
