@@ -28,6 +28,13 @@ internal class PlayerTracks(private val stream: EmbyStream) {
     private val audioOverride = stream.choice.audioIndex.takeIf { stream.method == EmbyMethod.DirectPlay }
     private val subtitleOverride = stream.choice.subtitleIndex?.takeUnless { it == SubtitleOff }
     private var applyingInitialChoice = false
+    private var onlineAttached = false
+    private var reloadChoice: ReloadChoice? = null
+    private var previousText: ReloadTrack? = null
+    private var previousTextDisabled = false
+
+    private data class ReloadTrack(val group: String, val index: Int)
+    private data class ReloadChoice(val audio: ReloadTrack?, val text: ReloadTrack?)
     val waitingForInitialChoice: Boolean
         get() = applyingInitialChoice || (initial && (audioOverride != null || subtitleOverride != null))
 
@@ -52,6 +59,28 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         if (stream.choice.subtitleIndex == SubtitleOff) disableSubtitles(player)
     }
 
+    fun reloadOnlineSubtitle(player: Player, attach: Boolean) {
+        val wasMerged = attachedSidecar != null || onlineAttached
+        val audio = rows.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.selected }?.reloadKey(wasMerged)
+        if (attach && !onlineAttached) {
+            previousText = rows.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.selected }?.reloadKey(wasMerged)
+            previousTextDisabled = C.TRACK_TYPE_TEXT in player.trackSelectionParameters.disabledTrackTypes
+        }
+        reloadChoice = ReloadChoice(audio, previousText.takeUnless { attach })
+        onlineAttached = attach
+        if (!attach) {
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, previousTextDisabled).build()
+        }
+    }
+
+    private fun TrackRow.reloadKey(merged: Boolean): ReloadTrack {
+        val id = group.mediaTrackGroup.id
+        // MergingMediaPeriod prefixes the original video/audio child track IDs as well.
+        return ReloadTrack(if (merged) id.substringAfter(':') else id, index)
+    }
+
     fun update(player: Player, tracks: Tracks): String? {
         rows = buildList {
             for ((groupIndex, group) in tracks.groups.withIndex()) {
@@ -70,6 +99,24 @@ internal class PlayerTracks(private val stream: EmbyStream) {
         if (previous.audioIndex != actual.audioIndex) audioChanged = true
         if (previous.subtitleIndex != actual.subtitleIndex) subtitleChanged = true
         if (tracks.isEmpty) return null
+        reloadChoice?.let { pending ->
+            reloadChoice = null
+            val merged = attachedSidecar != null || onlineAttached
+            val audio = pending.audio?.let { key ->
+                rows.singleOrNull { it.type == C.TRACK_TYPE_AUDIO && it.supported && it.reloadKey(merged) == key }
+            }
+            val text = if (onlineAttached) rows.singleOrNull { it.type == C.TRACK_TYPE_TEXT && it.supported && it.online }
+                else pending.text?.let { key ->
+                    rows.singleOrNull { it.type == C.TRACK_TYPE_TEXT && it.supported && it.reloadKey(merged) == key }
+                }
+            if (audio?.selected == false || text?.selected == false) {
+                val builder = player.trackSelectionParameters.buildUpon()
+                if (audio?.selected == false) apply(builder, audio)
+                if (text?.selected == false) apply(builder, text)
+                player.trackSelectionParameters = builder.build()
+            }
+            if (onlineAttached && text == null) return "无法启用在线字幕，视频继续播放。"
+        }
         if (!initial) {
             applyingInitialChoice = false
             return null
@@ -151,8 +198,10 @@ internal class PlayerTracks(private val stream: EmbyStream) {
     }
 
     private fun sourceFor(row: TrackRow): EmbyTrack? {
-        val sidecarIndex = row.format.id?.takeIf { it.startsWith(SidecarPrefix) }
-            ?.removePrefix(SidecarPrefix)?.toIntOrNull()
+        if (row.online) return null
+        val id = row.format.id
+        val sidecarIndex = (id?.takeIf { it.startsWith(SidecarPrefix) } ?: id?.substringAfter(':'))
+            ?.takeIf { it.startsWith(SidecarPrefix) }?.removePrefix(SidecarPrefix)?.toIntOrNull()
         if (sidecarIndex != null) return stream.tracks.firstOrNull { it.subtitle && it.index == sidecarIndex }
         val subtitle = row.type == C.TRACK_TYPE_TEXT
         val matching = stream.tracks.filter { track ->
@@ -170,10 +219,12 @@ internal class PlayerTracks(private val stream: EmbyStream) {
 }
 
 private const val SidecarPrefix = "emby-subtitle:"
+internal const val OnlineSubtitleFormatId = "heying-online-subtitle"
 
 @UnstableApi
 private class TrackRow(val id: String, val group: Tracks.Group, val index: Int) {
     val format: Format get() = group.getTrackFormat(index)
+    val online: Boolean get() = format.id == OnlineSubtitleFormatId || format.id?.substringAfter(':') == OnlineSubtitleFormatId
     val type: Int get() = group.type
     val selected: Boolean get() = group.isTrackSelected(index)
     val supported: Boolean get() = group.isTrackSupported(index)

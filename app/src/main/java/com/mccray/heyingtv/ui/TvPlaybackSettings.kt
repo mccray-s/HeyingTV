@@ -82,6 +82,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     val clearFocus = remember { FocusRequester() }
     val hudFocus = remember { List(6) { FocusRequester() } }
     val captionFocus = remember { List(3) { FocusRequester() } }
+    val onlineSubtitleFocus = remember { FocusRequester() }
     val sourceFocus = remember { List(segmentSettingsSources.size * 3) { FocusRequester() } }
     var expandedSource by remember { mutableStateOf<PlaybackSegmentSource?>(null) }
     val firstSourceFocus = sourceFocus.first()
@@ -381,7 +382,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                     showDivider = index < labels.lastIndex,
                     modifier = Modifier.focusRequester(captionFocus[index]).focusProperties {
                         up = captionFocus.getOrNull(index - 1) ?: rows.last()
-                        down = captionFocus.getOrNull(index + 1) ?: hudFocus.first()
+                        down = captionFocus.getOrNull(index + 1) ?: onlineSubtitleFocus
                     },
                 ) { choice ->
                     val current = settings.value
@@ -394,6 +395,20 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 }
             }
             PlaybackSettingsNote(stringResource(R.string.playback_settings_caption_note))
+            PlaybackHudToggleRow(
+                label = stringResource(R.string.playback_settings_online_subtitles),
+                enabled = preferences.onlineSubtitles,
+                showDivider = false,
+                modifier = Modifier.focusRequester(onlineSubtitleFocus).focusProperties {
+                    up = captionFocus.last()
+                    down = hudFocus.first()
+                    left = FocusRequester.Cancel
+                    right = FocusRequester.Cancel
+                },
+            ) {
+                settings.update(settings.value.copy(onlineSubtitles = !settings.value.onlineSubtitles))
+            }
+            PlaybackSettingsNote(stringResource(R.string.playback_settings_online_subtitles_note))
         }
         Column(Modifier.fillMaxWidth()) {
             val hud = preferences.hud
@@ -415,7 +430,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                     enabled = enabled,
                     showDivider = index < hudItems.lastIndex,
                     modifier = Modifier.focusRequester(hudFocus[index]).focusProperties {
-                        up = hudFocus.getOrNull(index - 1) ?: captionFocus.last()
+                        up = hudFocus.getOrNull(index - 1) ?: onlineSubtitleFocus
                         down = hudFocus.getOrNull(index + 1) ?: firstSourceFocus
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel

@@ -406,33 +406,6 @@ internal class PlaybackDiskBuffer(
         fun cancel() { cancelled = true; calls.cancel() }
     }
 
-    private open class RoutedInput : DataSource {
-        private val listeners = ArrayList<TransferListener>()
-        protected var input: DataSource? = null
-            private set
-
-        override fun addTransferListener(transferListener: TransferListener) {
-            listeners.add(transferListener)
-            input?.addTransferListener(transferListener)
-        }
-
-        protected fun bind(source: DataSource, spec: DataSpec): Long {
-            input = source
-            for (listener in listeners) source.addTransferListener(listener)
-            return source.open(spec)
-        }
-
-        override fun open(dataSpec: DataSpec): Long = error("Missing data source")
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = checkNotNull(input).read(buffer, offset, length)
-        override fun getUri() = input?.uri
-        override fun getResponseHeaders() = input?.responseHeaders.orEmpty()
-        override fun close() {
-            val source = input
-            input = null
-            source?.close()
-        }
-    }
-
     private fun reader(storage: Cache, network: DataSource.Factory?): DataSource =
         CacheDataSource.Factory().setCache(storage).setCacheKeyFactory { key }
             .setCacheWriteDataSinkFactory(null).setUpstreamDataSourceFactory(network).createDataSource()
@@ -554,5 +527,32 @@ internal class PlaybackDiskBuffer(
         const val IdleRetryMs = 1_500L
         const val RetryDelayMs = 4_000L
         const val DemandFreshMs = 2_500L
+    }
+}
+
+@UnstableApi
+internal abstract class RoutedInput : DataSource {
+    private val listeners = ArrayList<TransferListener>()
+    protected var input: DataSource? = null
+        private set
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        listeners.add(transferListener)
+        input?.addTransferListener(transferListener)
+    }
+
+    protected fun bind(source: DataSource, spec: DataSpec): Long {
+        input = source
+        for (listener in listeners) source.addTransferListener(listener)
+        return source.open(spec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = checkNotNull(input).read(buffer, offset, length)
+    override fun getUri() = input?.uri
+    override fun getResponseHeaders() = input?.responseHeaders.orEmpty()
+    override fun close() {
+        val source = input
+        input = null
+        source?.close()
     }
 }

@@ -282,6 +282,7 @@ internal fun PlaybackPopover(
     initialFocusId: String? = null,
     optionIcons: Map<String, Painter> = emptyMap(),
     dockToEnd: Boolean = false,
+    busyLabel: String? = null,
 ) {
     val density = LocalDensity.current
     val gap = with(density) { 8.dp.roundToPx() }
@@ -509,7 +510,7 @@ internal fun PlaybackPopover(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(theme.primary))
-                            Text(stringResource(R.string.tv_playback_switching), color = theme.muted, fontSize = 13.sp)
+                            Text(busyLabel ?: stringResource(R.string.tv_playback_switching), color = theme.muted, fontSize = 13.sp)
                         }
                     }
                     notice?.let {

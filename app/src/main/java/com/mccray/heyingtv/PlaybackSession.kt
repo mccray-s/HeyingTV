@@ -15,6 +15,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
@@ -39,6 +40,7 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.ui.PlayerView
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CoroutineScope
@@ -194,6 +196,10 @@ internal class PlaybackSession(
     private var rateTimeout: Job? = null
     var changingPlaybackRate by mutableStateOf(false)
         private set
+    private var onlineSubtitle by mutableStateOf<OnlineSubtitleInput?>(null)
+    val hasOnlineSubtitle: Boolean get() = onlineSubtitle != null
+    var onlineSubtitleLoadFailed by mutableStateOf(false)
+        private set
 
     private data class RateSwitch(
         val target: Float, val previousRate: Float, val positionMs: Long, val complete: (Boolean) -> Unit,
@@ -274,14 +280,44 @@ internal class PlaybackSession(
         next,
     )
 
+    fun useOnlineSubtitle(subtitle: CachedOnlineSubtitle): Boolean {
+        if (closed || !player.isCurrentMediaItemSeekable || player.playbackState == Player.STATE_ENDED) return false
+        val position = player.currentPosition.coerceAtLeast(0)
+        onlineSubtitleLoadFailed = false
+        trackState.reloadOnlineSubtitle(player, attach = true)
+        onlineSubtitle = OnlineSubtitleInput(subtitle)
+        reloadWithOnlineSubtitle(position)
+        return true
+    }
+
+    fun recoverOnlineSubtitle(error: PlaybackException): Boolean {
+        if (closed || onlineSubtitle?.errorPolicy?.owns(error) != true) return false
+        val position = player.currentPosition.coerceAtLeast(0)
+        onlineSubtitle = null
+        onlineSubtitleLoadFailed = true
+        trackState.reloadOnlineSubtitle(player, attach = false)
+        reloadWithOnlineSubtitle(position)
+        return true
+    }
+
+    private fun reloadWithOnlineSubtitle(position: Long) {
+        val extractors = if (triedHdr10BaseLayer) {
+            Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
+        } else null
+        loadSource(position, extractors)
+        player.prepare()
+    }
+
     private fun loadSource(start: Long, extractors: ExtractorsFactory? = null) {
-        val media = playbackMediaItem(stream, trackState.mediaSubtitles())
+        val online = onlineSubtitle
+        val existing = trackState.mediaSubtitles()
+        val media = playbackMediaItem(stream, if (online == null) existing else existing + online.configuration())
         val subtitleUris = if (stream.hls) {
             media.localConfiguration?.subtitleConfigurations.orEmpty().mapTo(HashSet()) { it.uri }
         } else emptySet()
         val source = playbackMediaSourceFactory(client, stream, diskCache, if (diskRejected) 0 else cacheBytes, hudDownload,
             extractors = extractors, disk = disk.takeUnless { diskRejected }, timing = timing,
-            subtitleUris = subtitleUris).createMediaSource(media)
+            subtitleUris = subtitleUris, onlineSubtitle = online).createMediaSource(media)
         player.setMediaSource(source, start)
     }
 
@@ -534,13 +570,46 @@ internal fun playbackMediaItem(stream: EmbyStream, subtitles: List<MediaItem.Sub
         if (subtitles.isNotEmpty()) setSubtitleConfigurations(subtitles)
     }.build()
 
-/** A changed representation needs a fresh source, not repeated reads from its old window. */
+/** When only the subtitle child failed, remove it without recovering/renegotiating the video. */
 @UnstableApi
-internal class PlaybackLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (generateSequence(loadErrorInfo.exception as Throwable?) { it.cause }.take(32)
+internal class PlaybackLoadErrorPolicy(private val subtitleUri: Uri? = null) : DefaultLoadErrorHandlingPolicy() {
+    private val subtitleError = subtitleUri?.let { AtomicReference<IOException>() }
+
+    fun owns(error: PlaybackException): Boolean {
+        val failure = subtitleError?.get() ?: return false
+        return generateSequence(error as Throwable?) { it.cause }.take(32).any { it === failure }
+    }
+
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (subtitleUri != null && loadErrorInfo.loadEventInfo.dataSpec.uri == subtitleUri) {
+            subtitleError?.set(loadErrorInfo.exception)
+            return C.TIME_UNSET
+        }
+        // A changed representation needs a new source rather than another read from the old window.
+        return if (generateSequence(loadErrorInfo.exception as Throwable?) { it.cause }.take(32)
                 .any { it is PlaybackRangeChanged }) C.TIME_UNSET
         else super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
+
+@UnstableApi
+internal class OnlineSubtitleInput(private val subtitle: CachedOnlineSubtitle) {
+    private val uri = Uri.parse("heying-subtitle://local/current")
+    val errorPolicy = PlaybackLoadErrorPolicy(uri)
+
+    fun configuration(): MediaItem.SubtitleConfiguration = MediaItem.SubtitleConfiguration.Builder(uri)
+        .setId(OnlineSubtitleFormatId)
+        .setMimeType(checkNotNull(subtitleMime(subtitle.extension)))
+        .setLabel(subtitle.label)
+        .setLanguage(subtitle.language)
+        .build()
+
+    fun withVideo(video: DataSource.Factory): DataSource.Factory = DataSource.Factory {
+        object : RoutedInput() {
+            override fun open(dataSpec: DataSpec): Long =
+                bind(if (dataSpec.uri == uri) ByteArrayDataSource(subtitle.bytes) else video.createDataSource(), dataSpec)
+        }
+    }
 }
 
 @UnstableApi
@@ -551,6 +620,7 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
     warmBudget: Long = 0,
     timing: PlaybackTiming? = null,
     subtitleUris: Set<Uri> = emptySet(),
+    onlineSubtitle: OnlineSubtitleInput? = null,
 ): MediaSource.Factory {
     val source = when {
         disk == null -> {
@@ -562,11 +632,13 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
         gate != null && warmBudget > 0 -> disk.warmInput(gate, warmBudget)
         else -> disk.foreground()
     }
+    val input = onlineSubtitle?.withVideo(source) ?: source
+    val loadPolicy = onlineSubtitle?.errorPolicy ?: PlaybackLoadErrorPolicy()
     val mediaUri = Uri.parse(stream.url.toString())
     val download = PlaybackHudTransfer(hudDownload, mediaUri, stream.hls, subtitleUris, gate)
     val startup = timing?.let { StartupMediaTransfer(mediaUri, it) }
     val measured = DataSource.Factory {
-        source.createDataSource().also {
+        input.createDataSource().also {
             it.addTransferListener(download)
             if (startup != null) it.addTransferListener(startup)
         }
@@ -576,11 +648,11 @@ internal fun playbackMediaSourceFactory(client: EmbyClient, stream: EmbyStream,
     )
     return if (gate != null && !stream.hls) {
         ProgressiveMediaSource.Factory(gate.wrap(measured), factory ?: DefaultExtractorsFactory())
-            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+            .setLoadErrorHandlingPolicy(loadPolicy)
             .setContinueLoadingCheckIntervalBytes(256 * 1024)
     } else {
         DefaultMediaSourceFactory(gate?.wrap(measured) ?: measured, factory ?: DefaultExtractorsFactory())
-            .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy())
+            .setLoadErrorHandlingPolicy(loadPolicy)
     }
 }
 

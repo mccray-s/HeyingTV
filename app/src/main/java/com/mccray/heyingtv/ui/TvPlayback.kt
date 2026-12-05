@@ -87,6 +87,7 @@ import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.NextEpisodePreloader
+import com.mccray.heyingtv.OnlineSubtitleCache
 import com.mccray.heyingtv.PlaybackCheckpoint
 import com.mccray.heyingtv.PlaybackColdStart
 import com.mccray.heyingtv.PlaybackOption
@@ -126,6 +127,7 @@ import com.mccray.heyingtv.playbackUsefulEnd
 import com.mccray.heyingtv.resolvePlaybackSegments
 import com.mccray.heyingtv.segmentKey
 import com.mccray.heyingtv.videoSegmentProviders
+import com.mccray.heyingtv.onlineSubtitleQuery
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
@@ -1131,6 +1133,8 @@ internal fun PlaybackSurface(
                     state.released = true
                     session.finish()
                     model.playbackAuthenticationFailed(client)
+                } else if (session.recoverOnlineSubtitle(error)) {
+                    showControls(DockTarget.Subtitle)
                 } else if (!session.recoverDiskWindow(error) && !session.recoverPlaybackRate() &&
                     !session.retryWithHdr10BaseLayer(error) && !session.recoverIntroStart()) {
                     fail(if (error.errorCode in 4000..4999) R.string.tv_playback_decode_failed else R.string.tv_playback_source_failed,
@@ -1441,6 +1445,8 @@ internal fun PlaybackSurface(
                 if (state.ended) PlaybackText(stringResource(R.string.playback_ended))
                 if (state.reportingFailed) PlaybackText(stringResource(R.string.playback_report_failed))
                 if (state.returnNotice) PlaybackText(stringResource(R.string.segments_return_failed), color = theme.error)
+                if (session.onlineSubtitleLoadFailed)
+                    PlaybackText(stringResource(R.string.tv_playback_online_subtitles_load_failed), color = theme.error)
                 model.playbackNotice?.let { PlaybackText(it, color = theme.error) }
                 if (terminal) {
                     if (showRetry) {
@@ -1477,11 +1483,30 @@ internal fun PlaybackSurface(
                                 { openQuickMenu(QuickMenu.Subtitle) }, dockModifier(DockTarget.Subtitle),
                                 enabled = canAdjustPlayback, selected = subtitlesOn)
                             if (quickMenu == QuickMenu.Subtitle && !blocked) {
-                                PlaybackPopover(subtitleTitle, panelOptions.subtitles, preferAbove = true,
-                                    busy = switching || state.finishing || waitingForTracks, notice = model.playbackNotice ?: state.notice,
-                                    emptyMessage = stringResource(R.string.tv_playback_no_subtitles),
-                                    onSelect = { choose(PlaybackOptionGroup.SUBTITLE, it) },
-                                    onDismiss = { closeQuickMenu(QuickMenu.Subtitle) })
+                                key(run.id) {
+                                    val online = preferences.onlineSubtitles && run.stream.liveStreamId == null
+                                    val cache = remember(online, client, run.stream) {
+                                        if (online) OnlineSubtitleCache(context.cacheDir, client.danmakuNamespace, run.stream) else null
+                                    }
+                                    PlaybackSubtitlePopover(
+                                        panelOptions.subtitles,
+                                        tracksBusy = switching || state.finishing || waitingForTracks,
+                                        trackNotice = model.playbackNotice ?: state.notice,
+                                        online = online && state.seekable,
+                                        attached = session.hasOnlineSubtitle,
+                                        cache = cache,
+                                        query = { client.onlineSubtitleQuery(run.stream.item) },
+                                        onTrack = { choose(PlaybackOptionGroup.SUBTITLE, it) },
+                                        onUse = { subtitle ->
+                                            val used = state.active && state.ready && !state.released && model.playback?.id == run.id &&
+                                                !model.playbackSwitching && model.prompt == null && canAdjustPlayback &&
+                                                session.useOnlineSubtitle(subtitle)
+                                            if (used) closeQuickMenu(QuickMenu.Subtitle)
+                                            used
+                                        },
+                                        onDismiss = { closeQuickMenu(QuickMenu.Subtitle) },
+                                    )
+                                }
                             }
                         }
                         Box {

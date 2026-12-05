@@ -19,6 +19,10 @@
     <string name="tv_settings_account_sign_out_detail">断开当前服务器连接，重新输入登录信息</string>
     <string name="tv_settings_about_section_device">设备与运行环境</string>
     <string name="tv_settings_about_tagline">Android TV · Emby 客厅客户端</string>
+    <string name="tv_settings_subtitle_credits">字幕服务</string>
+    <string name="tv_settings_assrt_credit">Assrt.net</string>
+    <string name="tv_settings_opensubtitles_credit">OpenSubtitles.com</string>
+    <string name="tv_settings_link_unavailable">设备没有可打开链接的应用。</string>
     <string name="tv_settings_danmaku_count">已配置 %1$d 条</string>
     <string name="tv_settings_danmaku_default_badge">默认</string>
     <string name="tv_settings_danmaku_url_preview">完整地址预览</string>

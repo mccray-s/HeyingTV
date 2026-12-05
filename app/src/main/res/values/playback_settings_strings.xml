@@ -73,6 +73,8 @@
     <string name="playback_caption_soft">柔白</string>
     <string name="playback_caption_dim">灰白</string>
     <string name="playback_settings_caption_note">适用于 SRT / WebVTT 普通字幕，ASS 和图形字幕不变。开启系统无障碍字幕时，字号和颜色由系统设置。控制栏展开时，底部字幕自动避让。</string>
+    <string name="playback_settings_online_subtitles">在线字幕</string>
+    <string name="playback_settings_online_subtitles_note">开启后，可在播放器中主动按片名搜索在线字幕。字幕仅用于本机播放，不会写入 Emby。</string>
     <string name="settings_decrease">减小%1$s</string>
     <string name="settings_increase">增大%1$s</string>
 </resources>
