@@ -70,6 +70,14 @@ class NextEpisodePreloadPolicyTest {
         assertTrue(canReadNextEpisode(80, 96_000, 120_000, 120_000, true, 1f, automaticAdvanceMs = 80_000))
     }
 
+    @Test fun terminalWindowNeedsTheSameThresholdAndLiveBufferAsNaturalPlayback() {
+        assertFalse(canReadNextEpisode(75, 53_999, 100_000, 62_000, true, 1f, 72_000))
+        assertFalse(canReadNextEpisode(75, 54_000, 100_000, 61_999, true, 1f, 72_000))
+        assertTrue(canReadNextEpisode(75, 54_000, 100_000, 62_000, true, 1f, 72_000))
+        assertFalse(canReadNextEpisode(75, 54_000, 100_000, 62_000, true, 1f))
+        assertTrue(canReadNextEpisode(75, 75_000, 100_000, 83_000, true, 1f))
+    }
+
     @Test fun progressiveCandidateWaitsForItsWholeBudgetWithoutReadingOrBorrowingForegroundSpace() {
         val candidate = NextEpisodeDiskAllocation(64 * MiB)
         assertEquals(64 * MiB, candidate.reservation(false, 0))

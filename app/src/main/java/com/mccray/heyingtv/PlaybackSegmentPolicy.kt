@@ -1,6 +1,6 @@
 package com.mccray.heyingtv
 
-internal enum class PlaybackSegmentCue { SkipIntro, SkipCredits, NextEpisode }
+internal enum class PlaybackSegmentCue { SkipIntro, SkipCredits, FinishEpisode, NextEpisode }
 
 internal data class PlaybackSegmentAction(
     val cue: PlaybackSegmentCue,
@@ -9,68 +9,66 @@ internal data class PlaybackSegmentAction(
     val automatic: Boolean,
 )
 
-internal fun PlaybackResolvedSegments.actionAt(positionMs: Long, hasNextEpisode: Boolean): PlaybackSegmentAction? {
-    val introCandidate = intro?.candidate
-    introCandidate?.segments?.firstOrNull { it.contains(positionMs) }?.let {
-        return PlaybackSegmentAction(PlaybackSegmentCue.SkipIntro, PlaybackSegmentKind.Intro, it, introCandidate.allowsAutoSkip)
-    }
-    val candidate = credits?.candidate ?: return null
-    for (range in candidate.segments) {
-        if (range.endMs == null && positionMs >= range.startMs && hasNextEpisode) {
-            return PlaybackSegmentAction(PlaybackSegmentCue.NextEpisode, PlaybackSegmentKind.Credits, range, false)
+internal fun PlaybackResolvedSegments.actionAt(positionMs: Long, isEpisode: Boolean,
+    autoplayNextEpisode: Boolean, hasPlayableSuccessor: Boolean,
+): PlaybackSegmentAction? {
+    for (kind in PlaybackSegmentKind.entries) {
+        val candidate = get(kind)?.candidate?.takeIf { it.allowsPrompt && !it.noSegment } ?: continue
+        val range = candidate.segments.firstOrNull { it.contains(positionMs) } ?: continue
+        val cue = when {
+            kind == PlaybackSegmentKind.Intro -> PlaybackSegmentCue.SkipIntro
+            range.toEnd && isEpisode -> if (autoplayNextEpisode && hasPlayableSuccessor)
+                PlaybackSegmentCue.NextEpisode else PlaybackSegmentCue.FinishEpisode
+            range.toEnd -> continue
+            else -> PlaybackSegmentCue.SkipCredits
         }
-        if (!range.contains(positionMs)) continue
-        if (candidate.advanceAtEnd) {
-            return if (hasNextEpisode) PlaybackSegmentAction(PlaybackSegmentCue.NextEpisode,
-                PlaybackSegmentKind.Credits, range, candidate.allowsAutoSkip) else null
-        }
-        return PlaybackSegmentAction(PlaybackSegmentCue.SkipCredits, PlaybackSegmentKind.Credits, range, candidate.allowsAutoSkip)
+        return PlaybackSegmentAction(cue, kind, range, candidate.allowsAutoSkip)
     }
     return null
 }
 
-/** Only a trusted automatic advance shortens the preloader's horizon. A credits prompt does not. */
-internal fun PlaybackResolvedSegments.automaticCreditsAdvance(): PlaybackSegment? {
-    val start = credits?.candidate?.segments?.firstOrNull()?.startMs ?: return null
-    return actionAt(start, hasNextEpisode = true)
-        ?.takeIf { it.cue == PlaybackSegmentCue.NextEpisode && it.automatic }?.range
+/** Multiple credit intervals must not shorten the preloader's horizon across intervening scenes. */
+internal fun PlaybackResolvedSegments.terminalCredits(): PlaybackSegment? =
+    credits?.candidate?.takeIf { it.allowsAutoSkip && it.allowsPrompt && !it.noSegment }
+        ?.segments?.singleOrNull()?.takeIf { it.toEnd && it.endMs != null }
+
+internal fun PlaybackSegmentAction.modeFor(preferences: PlaybackPreferences, isEpisode: Boolean): PlaybackSegmentMode {
+    val mode = when {
+        kind == PlaybackSegmentKind.Intro -> preferences.introMode
+        isEpisode -> preferences.episodeCreditsMode
+        preferences.movieCreditsPrompt -> PlaybackSegmentMode.Prompt
+        else -> PlaybackSegmentMode.Off
+    }
+    return if (mode == PlaybackSegmentMode.Auto && !automatic) PlaybackSegmentMode.Prompt else mode
 }
 
 private fun PlaybackSegment.contains(positionMs: Long): Boolean =
-    endMs != null && positionMs >= startMs && positionMs < endMs
+    endMs != null && startMs >= 0 && positionMs >= startMs && positionMs < endMs
 
-/** Suppression is per range, not per kind: later credits/intro ranges can still be skipped. */
+private fun PlaybackSegment.overlaps(other: PlaybackSegment): Boolean =
+    endMs != null && other.endMs != null && startMs < other.endMs && other.startMs < endMs
+
+/** A late revision of an already consumed or replayed interval must not jump again. */
 internal class PlaybackSegmentPass {
-    private val suppressed = mutableSetOf<PlaybackSegment>()
-    private var startupIntro: PlaybackSegment? = null
-    private var seekBeforeResolution: Pair<Long, Long>? = null
+    private val suppressed = mutableListOf<PlaybackSegment>()
+    private val seeks = mutableListOf<Pair<Long, Long>>()
 
     fun shouldSkip(action: PlaybackSegmentAction, enabled: Boolean, playing: Boolean): Boolean =
-        action.automatic && (action.kind != PlaybackSegmentKind.Intro || !overlapsStartupIntro(action.range)) &&
-            canSkip(action.range, enabled, playing)
+        action.automatic && canSkip(action.range, enabled, playing)
 
     fun canSkip(range: PlaybackSegment, enabled: Boolean, playing: Boolean): Boolean =
-        enabled && playing && range !in suppressed &&
-            seekBeforeResolution?.let { (from, to) -> !range.replaying(from, to) } != false
+        enabled && playing && !isSuppressed(range)
+
+    fun isSuppressed(range: PlaybackSegment): Boolean =
+        suppressed.any { it.overlaps(range) } || seeks.any { (from, to) -> range.replaying(from, to) }
 
     fun onUserSeek(fromMs: Long, targetMs: Long, ranges: List<PlaybackSegment>) {
-        seekBeforeResolution = if (ranges.isEmpty()) fromMs to targetMs else null
-        ranges.filterTo(suppressed) { it.replaying(fromMs, targetMs) }
+        seeks.add(fromMs to targetMs)
+        ranges.filter { it.replaying(fromMs, targetMs) }.forEach(::suppress)
     }
 
-    fun suppress(range: PlaybackSegment) { suppressed.add(range) }
-
-    fun suppressStartupIntro(range: PlaybackSegment) {
-        startupIntro = range
-        suppress(range)
-    }
-
-    private fun overlapsStartupIntro(range: PlaybackSegment): Boolean {
-        val skipped = startupIntro ?: return false
-        val skippedEnd = skipped.endMs ?: return false
-        val end = range.endMs ?: return false
-        // A late provider must not extend an intro that was already bypassed at startup.
-        return range.startMs < skippedEnd && skipped.startMs < end
+    fun suppress(range: PlaybackSegment) {
+        if (!suppressed.any { it == range }) suppressed.add(range)
     }
 
     private fun PlaybackSegment.replaying(fromMs: Long, targetMs: Long): Boolean =

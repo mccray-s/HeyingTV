@@ -48,6 +48,7 @@ import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackHudPreferences
 import com.mccray.heyingtv.PlaybackSettings
 import com.mccray.heyingtv.PlaybackSegmentSource
+import com.mccray.heyingtv.PlaybackSegmentMode
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.playbackHideDelays
 import com.mccray.heyingtv.playbackSeekSteps
@@ -75,20 +76,21 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
     val rows = remember(entryFocus) {
-        List(7) { index -> if (index == 0) entryFocus else FocusRequester() }
+        List(10) { index -> if (index == 0) entryFocus else FocusRequester() }
     }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
     val hudFocus = remember { List(6) { FocusRequester() } }
     val captionFocus = remember { List(3) { FocusRequester() } }
-    val sourceFocus = remember { List(PlaybackSegmentSource.entries.size * 2) { FocusRequester() } }
-    val firstSourceFocus = sourceFocus[preferences.segmentSources.intro.order.first().ordinal]
-    val lastSourceFocus = sourceFocus[PlaybackSegmentSource.entries.size + preferences.segmentSources.credits.order.last().ordinal]
+    val sourceFocus = remember { List(segmentSettingsSources.size * 3) { FocusRequester() } }
+    var expandedSource by remember { mutableStateOf<PlaybackSegmentSource?>(null) }
+    val firstSourceFocus = sourceFocus.first()
+    val lastSourceFocus = sourceFocus[if (expandedSource == segmentSettingsSources.last()) sourceFocus.lastIndex else sourceFocus.lastIndex - 2]
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
-        up = if (index == rows.lastIndex) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
+        up = if (index == 6) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
         down = when (index) {
-            rows.lastIndex - 1 -> clearFocus
+            5 -> clearFocus
             rows.lastIndex -> captionFocus.first()
             else -> rows[index + 1]
         }
@@ -306,8 +308,8 @@ internal fun ColumnScope.PlaybackSettingsContent(
                         }
                     },
                     modifier = Modifier.focusRequester(clearFocus).focusProperties {
-                        up = rows[rows.lastIndex - 1]
-                        down = rows.last()
+                        up = rows[5]
+                        down = rows[6]
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel
                     },
@@ -318,14 +320,42 @@ internal fun ColumnScope.PlaybackSettingsContent(
 
         Column(Modifier.fillMaxWidth()) {
             SettingsSectionHeader(stringResource(R.string.playback_settings_local_segments))
-            val auto = preferences.autoSkipLocalIntro
+            val modeLabels = listOf(R.string.playback_settings_segment_off,
+                R.string.playback_settings_segment_prompt, R.string.playback_settings_segment_auto)
             PlaybackChoice(
-                label = R.string.playback_settings_auto_skip_local_intro,
-                value = stringResource(if (auto) R.string.playback_settings_local_intro_on else R.string.playback_settings_local_intro_off),
-                index = if (auto) 1 else 0,
-                last = 1,
+                label = R.string.playback_settings_intro_mode,
+                value = stringResource(modeLabels[preferences.introMode.ordinal]),
+                index = preferences.introMode.ordinal,
+                last = PlaybackSegmentMode.entries.lastIndex,
                 modifier = rowFocus(6),
-            ) { index -> settings.update(settings.value.copy(autoSkipLocalIntro = index == 1)) }
+                showDivider = true,
+            ) { index -> settings.update(settings.value.copy(introMode = PlaybackSegmentMode.entries[index])) }
+            PlaybackChoice(
+                label = R.string.playback_settings_episode_credits_mode,
+                value = stringResource(modeLabels[preferences.episodeCreditsMode.ordinal]),
+                index = preferences.episodeCreditsMode.ordinal,
+                last = PlaybackSegmentMode.entries.lastIndex,
+                modifier = rowFocus(7),
+                showDivider = true,
+            ) { index -> settings.update(settings.value.copy(episodeCreditsMode = PlaybackSegmentMode.entries[index])) }
+            PlaybackChoice(
+                label = R.string.playback_settings_autoplay_next,
+                value = stringResource(if (preferences.autoplayNextEpisode) R.string.playback_settings_enabled
+                    else R.string.playback_settings_disabled),
+                index = if (preferences.autoplayNextEpisode) 1 else 0,
+                last = 1,
+                modifier = rowFocus(8),
+                showDivider = true,
+            ) { index -> settings.update(settings.value.copy(autoplayNextEpisode = index == 1)) }
+            PlaybackChoice(
+                label = R.string.playback_settings_movie_credits,
+                value = stringResource(if (preferences.movieCreditsPrompt) R.string.playback_settings_segment_prompt
+                    else R.string.playback_settings_movie_credits_keep),
+                index = if (preferences.movieCreditsPrompt) 1 else 0,
+                last = 1,
+                modifier = rowFocus(9),
+            ) { index -> settings.update(settings.value.copy(movieCreditsPrompt = index == 1)) }
+            PlaybackSettingsNote(stringResource(R.string.playback_settings_segment_note))
         }
         Column(Modifier.fillMaxWidth()) {
             SettingsSectionHeader(stringResource(R.string.playback_settings_captions))
@@ -397,7 +427,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
             }
             PlaybackSettingsNote(stringResource(R.string.playback_hud_settings_note))
         }
-        SegmentSourceSettings(settings, sourceFocus, hudFocus.last(), resetFocus)
+        SegmentSourceSettings(settings, sourceFocus, hudFocus.last(), resetFocus, expandedSource) { expandedSource = it }
         Spacer(Modifier.height(4.dp))
     }
 

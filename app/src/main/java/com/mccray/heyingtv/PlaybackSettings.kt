@@ -1,6 +1,7 @@
 package com.mccray.heyingtv
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -61,24 +62,28 @@ internal data class PlaybackCaptionPreferences(
     val brightness: PlaybackCaptionBrightness = PlaybackCaptionBrightness.White,
 )
 
+internal enum class PlaybackSegmentMode { Off, Prompt, Auto }
+
 internal data class PlaybackPreferences(
     val seekStepSeconds: Int = 15,
     val hideAfterSeconds: Int = 5,
     val showRemainingTime: Boolean = false,
     val cacheSize: PlaybackCacheSize = PlaybackCacheSize.Default,
     val nextEpisodePreload: NextEpisodePreloadPreferences = NextEpisodePreloadPreferences(),
-    val autoSkipLocalIntro: Boolean = false,
-    val autoSkipLocalCredits: Boolean = false,
     val segmentSources: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
-    val autoNextAtFixedCredits: Boolean = false,
+    val introMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
+    val episodeCreditsMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
+    val autoplayNextEpisode: Boolean = true,
+    val movieCreditsPrompt: Boolean = false,
     val allowDisplayModeSwitch: Boolean = false,
     val hud: PlaybackHudPreferences = PlaybackHudPreferences(),
     val captions: PlaybackCaptionPreferences = PlaybackCaptionPreferences(),
 )
 
-internal class PlaybackSettings(context: Context) {
-    private val prefs = context.getSharedPreferences("playback_settings", Context.MODE_PRIVATE)
+internal class PlaybackSettings(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("playback_settings", Context.MODE_PRIVATE))
     private val defaults = PlaybackPreferences()
+    private val legacyIntro = prefs.all["auto_skip_local_intro"] == true
     var value by mutableStateOf(PlaybackPreferences(
         seekStepSeconds = prefs.getInt("seek_seconds", defaults.seekStepSeconds)
             .takeIf { it in playbackSeekSteps } ?: defaults.seekStepSeconds,
@@ -89,10 +94,11 @@ internal class PlaybackSettings(context: Context) {
         nextEpisodePreload = NextEpisodePreloadPreferences(
             thresholdPercent = prefs.getInt("next_preload_threshold_percent", defaults.nextEpisodePreload.thresholdPercent),
         ).normalized(),
-        autoSkipLocalIntro = prefs.getBoolean("auto_skip_local_intro", defaults.autoSkipLocalIntro),
-        autoSkipLocalCredits = prefs.getBoolean("auto_skip_local_credits", defaults.autoSkipLocalCredits),
-        segmentSources = PlaybackSegmentSourcePreferences(readSegmentOrder("intro"), readSegmentOrder("credits")),
-        autoNextAtFixedCredits = prefs.getBoolean("auto_next_at_fixed_credits", false),
+        segmentSources = PlaybackSegmentSourcePreferences(readSegmentDisabled("intro"), readSegmentDisabled("credits")),
+        introMode = mode("segment_intro_mode", if (legacyIntro) PlaybackSegmentMode.Auto else defaults.introMode),
+        episodeCreditsMode = mode("segment_episode_credits_mode", defaults.episodeCreditsMode),
+        autoplayNextEpisode = (prefs.all["autoplay_next_episode"] as? Boolean) ?: defaults.autoplayNextEpisode,
+        movieCreditsPrompt = (prefs.all["segment_movie_credits_prompt"] as? Boolean) ?: defaults.movieCreditsPrompt,
         allowDisplayModeSwitch = prefs.getBoolean("allow_display_mode_switch", defaults.allowDisplayModeSwitch),
         hud = PlaybackHudPreferences(
             resolution = prefs.getBoolean("hud_resolution", defaults.hud.resolution),
@@ -122,9 +128,13 @@ internal class PlaybackSettings(context: Context) {
         val creditsOrder = sanitized.segmentSources.credits
         prefs.edit().putInt("seek_seconds", sanitized.seekStepSeconds).putInt("hide_seconds", sanitized.hideAfterSeconds)
             .putBoolean("remaining_time", sanitized.showRemainingTime).putInt("cache_mib", sanitized.cacheSize.mib)
-            .putBoolean("auto_skip_local_intro", sanitized.autoSkipLocalIntro)
-            .putBoolean("auto_skip_local_credits", sanitized.autoSkipLocalCredits)
-            .putBoolean("auto_next_at_fixed_credits", sanitized.autoNextAtFixedCredits)
+            .putString("segment_intro_mode", sanitized.introMode.name)
+            .putString("segment_episode_credits_mode", sanitized.episodeCreditsMode.name)
+            .putBoolean("autoplay_next_episode", sanitized.autoplayNextEpisode)
+            .putBoolean("segment_movie_credits_prompt", sanitized.movieCreditsPrompt)
+            .remove("auto_skip_local_intro")
+            .remove("auto_skip_local_credits")
+            .remove("auto_next_at_fixed_credits")
             .putBoolean("allow_display_mode_switch", sanitized.allowDisplayModeSwitch)
             .putBoolean("hud_resolution", sanitized.hud.resolution)
             .putBoolean("hud_dynamic_range", sanitized.hud.dynamicRange)
@@ -135,8 +145,8 @@ internal class PlaybackSettings(context: Context) {
             .putString("caption_size", sanitized.captions.size.name)
             .putString("caption_position", sanitized.captions.position.name)
             .putString("caption_brightness", sanitized.captions.brightness.name)
-            .putString("segment_intro_order", introOrder.order.joinToString(",") { it.name })
-            .putString("segment_credits_order", creditsOrder.order.joinToString(",") { it.name })
+            .remove("segment_intro_order")
+            .remove("segment_credits_order")
             .putStringSet("segment_intro_disabled", introOrder.disabled.mapTo(HashSet()) { it.name })
             .putStringSet("segment_credits_disabled", creditsOrder.disabled.mapTo(HashSet()) { it.name })
             .putInt("next_preload_threshold_percent", preload.thresholdPercent)
@@ -145,11 +155,16 @@ internal class PlaybackSettings(context: Context) {
 
     fun reset() = update(defaults)
 
-    private fun readSegmentOrder(kind: String): PlaybackSegmentSourceOrder {
+    private fun mode(key: String, missing: PlaybackSegmentMode): PlaybackSegmentMode {
+        val stored = prefs.all[key] ?: return missing
+        return PlaybackSegmentMode.entries.firstOrNull { it.name == stored } ?: PlaybackSegmentMode.Prompt
+    }
+
+    private fun readSegmentDisabled(kind: String): PlaybackSegmentSourceOrder {
         val sources = PlaybackSegmentSource.entries
         fun source(name: String) = sources.firstOrNull { it.name == name }
-        val stored = prefs.getString("segment_${kind}_order", null)?.split(',').orEmpty().mapNotNull(::source).distinct()
+        // A previous preference changed display order, not the trust of a source.
         val disabled = prefs.getStringSet("segment_${kind}_disabled", null).orEmpty().mapNotNullTo(HashSet(), ::source)
-        return PlaybackSegmentSourceOrder(stored + sources.filterNot { it in stored }, disabled)
+        return PlaybackSegmentSourceOrder(disabled = disabled)
     }
 }

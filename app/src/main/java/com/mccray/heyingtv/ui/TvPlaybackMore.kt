@@ -48,227 +48,40 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.PlaybackOption
-import com.mccray.heyingtv.PlaybackSegmentKind
-import com.mccray.heyingtv.PlaybackSegmentMarks
-import com.mccray.heyingtv.PlaybackSegmentScope
-import com.mccray.heyingtv.PlaybackSegment
-import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.R
 
-internal const val MoreOptionSegments = "segments"
 internal const val MoreOptionVersions = "versions"
-
-private sealed interface MorePage {
-    data object Root : MorePage
-    data object Segments : MorePage
-    data object SegmentScope : MorePage
-    data class SegmentDetail(val kind: PlaybackSegmentKind) : MorePage
-    data class SegmentEdit(val kind: PlaybackSegmentKind) : MorePage
-    data class SegmentApply(val kind: PlaybackSegmentKind) : MorePage
-}
-
-private val moreMenuWidth = 328.dp
-private val moreSegmentsWidth = 388.dp
 
 @Composable
 internal fun PlaybackMorePopover(
-    showSegments: Boolean,
-    showVersions: Boolean,
-    segmentSummary: String?,
     selectedVersion: String?,
-    initialFocusId: String?,
-    marks: PlaybackSegmentMarks?,
-    resolved: PlaybackResolvedSegments,
-    scopes: List<PlaybackSegmentScope>,
-    selectedScope: PlaybackSegmentScope,
-    onSelectScope: (PlaybackSegmentScope) -> Unit,
-    durationMs: Long,
-    currentPosition: () -> Long,
-    saving: Boolean,
-    segmentNotice: String?,
-    autoSkipLocalIntro: Boolean,
-    onToggleAutoSkipIntro: () -> Unit,
-    autoSkipLocalCredits: Boolean,
-    onToggleAutoSkipCredits: () -> Unit,
-    onStartSegment: (PlaybackSegmentKind) -> Unit,
-    onEndSegment: (PlaybackSegmentKind) -> Unit,
-    onDeleteSegment: (PlaybackSegmentKind) -> Unit,
-    onSaveSegment: (PlaybackSegmentKind, PlaybackSegment) -> Unit,
-    onApplySegment: (PlaybackSegmentKind, PlaybackSegmentScope) -> Unit,
-    episodeDisabled: Set<PlaybackSegmentKind>,
-    onToggleEpisodeSkip: (PlaybackSegmentKind) -> Unit,
-    autoNextAtFixedCredits: Boolean,
-    onToggleAutoNextAtFixedCredits: () -> Unit,
-    onClearSegmentNotice: () -> Unit,
     onVersions: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var page by remember { mutableStateOf<MorePage>(MorePage.Root) }
-    var rootFocusId by remember(initialFocusId) { mutableStateOf(initialFocusId) }
-    var segmentReturnTo by remember { mutableStateOf<PlaybackSegmentKind?>(null) }
-    var returnToScope by remember { mutableStateOf(false) }
-    var detailReturnTo by remember { mutableStateOf<String?>(null) }
-    var dismissed by remember { mutableStateOf(false) }
-    val closeAll by rememberUpdatedState(onDismiss)
-
-    fun dismissPopup() {
-        if (!dismissed) {
-            dismissed = true
-            closeAll()
-        }
-    }
-
-    fun stepBack() {
-        when (val current = page) {
-            is MorePage.SegmentEdit -> {
-                detailReturnTo = "edit"
-                page = MorePage.SegmentDetail(current.kind)
-            }
-            is MorePage.SegmentApply -> {
-                detailReturnTo = "apply"
-                page = MorePage.SegmentDetail(current.kind)
-            }
-            MorePage.SegmentScope -> {
-                returnToScope = true
-                page = MorePage.Segments
-            }
-            is MorePage.SegmentDetail -> {
-                onClearSegmentNotice()
-                segmentReturnTo = current.kind
-                page = MorePage.Segments
-            }
-            MorePage.Segments -> {
-                onClearSegmentNotice()
-                segmentReturnTo = null
-                rootFocusId = MoreOptionSegments
-                page = MorePage.Root
-            }
-            MorePage.Root -> dismissPopup()
-        }
-    }
-
-    LaunchedEffect(showSegments, showVersions) {
-        if (!showSegments && page != MorePage.Root) {
-            onClearSegmentNotice()
-            segmentReturnTo = null
-            returnToScope = false
-            if (showVersions) {
-                rootFocusId = MoreOptionVersions
-                page = MorePage.Root
-            } else {
-                dismissPopup()
-            }
-        }
-    }
-
-    val options = buildList {
-        if (showSegments) {
-            add(PlaybackOption(MoreOptionSegments, stringResource(R.string.segments_title), detail = segmentSummary))
-        }
-        if (showVersions) {
-            add(PlaybackOption(MoreOptionVersions, stringResource(R.string.tv_playback_versions), detail = selectedVersion))
-        }
-    }
-    val icons = mapOf(
-        MoreOptionSegments to painterResource(R.drawable.ic_playback_segments),
-        MoreOptionVersions to painterResource(R.drawable.ic_playback_versions),
-    )
-
     PlaybackMenuPopup(
-        preferredWidth = if (page == MorePage.Root) moreMenuWidth else moreSegmentsWidth,
+        preferredWidth = 328.dp,
         maxHeight = 468.dp,
         dockToEnd = true,
-        onDismiss = ::stepBack,
+        onDismiss = onDismiss,
         onKeyEvent = { event ->
             if (event.direction) {
-                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && event.key == Key.DirectionLeft) {
-                    stepBack()
-                }
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 &&
+                    event.key == Key.DirectionLeft) onDismiss()
                 true
             } else event.confirmation
         },
     ) {
-        when (val current = page) {
-            MorePage.Root -> MoreRootContent(
-                options = options,
-                icons = icons,
-                initialFocusId = rootFocusId,
-                onSelect = { id ->
-                    when (id) {
-                        MoreOptionSegments -> {
-                            onClearSegmentNotice()
-                            rootFocusId = MoreOptionSegments
-                            segmentReturnTo = null
-                            returnToScope = false
-                            page = MorePage.Segments
-                        }
-                        MoreOptionVersions -> {
-                            rootFocusId = MoreOptionVersions
-                            onVersions()
-                        }
-                    }
-                },
-                onClose = ::dismissPopup,
-            )
-            MorePage.Segments, MorePage.SegmentScope, is MorePage.SegmentDetail,
-            is MorePage.SegmentEdit, is MorePage.SegmentApply -> PlaybackSegmentsMenuContent(
-                marks = marks,
-                resolved = resolved,
-                scopes = scopes,
-                selectedScope = selectedScope,
-                pickingScope = current == MorePage.SegmentScope,
-                returnToScope = returnToScope,
-                onOpenScope = { page = MorePage.SegmentScope },
-                onSelectScope = {
-                    onSelectScope(it)
-                    stepBack()
-                },
-                durationMs = durationMs,
-                currentPosition = currentPosition,
-                detail = when (current) {
-                    is MorePage.SegmentDetail -> current.kind
-                    is MorePage.SegmentEdit -> current.kind
-                    is MorePage.SegmentApply -> current.kind
-                    else -> null
-                },
-                editing = current is MorePage.SegmentEdit,
-                applying = current is MorePage.SegmentApply,
-                detailReturnTo = detailReturnTo,
-                onEdit = { page = MorePage.SegmentEdit(it) },
-                onOpenApply = { page = MorePage.SegmentApply(it) },
-                onSave = { kind, range ->
-                    onSaveSegment(kind, range)
-                    detailReturnTo = "edit"
-                    page = MorePage.SegmentDetail(kind)
-                },
-                onApply = { kind, scope ->
-                    onApplySegment(kind, scope)
-                    detailReturnTo = "apply"
-                    page = MorePage.SegmentDetail(kind)
-                },
-                episodeDisabled = episodeDisabled,
-                onToggleEpisodeSkip = onToggleEpisodeSkip,
-                autoNextAtFixedCredits = autoNextAtFixedCredits,
-                onToggleAutoNextAtFixedCredits = onToggleAutoNextAtFixedCredits,
-                returnTo = segmentReturnTo,
-                saving = saving,
-                notice = segmentNotice,
-                autoSkipLocalIntro = autoSkipLocalIntro,
-                onToggleAutoSkipIntro = onToggleAutoSkipIntro,
-                autoSkipLocalCredits = autoSkipLocalCredits,
-                onToggleAutoSkipCredits = onToggleAutoSkipCredits,
-                onDetail = { kind ->
-                    onClearSegmentNotice()
-                    returnToScope = false
-                    detailReturnTo = null
-                    page = MorePage.SegmentDetail(kind)
-                },
-                onStart = onStartSegment,
-                onEnd = onEndSegment,
-                onDelete = onDeleteSegment,
-                onBack = ::stepBack,
-            )
-        }
+        MoreRootContent(
+            options = listOf(PlaybackOption(
+                MoreOptionVersions,
+                stringResource(R.string.tv_playback_versions),
+                detail = selectedVersion,
+            )),
+            icons = mapOf(MoreOptionVersions to painterResource(R.drawable.ic_playback_versions)),
+            initialFocusId = MoreOptionVersions,
+            onSelect = { onVersions() },
+            onClose = onDismiss,
+        )
     }
 }
 

@@ -37,8 +37,9 @@ class PlaybackSegmentProvidersTest {
                 """[${stamp(80000, null)}]""")))
             val data = providers(server).lookup(PlaybackSegmentSource.TheIntroDb, tv)
             assertEquals(listOf(PlaybackSegment(0, 10_000), PlaybackSegment(20_000, 30_000)), data.intro!!.segments)
-            assertEquals(listOf(PlaybackSegment(80_000, 100_000)), data.credits!!.segments)
+            assertEquals(listOf(PlaybackSegment(80_000, toEnd = true)), data.credits!!.segments)
             assertTrue(data.credits!!.allowsAutoSkip)
+            assertTrue(data.credits!!.allowsPrompt)
         }
     }
 
@@ -64,6 +65,7 @@ class PlaybackSegmentProvidersTest {
                 server.enqueue(ok(theIntro("""[${stamp(0, 20000)}]""").replace("\"group_duration_ms\":100000", "\"group_duration_ms\":$duration")))
                 val result = provider.lookup(PlaybackSegmentSource.TheIntroDb, tv)
                 assertFalse(result.intro!!.allowsAutoSkip)
+                assertFalse(result.intro!!.allowsPrompt)
                 assertEquals(PlaybackSegmentStatus.Unverified, result.status)
             }
             server.enqueue(ok(theIntro("""[${stamp(0, 20000)}]""").replace("0.95", "0.7")))
@@ -85,6 +87,7 @@ class PlaybackSegmentProvidersTest {
             val result = provider.lookup(PlaybackSegmentSource.TheIntroDb, defaultOrder.copy(ids = tv.ids.copy(tvdb = null)))
             assertEquals("/v4/media?tmdb_id=456&season=1&episode=2&duration_ms=100000&details=true&merge_unknown=false", server.takeRequest().path)
             assertFalse(result.intro!!.allowsAutoSkip)
+            assertFalse(result.intro!!.allowsPrompt)
             server.enqueue(ok(theIntro("""[${stamp(0, 20000)}]""")))
             provider.lookup(PlaybackSegmentSource.TheIntroDb, defaultOrder.copy(ids = PlaybackSegmentIds(imdb = "tt1234567")))
             assertTrue(server.takeRequest().path!!.startsWith("/v4/media?imdb_id=tt1234567&season=1&episode=2&"))
@@ -98,10 +101,12 @@ class PlaybackSegmentProvidersTest {
             val episode = provider.lookup(PlaybackSegmentSource.IntroDb, tv)
             assertEquals("/segments?imdb_id=tt1234567&season=1&episode=2", server.takeRequest().path)
             assertFalse(episode.intro!!.allowsAutoSkip)
+            assertFalse(episode.intro!!.allowsPrompt)
             server.enqueue(ok(intro(movie = true)))
             val film = provider.lookup(PlaybackSegmentSource.IntroDb, movie)
             assertEquals("/segments?imdb_id=tt1234567&is_movie=true", server.takeRequest().path)
             assertFalse(film.intro!!.allowsAutoSkip)
+            assertFalse(film.intro!!.allowsPrompt)
             assertEquals(PlaybackSegmentStatus.Unverified, film.status)
         }
     }
@@ -112,7 +117,8 @@ class PlaybackSegmentProvidersTest {
             val result = providers(server).lookup(PlaybackSegmentSource.IntroDb, movie)
             assertEquals(listOf(PlaybackSegment(60_000, 75_000), PlaybackSegment(85_000, 100_000)), result.credits!!.segments)
             assertFalse(result.credits!!.allowsAutoSkip)
-            assertFalse(result.credits!!.advanceAtEnd)
+            assertFalse(result.credits!!.allowsPrompt)
+            assertTrue(result.credits!!.segments.none { it.toEnd })
         }
     }
 
@@ -182,9 +188,59 @@ class PlaybackSegmentProvidersTest {
             val result = provider.lookup(PlaybackSegmentSource.IntroDb, tv)
             assertTrue(result.intro!!.noSegment)
             assertFalse(result.intro!!.allowsAutoSkip)
+            assertFalse(result.intro!!.allowsPrompt)
             assertNull(result.credits)
             server.enqueue(ok(intro().replace("\"episode\":2", "\"episode\":3")))
             assertNull(provider.lookup(PlaybackSegmentSource.IntroDb, tv).intro)
+        }
+    }
+
+    @Test fun splitCreditsKeepProgrammeGapsAndOnlyTheRawLastSegmentCanBeTerminal() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = providers(server)
+            listOf<Long?>(null, 100_000).forEach { end ->
+                server.enqueue(ok(theIntro("[]", """[${stamp(60000, 70000)},${stamp(85000, end)}]""")))
+                val credits = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
+                assertEquals(listOf(PlaybackSegment(60_000, 70_000),
+                    PlaybackSegment(85_000, toEnd = true)), credits.segments)
+                assertTrue(credits.allowsAutoSkip)
+                assertTrue(credits.allowsPrompt)
+            }
+            server.enqueue(ok(theIntro("[]", """[${stamp(60000, 70000)},${stamp(85000, 95000)}]""")))
+            val bounded = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
+            assertEquals(listOf(PlaybackSegment(60_000, 70_000), PlaybackSegment(85_000, 95_000)), bounded.segments)
+            assertTrue(bounded.allowsAutoSkip)
+            server.enqueue(ok(theIntro("[]", """[${stamp(60000, null)},${stamp(85000, 95000)}]""")))
+            val ambiguous = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
+            assertEquals(listOf(PlaybackSegment(60_000), PlaybackSegment(85_000, 95_000)), ambiguous.segments)
+            assertFalse(ambiguous.allowsAutoSkip)
+            assertFalse(ambiguous.allowsPrompt)
+            server.enqueue(ok(theIntro("[]", """[${stamp(80000, null)}]""").replace("0.95", "0.7")))
+            val lowConsensus = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
+            assertEquals(listOf(PlaybackSegment(80_000)), lowConsensus.segments)
+            assertFalse(lowConsensus.allowsAutoSkip)
+            assertFalse(lowConsensus.allowsPrompt)
+        }
+    }
+
+    @Test fun unverifiedCreditsStayPanelOnlyAndMoviesRequireExplicitEndpoints() = runBlocking {
+        MockWebServer().use { server ->
+            val provider = providers(server)
+            server.enqueue(ok(theIntro("[]", """[${stamp(80000, null)}]""")
+                .replace("\"group_duration_ms\":100000", "\"group_duration_ms\":200000")))
+            val unverified = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
+            assertEquals(listOf(PlaybackSegment(80_000)), unverified.segments)
+            assertFalse(unverified.allowsAutoSkip)
+            assertFalse(unverified.allowsPrompt)
+            listOf<Long?>(null, 100_000).forEach { end ->
+                val response = """{"tvdb_id":123,"type":"movie","group_duration_ms":100000,
+                    "credits":[${stamp(80000, end)}]}"""
+                server.enqueue(ok(response))
+                val credits = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, movie).credits)
+                assertEquals(listOf(PlaybackSegment(80_000, end)), credits.segments)
+                assertEquals(end != null, credits.allowsAutoSkip)
+                assertEquals(end != null, credits.allowsPrompt)
+            }
         }
     }
 

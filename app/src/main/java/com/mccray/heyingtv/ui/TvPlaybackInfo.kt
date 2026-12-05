@@ -37,6 +37,7 @@ import androidx.tv.material3.Text
 import com.mccray.heyingtv.EmbyMethod
 import com.mccray.heyingtv.EmbyStream
 import com.mccray.heyingtv.PlaybackCacheInfo
+import com.mccray.heyingtv.PlaybackColdStart
 import com.mccray.heyingtv.PlaybackDiskStatus
 import com.mccray.heyingtv.PlayerDiagnostics
 import com.mccray.heyingtv.R
@@ -321,6 +322,14 @@ private fun PlaybackQualityInfo(diagnostics: PlayerDiagnostics, numbers: NumberF
             },
         )
         if (metrics != null) {
+            metrics.coldStart?.let { reason ->
+                InfoRow(R.string.playback_info_cold_start, stringResource(when (reason) {
+                    PlaybackColdStart.NoWarmSource -> R.string.playback_info_cold_no_warm_source
+                    PlaybackColdStart.RulesChanged -> R.string.playback_info_cold_rules_changed
+                    PlaybackColdStart.ExternalSubtitle -> R.string.playback_info_cold_sidecar
+                    PlaybackColdStart.IntroUnconfirmed -> R.string.playback_info_cold_intro_unconfirmed
+                }))
+            }
             @Composable fun timingRow(label: Int, ms: Long?) {
                 if (ms != null) InfoRow(label, stringResource(R.string.playback_info_ms, numbers.format(ms)))
             }

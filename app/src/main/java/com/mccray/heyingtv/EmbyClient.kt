@@ -78,6 +78,7 @@ internal class EmbyStream(
     internal val preloadEligible: Boolean = false,
     internal val sourceItemId: String? = null,
     internal val sourceDurationMs: Long = 0,
+    internal val sourceSegments: PlaybackSegmentData? = null,
 )
 
 /** Passwords are only sent during login; session tokens are never added to our URLs or errors. */
@@ -689,7 +690,11 @@ internal class EmbyClient private constructor(
             offers.add(EmbyOffer(id, label, EmbyStream(item, method, url, hls, sourceVideo,
                 item.positionMs.coerceAtLeast(0), id, session, source.stringOrNull("LiveStreamId"),
                 audioIndex, tracks, choice, cacheKey, preloadEligible, sourceItemId = source.stringOrNull("ItemId"),
-                sourceDurationMs = source.optLong("RunTimeTicks").coerceAtLeast(0) / 10_000), null))
+                sourceDurationMs = source.optLong("RunTimeTicks").coerceAtLeast(0) / 10_000,
+                sourceSegments = source.optJSONArray("Chapters")?.let {
+                    parseEmbySegments(it, isEpisode = item.kind == EmbyKind.EPISODE)
+                        .takeIf { data -> data.intro != null || data.credits != null }
+                }), null))
         }
         revision?.cancel()
         if (offers.isEmpty()) throw EmbyException(if (sourceId == null) "没有匹配的媒体版本" else "所选媒体版本已不可用。")
@@ -715,7 +720,7 @@ internal class EmbyClient private constructor(
             offers[index] = offer.copy(stream = EmbyStream(stream.item, stream.method, stream.url, true, stream.sourceVideo,
                 stream.startPositionMs, stream.sourceId, stream.playSessionId, stream.liveStreamId,
                 stream.audioStreamIndex, stream.tracks, stream.choice, stream.diskCacheKey, stream.preloadEligible,
-                stream.sourceItemId, stream.sourceDurationMs))
+                stream.sourceItemId, stream.sourceDurationMs, stream.sourceSegments))
         }
         if (preferredSourceId != null) {
             val preferred = offers.indexOfFirst { it.sourceId == preferredSourceId }

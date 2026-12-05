@@ -12,6 +12,8 @@ internal data class PlaybackRun(
     val segmentSeed: PlaybackSegmentSeed? = null,
     val timing: PlaybackTiming? = null,
     val trackIntent: PlaybackTrackIntent? = null,
+    val segmentReturn: PlaybackSegmentReturn? = null,
+    val restoredRange: PlaybackSegment? = null,
 ) {
     val seekThumbnailItemId: String?
         get() {
@@ -46,21 +48,23 @@ internal data class PlaybackStartupPlan(
     val seed: PlaybackSegmentSeed? = null,
 )
 
-/** A version-scoped marker supplies the initial position even when the STRM has no runtime. */
+/** A warmed bypass is provisional until the actual player timeline confirms the same cut. */
 internal data class PlaybackStartupIntro(
     val range: PlaybackSegment,
     private val referenceDurationMs: Long,
     private val segmentRevision: Int,
     private val segmentSources: PlaybackSegmentSourcePreferences,
+    private val source: PlaybackSegmentSource = PlaybackSegmentSource.Episode,
 ) {
     val endMs: Long = requireNotNull(range.endMs)
 
     fun confirm(durationMs: Long, seekable: Boolean, positionMs: Long, revision: Int,
-        autoSkipIntro: Boolean, sources: PlaybackSegmentSourcePreferences,
+        introMode: PlaybackSegmentMode, sources: PlaybackSegmentSourcePreferences,
     ): PlaybackSegment? = range.takeIf {
-        seekable && positionMs >= endMs && autoSkipIntro && revision == segmentRevision &&
-            sources == segmentSources && (durationMs <= 0 ||
-                endMs < durationMs && (referenceDurationMs <= 0 || referenceDurationMs == durationMs))
+        seekable && positionMs in endMs until durationMs && introMode == PlaybackSegmentMode.Auto &&
+            revision == segmentRevision && sources == segmentSources && referenceDurationMs > 0 &&
+            (if (source == PlaybackSegmentSource.Emby) kotlin.math.abs(durationMs - referenceDurationMs) <= 1_000
+            else durationMs == referenceDurationMs)
     }
 }
 
@@ -72,3 +76,20 @@ internal data class PlaybackCheckpoint(
     val method: EmbyMethod,
     val choice: EmbyTrackChoice,
 )
+
+internal data class PlaybackSegmentReturn(
+    val itemId: String,
+    val checkpoint: PlaybackCheckpoint,
+    val range: PlaybackSegment,
+)
+
+/** Belongs to the episode transition, not to any decoder used to play the successor. */
+internal class PlaybackSegmentReturnWindow {
+    private var deadlineMs: Long? = null
+
+    fun onReady(nowMs: Long) {
+        if (deadlineMs == null) deadlineMs = nowMs + 8_000
+    }
+
+    fun remainingMs(nowMs: Long): Long = deadlineMs?.let { (it - nowMs).coerceAtLeast(0) } ?: 0
+}

@@ -20,11 +20,36 @@ internal data class PlaybackSegmentMetadata(
         if (item.kind == EmbyKind.MOVIE || episode != null) PlaybackSegmentLookup(it, durationMs, episode) else null
     }
 
-    fun embyFor(durationMs: Long): PlaybackSegmentData {
-        if (embyDurationMs <= 0 || kotlin.math.abs(durationMs - embyDurationMs) <= 1_000) return emby
-        if (emby.intro == null && emby.credits == null) return emby
-        return PlaybackSegmentData(status = PlaybackSegmentStatus.Unverified)
-    }
+    fun embyFor(durationMs: Long): PlaybackSegmentData = emby.forEmbyDuration(embyDurationMs, durationMs)
+}
+
+/** PlaybackInfo chapters come from the selected MediaSourceId, not the item's default cut. */
+internal fun EmbyStream.negotiatedSegments(
+    durationMs: Long, declaredDurationMs: Long = sourceDurationMs,
+): PlaybackSegmentData? = sourceSegments?.forEmbyDuration(declaredDurationMs, durationMs)
+
+// A metadata fetch may supply a missing kind; never splice ranges or discard a verified negotiation.
+internal fun negotiatedAndDiscoveredSegments(
+    negotiated: PlaybackSegmentData?, discovered: PlaybackSegmentData?,
+): PlaybackSegmentData? {
+    if (negotiated == null) return discovered
+    if (discovered == null) return negotiated
+    fun choose(kind: PlaybackSegmentKind): PlaybackSegmentCandidate? =
+        negotiated[kind]?.takeIf { it.allowsPrompt } ?: discovered[kind] ?: negotiated[kind]
+    val intro = choose(PlaybackSegmentKind.Intro)
+    val credits = choose(PlaybackSegmentKind.Credits)
+    val status = if (intro?.allowsPrompt == true || credits?.allowsPrompt == true) PlaybackSegmentStatus.NoData
+        else discovered.status
+    return PlaybackSegmentData(intro, credits, status)
+}
+
+private fun PlaybackSegmentData.forEmbyDuration(declared: Long, actual: Long): PlaybackSegmentData {
+    if (intro == null && credits == null || actual > 0 && declared > 0 && kotlin.math.abs(actual - declared) <= 1_000) return this
+    return copy(
+        intro = intro?.copy(allowsAutoSkip = false, allowsPrompt = false),
+        credits = credits?.copy(allowsAutoSkip = false, allowsPrompt = false),
+        status = PlaybackSegmentStatus.Unverified,
+    )
 }
 
 internal class PlaybackSegmentDiscovery(private val providers: PlaybackSegmentProviders = PlaybackSegmentProviders()) {
@@ -45,9 +70,14 @@ internal class PlaybackSegmentDiscovery(private val providers: PlaybackSegmentPr
         val resolved = item.withSegmentIdentity(raw)
         val series = async { resolved.seriesId?.takeIf { externalEnabled && item.kind == EmbyKind.EPISODE }
             ?.let { fetch(it, chapters = false) } }
-        val linked = if (embyEnabled && raw.sourceChapters(stream.sourceId) == null) {
+        val selected = raw.mediaSource(stream.sourceId)
+        val sourceChapters = selected?.optJSONArray("Chapters")
+        val linked = if (embyEnabled && sourceChapters == null) {
             stream.sourceItemId?.takeUnless { it == item.id }?.let { fetch(it, chapters = true) }
         } else null
+        val linkedSource = linked?.mediaSource(stream.sourceId)
+        val linkedSingleSource = linked?.takeIf { it.matchesSingleSource(stream.sourceId) }
+        val singleSource = raw.takeIf { sourceCount == 1 && it.matchesSingleSource(stream.sourceId) }
         val parent = series.await()
         val ids = when {
             !externalEnabled -> null
@@ -56,44 +86,44 @@ internal class PlaybackSegmentDiscovery(private val providers: PlaybackSegmentPr
         }
         val episode = if (resolved.kind == EmbyKind.EPISODE && parent != null) segmentEpisode(raw, parent, resolved) else null
         val chapters = if (!embyEnabled) PlaybackSegmentData() else {
-            val primary = raw.sourceChapters(stream.sourceId) ?: linked?.let { linkedItem ->
-                linkedItem.sourceChapters(stream.sourceId) ?: linkedItem.optJSONArray("Chapters")
-                    ?.takeIf { linkedItem.matchesSingleSource(stream.sourceId) }
-            } ?: raw.optJSONArray("Chapters")?.takeIf { sourceCount == 1 && raw.matchesSingleSource(stream.sourceId) }
-            parseEmbySegments(primary)
+            val primary = sourceChapters ?: linkedSource?.optJSONArray("Chapters") ?:
+                linkedSingleSource?.optJSONArray("Chapters") ?: singleSource?.optJSONArray("Chapters")
+            parseEmbySegments(primary, isEpisode = resolved.kind == EmbyKind.EPISODE)
         }
+        val selectedDuration = selected?.runtimeMs() ?: linkedSource?.runtimeMs() ?:
+            linkedSingleSource?.runtimeMs() ?: singleSource?.runtimeMs() ?: stream.sourceDurationMs
         PlaybackSegmentMetadata(resolved, ids, episode, chapters,
             unavailable = externalEnabled && resolved.seriesId != null && resolved.kind == EmbyKind.EPISODE && parent == null,
-            embyDurationMs = stream.sourceDurationMs,
-            ambiguousCut = externalEnabled && raw.ambiguousCut(stream.sourceId, stream.sourceDurationMs, sourceCount))
+            embyDurationMs = selectedDuration,
+            ambiguousCut = externalEnabled && raw.ambiguousCut(stream.sourceId, selectedDuration, sourceCount))
     }
 
     suspend fun external(source: PlaybackSegmentSource, metadata: PlaybackSegmentMetadata, durationMs: Long): PlaybackSegmentData {
         val lookup = metadata.lookup(durationMs) ?: return PlaybackSegmentData(status = if (metadata.unavailable)
             PlaybackSegmentStatus.Unavailable else PlaybackSegmentStatus.MissingIdentity)
         val result = providers.lookup(source, lookup)
-        if (!metadata.ambiguousCut || result.intro?.allowsAutoSkip != true && result.credits?.allowsAutoSkip != true) {
-            return result
-        }
-        return result.copy(intro = result.intro?.copy(allowsAutoSkip = false),
-            credits = result.credits?.copy(allowsAutoSkip = false), status = PlaybackSegmentStatus.Unverified)
+        if (!metadata.ambiguousCut) return result
+        return result.copy(intro = result.intro?.copy(allowsAutoSkip = false, allowsPrompt = false),
+            credits = result.credits?.copy(allowsAutoSkip = false, allowsPrompt = false),
+            status = PlaybackSegmentStatus.Unverified)
     }
 }
 
 private fun JSONObject.ambiguousCut(selectedId: String, selectedDuration: Long, sourceCount: Int): Boolean {
     val sources = optJSONArray("MediaSources")
-    if (sourceCount <= 1 && (sources?.length() ?: 0) <= 1) return false
-    if (sources == null || selectedDuration <= 0) return true
-    val alternatives = HashSet<String>()
+    if (sources == null || sources.length() == 0) return sourceCount > 1
+    if (sourceCount <= 1 && sources.length() == 1) return sources.optJSONObject(0)?.optString("Id") != selectedId
+    if (selectedDuration <= 0) return true
+    val seen = HashSet<String>()
     for (i in 0 until sources.length()) {
         val source = sources.optJSONObject(i) ?: return true
         val id = source.optString("Id").takeIf(String::isNotBlank) ?: return true
-        if (id == selectedId || !alternatives.add(id)) continue
+        if (!seen.add(id) || id == selectedId) continue
         val duration = source.optLong("RunTimeTicks") / 10_000
         // The external match knows the runtime group, not which of two similarly long cuts is playing.
         if (duration <= 0 || kotlin.math.abs(selectedDuration - duration) <= minOf(30_000L, selectedDuration / 50)) return true
     }
-    return alternatives.size < sourceCount - 1
+    return selectedId !in seen || seen.size < sourceCount
 }
 
 private fun EmbyItem.withSegmentIdentity(raw: JSONObject): EmbyItem = if (kind != EmbyKind.EPISODE) this else copy(
@@ -130,11 +160,13 @@ private fun segmentEpisode(raw: JSONObject, parent: JSONObject, item: EmbyItem):
     return PlaybackSegmentEpisode(season, episode, tvdbEpisode, mapping?.takeUnless { it == "default" }, mapping == "default")
 }
 
-private fun JSONObject.sourceChapters(sourceId: String): JSONArray? {
+private fun JSONObject.runtimeMs(): Long? = (optLong("RunTimeTicks") / 10_000).takeIf { it > 0 }
+
+private fun JSONObject.mediaSource(sourceId: String): JSONObject? {
     val sources = optJSONArray("MediaSources") ?: return null
     for (i in 0 until sources.length()) {
         val row = sources.optJSONObject(i) ?: continue
-        if (row.optString("Id") == sourceId) return row.optJSONArray("Chapters")
+        if (row.optString("Id") == sourceId) return row
     }
     return null
 }
@@ -146,7 +178,7 @@ private fun JSONObject.matchesSingleSource(sourceId: String): Boolean {
     return sources.length() == 1 && only.optString("Id") == sourceId
 }
 
-internal fun parseEmbySegments(chapters: JSONArray?): PlaybackSegmentData {
+internal fun parseEmbySegments(chapters: JSONArray?, isEpisode: Boolean): PlaybackSegmentData {
     if (chapters == null) return PlaybackSegmentData()
     val markers = (0 until chapters.length()).mapNotNull { index ->
         val raw = chapters.optJSONObject(index) ?: return@mapNotNull null
@@ -160,6 +192,7 @@ internal fun parseEmbySegments(chapters: JSONArray?): PlaybackSegmentData {
     var open: Long? = null
     var duplicateStart = false
     var creditStart: Long? = null
+    var duplicateCredits = false
     for ((type, time) in markers) when (type) {
         "IntroStart" -> if (open == null) open = time else duplicateStart = true
         "IntroEnd" -> {
@@ -167,10 +200,14 @@ internal fun parseEmbySegments(chapters: JSONArray?): PlaybackSegmentData {
             open = null
             duplicateStart = false
         }
-        "CreditsStart" -> if (creditStart == null) creditStart = time
+        "CreditsStart" -> if (creditStart == null) creditStart = time else duplicateCredits = true
     }
     return PlaybackSegmentData(
         intro = intro.takeIf { it.isNotEmpty() }?.let { PlaybackSegmentCandidate(it, allowsAutoSkip = true) },
-        credits = creditStart?.let { PlaybackSegmentCandidate(listOf(PlaybackSegment(it))) },
+        credits = creditStart?.let {
+            val trusted = isEpisode && !duplicateCredits
+            PlaybackSegmentCandidate(listOf(PlaybackSegment(it, toEnd = trusted)),
+                allowsAutoSkip = trusted, allowsPrompt = trusted)
+        },
     )
 }

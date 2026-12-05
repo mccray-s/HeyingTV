@@ -12,184 +12,162 @@ class PlaybackSegmentPolicyTest {
     private val marks = resolved(PlaybackSegmentMarks(intro, credits))
 
     private fun resolved(local: PlaybackSegmentMarks) = resolvePlaybackSegments(400_000,
-        PlaybackSegmentRules(episode = local), emptyMap(), PlaybackSegmentSourcePreferences())
+        PlaybackSegmentRules(episode = local), emptyMap(), PlaybackSegmentSourcePreferences(), isEpisode = true)
 
-    @Test fun savedRangesStopAtTheExactEndAndLeaveTheFollowingScene() {
-        assertNull(marks.actionAt(17_999, true))
-        assertEquals(PlaybackSegmentCue.SkipIntro, marks.actionAt(18_000, true)?.cue)
-        assertNull(marks.actionAt(42_000, true))
-        assertEquals(PlaybackSegmentCue.SkipCredits, marks.actionAt(364_999, true)?.cue)
-        assertNull(marks.actionAt(365_000, true))
+    @Test fun boundedRangesStopAtTheExactEndAndNeverAdvanceEvenAtFileEnd() {
+        assertNull(marks.actionAt(17_999, true, true, true))
+        assertEquals(PlaybackSegmentCue.SkipIntro, marks.actionAt(18_000, true, true, true)?.cue)
+        assertNull(marks.actionAt(42_000, true, true, true))
+        assertEquals(PlaybackSegmentCue.SkipCredits, marks.actionAt(364_999, true, true, true)?.cue)
+        assertNull(marks.actionAt(365_000, true, true, true))
+        val bounded = resolved(PlaybackSegmentMarks(credits = PlaybackSegment(340_000, 400_000)))
+        assertEquals(PlaybackSegmentCue.SkipCredits, bounded.actionAt(350_000, true, true, true)?.cue)
+        assertNull(bounded.terminalCredits())
     }
 
-    @Test fun startOnlyCreditsOfferAdvanceButNeverAnInferredSeek() {
+    @Test fun draftsNeverOfferAnActionAndUnknownDurationNeverExecutes() {
         val draft = resolved(PlaybackSegmentMarks(intro = intro.copy(endMs = null), credits = credits.copy(endMs = null)))
-        assertNull(draft.actionAt(19_000, true))
-        assertNull(draft.actionAt(339_999, true))
-        val action = requireNotNull(draft.actionAt(340_000, true))
-        assertEquals(PlaybackSegmentCue.NextEpisode, action.cue)
-        assertFalse(PlaybackSegmentPass().shouldSkip(action, enabled = true, playing = true))
-        assertNull(draft.actionAt(341_000, false))
+        assertNull(draft.actionAt(340_000, true, true, true))
+        val unknown = resolvePlaybackSegments(0, PlaybackSegmentRules(episode = PlaybackSegmentMarks(intro)),
+            emptyMap(), PlaybackSegmentSourcePreferences())
+        assertNull(unknown.actionAt(20_000, true, true, true))
     }
 
-    @Test fun autoIntroRespectsPauseAndDoesNotRepeatAfterUndoButWorksInAReopenedEpisode() {
+    @Test fun terminalCreditsAdvanceOnlyWithAutoplayAndAPlayableSuccessor() {
+        val terminal = resolved(PlaybackSegmentMarks(credits = PlaybackSegment(340_000, toEnd = true)))
+        assertEquals(PlaybackSegment(340_000, 400_000, toEnd = true), terminal.terminalCredits())
+        assertEquals(PlaybackSegmentCue.NextEpisode, terminal.actionAt(350_000, true, true, true)?.cue)
+        assertEquals(PlaybackSegmentCue.FinishEpisode, terminal.actionAt(350_000, true, false, true)?.cue)
+        assertEquals(PlaybackSegmentCue.FinishEpisode, terminal.actionAt(350_000, true, true, false)?.cue)
+        assertNull(terminal.actionAt(400_000, true, true, true))
+        assertNull(terminal.actionAt(350_000, false, true, true))
+    }
+
+    @Test fun multipleCreditsPreserveGapsAndDoNotShortenPreparation() {
+        val final = PlaybackSegment(392_000, 400_000, toEnd = true)
+        val ranges = PlaybackResolvedSegments(credits = PlaybackResolvedSegment(PlaybackSegmentSource.TheIntroDb,
+            PlaybackSegmentCandidate(listOf(credits, final), allowsAutoSkip = true)))
+        assertNull(ranges.terminalCredits())
+        assertEquals(PlaybackSegmentCue.SkipCredits, ranges.actionAt(350_000, true, true, true)?.cue)
+        assertNull(ranges.actionAt(380_000, true, true, true))
+        assertEquals(PlaybackSegmentCue.NextEpisode, ranges.actionAt(393_000, true, true, true)?.cue)
         val pass = PlaybackSegmentPass()
-        val action = requireNotNull(marks.actionAt(20_000, true))
-        assertFalse(pass.shouldSkip(action, enabled = false, playing = true))
-        assertFalse(pass.shouldSkip(action, enabled = true, playing = false))
-        assertTrue(pass.shouldSkip(action, enabled = true, playing = true))
-        pass.suppress(action.range)
-        assertFalse(pass.shouldSkip(action, enabled = true, playing = true))
-        assertTrue(PlaybackSegmentPass().shouldSkip(action, enabled = true, playing = true))
+        pass.suppress(credits)
+        assertFalse(pass.canSkip(credits, true, true))
+        assertTrue(pass.canSkip(final, true, true))
     }
 
-    @Test fun lateOverlappingIntroDoesNotJumpAgainAfterDirectStartup() {
+    @Test fun suppressionCoversLateOverlappingRevisionsButNotIndependentRanges() {
         val pass = PlaybackSegmentPass()
-        pass.suppressStartupIntro(PlaybackSegment(0, 141_000))
-        val revised = PlaybackSegmentAction(PlaybackSegmentCue.SkipIntro, PlaybackSegmentKind.Intro,
-            PlaybackSegment(0, 149_000), automatic = true)
-        assertFalse(pass.shouldSkip(revised, enabled = true, playing = true))
-        val later = revised.copy(range = PlaybackSegment(200_000, 220_000))
-        assertTrue(pass.shouldSkip(later, enabled = true, playing = true))
+        val action = requireNotNull(marks.actionAt(20_000, true, true, true))
+        assertFalse(pass.shouldSkip(action, false, true))
+        assertFalse(pass.shouldSkip(action, true, false))
+        assertTrue(pass.shouldSkip(action, true, true))
+        pass.suppress(intro)
+        assertFalse(pass.shouldSkip(action.copy(range = PlaybackSegment(15_000, 49_000)), true, true))
+        assertTrue(pass.shouldSkip(action.copy(range = PlaybackSegment(42_000, 60_000)), true, true))
+        assertTrue(PlaybackSegmentPass().shouldSkip(action, true, true))
     }
 
-    @Test fun deliberateSeekIntoOrBeforeIntroPreservesReplayEvenBeforeLookupReturns() {
-        val action = requireNotNull(marks.actionAt(20_000, false))
-        val rewind = PlaybackSegmentPass()
-        rewind.onUserSeek(100_000, 4_000, listOf(intro))
-        assertFalse(rewind.shouldSkip(action, enabled = true, playing = true))
+    @Test fun userReplaySurvivesLateResolutionAndSubsequentForwardSeeking() {
+        val pass = PlaybackSegmentPass()
+        pass.onUserSeek(100_000, 4_000, emptyList())
+        pass.onUserSeek(4_000, 5_000, listOf(intro))
+        assertTrue(pass.isSuppressed(PlaybackSegment(15_000, 49_000)))
+        assertFalse(pass.canSkip(intro, true, true))
+        assertTrue(pass.canSkip(credits, true, true))
         val scrub = PlaybackSegmentPass()
         scrub.onUserSeek(0, 20_000, emptyList())
-        assertFalse(scrub.shouldSkip(action, enabled = true, playing = true))
+        assertFalse(scrub.canSkip(intro, true, true))
         val forward = PlaybackSegmentPass()
         forward.onUserSeek(0, 4_000, listOf(intro))
-        assertTrue(forward.shouldSkip(action, enabled = true, playing = true))
+        assertTrue(forward.canSkip(intro, true, true))
     }
 
-    @Test fun secondCreditsRangeRemainsUsableAfterUndoingTheFirstWithoutSkippingTheGap() {
-        val other = PlaybackSegment(392_000, 399_000)
-        val chosen = PlaybackResolvedSegment(PlaybackSegmentSource.TheIntroDb,
-            PlaybackSegmentCandidate(listOf(credits, other), allowsAutoSkip = true))
-        val ranges = PlaybackResolvedSegments(credits = chosen)
-        val first = requireNotNull(ranges.actionAt(350_000, true))
-        val second = requireNotNull(ranges.actionAt(393_000, true))
-        val pass = PlaybackSegmentPass()
-        pass.suppress(first.range)
-        assertFalse(pass.shouldSkip(first, enabled = true, playing = true))
-        assertNull(ranges.actionAt(379_999, true))
-        assertTrue(pass.shouldSkip(second, enabled = true, playing = true))
+    @Test fun modesNeverPromoteUntrustedOrMovieCreditsToAutomatic() {
+        val preferences = PlaybackPreferences(introMode = PlaybackSegmentMode.Auto,
+            episodeCreditsMode = PlaybackSegmentMode.Auto)
+        val action = requireNotNull(marks.actionAt(20_000, true, true, true))
+        assertEquals(PlaybackSegmentMode.Auto, action.modeFor(preferences, true))
+        assertEquals(PlaybackSegmentMode.Prompt, action.copy(automatic = false).modeFor(preferences, true))
+        assertEquals(PlaybackSegmentMode.Off, action.modeFor(preferences.copy(introMode = PlaybackSegmentMode.Off), true))
+        val ending = requireNotNull(marks.actionAt(350_000, true, true, true))
+        assertEquals(PlaybackSegmentMode.Off, ending.modeFor(preferences, false))
+        assertEquals(PlaybackSegmentMode.Prompt, ending.modeFor(preferences.copy(movieCreditsPrompt = true), false))
     }
 
-    @Test fun fixedCreditsOnlyRequestNextAndNeverSkipTheEndOfTheLastEpisode() {
-        val fixed = resolved(PlaybackSegmentMarks(credits = PlaybackSegment(340_000, 400_000)))
-        val action = requireNotNull(fixed.actionAt(350_000, true))
-        assertEquals(PlaybackSegmentCue.NextEpisode, action.cue)
-        assertTrue(action.automatic)
-        assertNull(fixed.actionAt(350_000, false))
+    @Test fun episodePromptOnlyRetainsTheRangeWithoutResurrectingOffMode() {
+        val chosen = resolvePlaybackSegments(400_000, PlaybackSegmentRules(
+            episode = PlaybackSegmentMarks(intro), episodeDisabled = setOf(PlaybackSegmentKind.Intro)),
+            emptyMap(), PlaybackSegmentSourcePreferences())
+        val action = requireNotNull(chosen.actionAt(20_000, true, true, true))
+        assertFalse(action.automatic)
+        assertEquals(PlaybackSegmentMode.Prompt, action.modeFor(PlaybackPreferences(introMode = PlaybackSegmentMode.Auto), true))
+        assertEquals(PlaybackSegmentMode.Off, action.modeFor(PlaybackPreferences(introMode = PlaybackSegmentMode.Off), true))
     }
 
-    private fun startup(
-        positionMs: Long = 0,
-        durationMs: Long = 0,
-        local: PlaybackSegmentRules? = null,
-        emby: PlaybackSegmentData = PlaybackSegmentData(
-            intro = PlaybackSegmentCandidate(listOf(PlaybackSegment(0, 42_000)), allowsAutoSkip = true)),
-        preferences: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
-        others: Map<PlaybackSegmentSource, PlaybackSegmentData> = emptyMap(),
-    ): PlaybackSegment? = resolveStartupIntro(positionMs, durationMs, local,
-        others + (PlaybackSegmentSource.Emby to emby), preferences)
-
-    @Test fun trustedEmbyIntroCanStartAtItsEndWithoutAnyStreamDuration() {
-        assertEquals(PlaybackSegment(0, 42_000), startup())
-        assertEquals(PlaybackSegment(0, 42_000), startup(positionMs = 20_000))
-        assertNull(startup(positionMs = 42_000))
-        assertNull(startup(positionMs = 100_000))
-        assertNull(startup(positionMs = -1))
+    @Test fun higherPriorityLoadingAndUnreadLocalRulesKeepFallbackPanelOnly() {
+        val candidate = PlaybackSegmentCandidate(listOf(intro), allowsAutoSkip = true)
+        val sources = mapOf(
+            PlaybackSegmentSource.Emby to PlaybackSegmentData(status = PlaybackSegmentStatus.Loading),
+            PlaybackSegmentSource.TheIntroDb to PlaybackSegmentData(intro = candidate))
+        fun resolve(loaded: Boolean, providers: Map<PlaybackSegmentSource, PlaybackSegmentData>) =
+            resolvePlaybackSegments(400_000, null, providers, PlaybackSegmentSourcePreferences(), localLoaded = loaded)
+        assertNull(resolve(true, sources).actionAt(20_000, true, true, true))
+        assertNull(resolve(false, sources - PlaybackSegmentSource.Emby).actionAt(20_000, true, true, true))
+        val failed = sources + (PlaybackSegmentSource.Emby to PlaybackSegmentData(status = PlaybackSegmentStatus.Unavailable))
+        assertTrue(requireNotNull(resolve(true, failed).actionAt(20_000, true, true, true)).automatic)
     }
 
-    @Test fun startupPreservesColdOpenAndOnlySkipsWhenRequestedPositionIsInsideTheMarker() {
-        val emby = PlaybackSegmentData(intro = PlaybackSegmentCandidate(listOf(intro), allowsAutoSkip = true))
-        assertNull(startup(emby = emby))
-        assertNull(startup(positionMs = 17_999, emby = emby))
-        assertEquals(intro, startup(positionMs = 18_000, emby = emby))
-        assertEquals(intro, startup(positionMs = 41_999, emby = emby))
-        assertNull(startup(positionMs = 42_000, emby = emby))
+    @Test fun unverifiedSourcesDoNotOverrideTrustedFallbackAndConflictsStayPanelOnly() {
+        val unverified = PlaybackSegmentData(intro = PlaybackSegmentCandidate(listOf(PlaybackSegment(0, 50_000))),
+            status = PlaybackSegmentStatus.Unverified)
+        val trusted = PlaybackSegmentData(intro = PlaybackSegmentCandidate(listOf(intro), allowsAutoSkip = true))
+        val chosen = resolvePlaybackSegments(400_000, null, mapOf(
+            PlaybackSegmentSource.Emby to unverified, PlaybackSegmentSource.TheIntroDb to trusted),
+            PlaybackSegmentSourcePreferences())
+        assertEquals(PlaybackSegmentSource.TheIntroDb, chosen.intro?.source)
+        val only = resolvePlaybackSegments(400_000, null, mapOf(PlaybackSegmentSource.Emby to unverified),
+            PlaybackSegmentSourcePreferences())
+        assertNull(only.actionAt(20_000, true, true, true))
+        val overlap = resolved(PlaybackSegmentMarks(intro, PlaybackSegment(30_000, 80_000)))
+        assertEquals(PlaybackSegmentStatus.Conflict, overlap.introStatus)
+        assertNull(overlap.actionAt(20_000, true, true, true))
     }
 
-    @Test fun startupHonorsDeclaredEndWithoutRequiringOne() {
-        assertNull(startup(durationMs = 42_000))
-        assertNull(startup(durationMs = 41_000))
-        assertEquals(PlaybackSegment(0, 42_000), startup(durationMs = 42_001))
-        assertNull(startup(positionMs = 42_001, durationMs = 42_001))
+    @Test fun onlyTrustedAbsenceBlocksTheNextProvider() {
+        val fallback = PlaybackSegmentData(intro = PlaybackSegmentCandidate(listOf(intro), allowsAutoSkip = true))
+        fun resolve(absent: PlaybackSegmentCandidate) = resolvePlaybackSegments(400_000, null, mapOf(
+            PlaybackSegmentSource.Emby to PlaybackSegmentData(intro = absent),
+            PlaybackSegmentSource.TheIntroDb to fallback), PlaybackSegmentSourcePreferences())
+        assertNull(resolve(PlaybackSegmentCandidate(noSegment = true, allowsAutoSkip = true))
+            .actionAt(20_000, true, true, true))
+        assertEquals(intro, resolve(PlaybackSegmentCandidate(noSegment = true, allowsPrompt = false))
+            .actionAt(20_000, true, true, true)?.range)
     }
 
-    @Test fun startupUsesEpisodeOverrideAndExplicitDisableBeforeProviderTiming() {
-        val episodeIntro = PlaybackSegment(0, 25_000)
-        val local = PlaybackSegmentRules(episode = PlaybackSegmentMarks(intro = episodeIntro))
-        assertEquals(episodeIntro, startup(local = local))
-        // Being outside the higher-priority marker must not fall through to a lower-priority range.
-        assertNull(startup(positionMs = 30_000, local = local))
-        assertNull(startup(local = local.copy(episodeDisabled = setOf(PlaybackSegmentKind.Intro))))
-        val embyFirst = PlaybackSegmentSourcePreferences(intro = PlaybackSegmentSourceOrder(
-            order = listOf(PlaybackSegmentSource.Emby, PlaybackSegmentSource.Episode)))
-        assertEquals(PlaybackSegment(0, 42_000), startup(local = local, preferences = embyFirst))
-        assertNull(startup(preferences = PlaybackSegmentSourcePreferences(intro =
-            PlaybackSegmentSourceOrder(disabled = setOf(PlaybackSegmentSource.Emby)))))
+    @Test fun malformedTerminalAndOverlappingProviderIntervalsStayPanelOnly() {
+        fun resolve(ranges: List<PlaybackSegment>, episode: Boolean = true) = resolvePlaybackSegments(400_000, null,
+            mapOf(PlaybackSegmentSource.Emby to PlaybackSegmentData(
+                credits = PlaybackSegmentCandidate(ranges, allowsAutoSkip = true))),
+            PlaybackSegmentSourcePreferences(), isEpisode = episode)
+        assertNull(resolve(listOf(PlaybackSegment(340_000, 390_000, toEnd = true))).actionAt(350_000, true, true, true))
+        assertNull(resolve(listOf(PlaybackSegment(340_000, toEnd = true)), episode = false)
+            .actionAt(350_000, false, true, true))
+        val overlapping = resolve(listOf(credits, PlaybackSegment(360_000, 390_000)))
+        assertNull(overlapping.actionAt(350_000, true, true, true))
+        assertFalse(requireNotNull(overlapping.credits).candidate.allowsPrompt)
     }
 
-    @Test fun startupRejectsUntrustedIncompleteInvalidAndConflictingMarkers() {
-        fun data(candidate: PlaybackSegmentCandidate) = PlaybackSegmentData(intro = candidate)
-        assertNull(startup(emby = data(PlaybackSegmentCandidate(listOf(PlaybackSegment(0, 42_000))))))
-        assertNull(startup(emby = data(PlaybackSegmentCandidate(listOf(PlaybackSegment(0)), allowsAutoSkip = true))))
-        assertNull(startup(emby = data(PlaybackSegmentCandidate(listOf(PlaybackSegment(-1, 42_000)), allowsAutoSkip = true))))
-        assertNull(startup(emby = data(PlaybackSegmentCandidate(listOf(PlaybackSegment(0, 0)), allowsAutoSkip = true))))
-        assertNull(startup(emby = data(PlaybackSegmentCandidate(
-            listOf(PlaybackSegment(0, 30_000), PlaybackSegment(20_000, 42_000)), allowsAutoSkip = true))))
-        assertNull(startup(emby = PlaybackSegmentData(
-            intro = PlaybackSegmentCandidate(listOf(PlaybackSegment(0, 42_000)), allowsAutoSkip = true),
-            credits = PlaybackSegmentCandidate(listOf(PlaybackSegment(30_000))))))
-    }
-
-    @Test fun startupRetainsLocalScopePrecedenceAndCreditsConflictSafety() {
-        val seriesIntro = PlaybackSegment(0, 25_000)
-        val local = PlaybackSegmentRules(
-            season = PlaybackSegmentMarks(intro = PlaybackSegment(0)),
-            series = PlaybackSegmentMarks(intro = seriesIntro))
-        val localFirst = PlaybackSegmentSourcePreferences(intro = PlaybackSegmentSourceOrder(
-            order = listOf(PlaybackSegmentSource.Local, PlaybackSegmentSource.Emby)))
-        assertEquals(seriesIntro, startup(local = local, preferences = localFirst))
-        assertNull(startup(local = local.copy(season = PlaybackSegmentMarks(credits = PlaybackSegment(20_000))),
-            preferences = localFirst))
-    }
-
-    @Test fun confirmedSeasonMarkerSetsStartupWithoutOptionalLookupsOrEmbyRuntime() {
-        val marker = PlaybackSegment(0, 141_000)
-        val season = PlaybackSegmentRules(season = PlaybackSegmentMarks(intro = marker))
-        val defaults = PlaybackSegmentSourcePreferences()
-        val ranges = requireNotNull(savedStartupIntros(season, defaults))
-        assertEquals(marker, ranges.startupRange(0))
-        assertEquals(marker, ranges.startupRange(60_000))
-        assertNull(ranges.startupRange(141_000))
-        assertEquals(emptyList<PlaybackSegment>(), savedStartupIntros(
-            season.copy(episodeDisabled = setOf(PlaybackSegmentKind.Intro)), defaults))
-        assertNull(savedStartupIntros(season, defaults.copy(intro = defaults.intro.toggle(PlaybackSegmentSource.Local))))
-    }
-
-    @Test fun localMarkerDisplayedAtZeroStartsDirectlyButOneSecondOfPrologueRemains() {
-        val marker = PlaybackSegment(936, 141_545)
-        val season = PlaybackSegmentRules(season = PlaybackSegmentMarks(intro = marker))
-        val ranges = requireNotNull(savedStartupIntros(season, PlaybackSegmentSourcePreferences()))
-        assertEquals(marker, ranges.startupRange(0, allowLocalOpening = true))
-        assertEquals(marker, ranges.startupRange(400, allowLocalOpening = true))
-        assertNull(ranges.startupRange(0)) // Provider timestamps still use the exact interval.
-        assertNull(listOf(marker.copy(startMs = 1_000)).startupRange(0, allowLocalOpening = true))
-        assertNull(ranges.startupRange(141_545, allowLocalOpening = true))
-    }
-
-    @Test fun startupDoesNotOutrunAHigherPriorityPendingProvider() {
-        val preferences = PlaybackSegmentSourcePreferences(intro = PlaybackSegmentSourceOrder(
-            order = listOf(PlaybackSegmentSource.TheIntroDb, PlaybackSegmentSource.Emby)))
-        assertNull(startup(preferences = preferences, others = mapOf(
-            PlaybackSegmentSource.TheIntroDb to PlaybackSegmentData(status = PlaybackSegmentStatus.Loading))))
+    @Test fun recoveringTheSuccessorDoesNotRestartTheUndoWindow() {
+        val window = PlaybackSegmentReturnWindow()
+        assertEquals(0L, window.remainingMs(2_000))
+        window.onReady(10_000)
+        assertEquals(8_000L, window.remainingMs(10_000))
+        window.onReady(15_000)
+        assertEquals(3_000L, window.remainingMs(15_000))
+        assertEquals(0L, window.remainingMs(18_000))
+        window.onReady(20_000)
+        assertEquals(0L, window.remainingMs(20_000))
     }
 }

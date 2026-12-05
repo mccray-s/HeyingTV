@@ -68,7 +68,7 @@ class PlaybackSegmentScopesTest {
         assertEquals(PlaybackSegment(1_170_000, 1_225_000), projected)
         val resolved = resolvePlaybackSegments(1_240_000, PlaybackSegmentRules(episode = PlaybackSegmentMarks(credits = projected)),
             emptyMap(), order)
-        assertNull(resolved.actionAt(1_225_000, true))
+        assertNull(resolved.actionAt(1_225_000, true, true, true))
         assertEquals(PlaybackSegment(1_930_000, 1_985_000), restored.forPlayback(credits, 2_000_000))
         assertNull(restored.forPlayback(credits, 60_000))
         val opening = PlaybackSegment(15_000, 47_000)
@@ -78,27 +78,28 @@ class PlaybackSegmentScopesTest {
         assertNull(PlaybackSegmentRecord.decodeTemplate(PlaybackSegmentRecord.encodeTemplate(incomplete, credits), credits))
     }
 
-    @Test fun preloadOnlyUsesAnAutomaticIntroThatStartsAtZeroAndLeavesTheEpisodePlayable() {
-        val opening = PlaybackSegment(0, 35_000)
-        fun start(mark: PlaybackSegment?) = resolveStartupIntro(0, duration,
+    @Test fun preparationUsesTheSameResolvedActionAndPreservesColdOpen() {
+        val opening = PlaybackSegment(0, 42_000)
+        fun start(mark: PlaybackSegment?) = resolvePlaybackSegments(duration,
             PlaybackSegmentRules(episode = PlaybackSegmentMarks(intro = mark)), emptyMap(), order)
+            .actionAt(0, true, true, false)?.takeIf { it.automatic }?.range
         assertEquals(opening, start(opening))
-        assertNull(start(opening.copy(startMs = 14_000)))
+        assertNull(start(PlaybackSegment(18_000, 102_000)))
         assertNull(start(opening.copy(endMs = null)))
-        assertNull(start(opening.copy(endMs = duration)))
     }
 
-    @Test fun onlyACompleteTrustedLocalEndingCanShortenNextEpisodePreparation() {
-        val finalCredits = PlaybackSegment(duration - 180_000, duration)
+    @Test fun onlyAnExplicitTrustedTerminalEndingCanShortenNextEpisodePreparation() {
+        val finalCredits = PlaybackSegment(duration - 180_000, toEnd = true)
         val promptOnly = PlaybackSegment(finalCredits.startMs)
-        val embyPrompt = PlaybackSegmentData(credits = PlaybackSegmentCandidate(listOf(promptOnly)))
-        val remote = mapOf(PlaybackSegmentSource.Emby to embyPrompt)
-        fun resolve(mark: PlaybackSegment?) = resolvePlaybackSegments(duration,
-            PlaybackSegmentRules(episode = PlaybackSegmentMarks(credits = mark)), remote, order)
-        assertEquals(finalCredits, resolve(finalCredits).automaticCreditsAdvance())
-        assertNull(resolve(finalCredits.copy(endMs = duration - 10_000)).automaticCreditsAdvance())
-        assertNull(resolve(promptOnly).automaticCreditsAdvance())
-        assertNull(resolve(null).automaticCreditsAdvance())
+        fun resolve(mark: PlaybackSegment?, shared: Boolean = true) = resolvePlaybackSegments(duration,
+            PlaybackSegmentRules(season = PlaybackSegmentMarks(credits = mark)), emptyMap(), order,
+            allowSharedAuto = shared)
+        assertEquals(finalCredits.copy(endMs = duration), resolve(finalCredits).terminalCredits())
+        assertNull(resolve(PlaybackSegment(finalCredits.startMs, duration)).terminalCredits())
+        assertNull(resolve(promptOnly).terminalCredits())
+        assertNull(resolve(null).terminalCredits())
+        assertNull(resolve(finalCredits, shared = false).terminalCredits())
+        assertNull(resolve(finalCredits, shared = false).actionAt(duration - 1, true, true, true))
     }
 
     @Test fun oldCreditsEndingAtTheFileEndDoesNotEraseAValidIntroWhenTimelineRoundingChanges() {
@@ -117,58 +118,106 @@ class PlaybackSegmentScopesTest {
             PlaybackSegmentSource.Emby to PlaybackSegmentData(intro = PlaybackSegmentCandidate(listOf(embyTiming), true)),
         )
         val local = PlaybackSegmentRules(episode = PlaybackSegmentMarks(credits = myCredits))
-        val different = order.copy(intro = order.intro.move(PlaybackSegmentSource.TheIntroDb, -1))
-        val result = resolvePlaybackSegments(duration, local, remote, different)
-        assertEquals(PlaybackSegmentSource.TheIntroDb, result.intro?.source)
-        assertEquals(introFromDb, result.intro?.candidate?.segments?.singleOrNull())
+        val result = resolvePlaybackSegments(duration, local, remote, order)
+        assertEquals(PlaybackSegmentSource.Emby, result.intro?.source)
+        assertEquals(embyTiming, result.intro?.candidate?.segments?.singleOrNull())
         assertEquals(myCredits, result.credits?.candidate?.segments?.singleOrNull())
         val ambiguous = remote.getValue(PlaybackSegmentSource.TheIntroDb).copy(
-            intro = PlaybackSegmentCandidate(listOf(introFromDb)), status = PlaybackSegmentStatus.Unverified,
+            intro = PlaybackSegmentCandidate(listOf(introFromDb), allowsPrompt = false), status = PlaybackSegmentStatus.Unverified,
         )
-        val fallback = resolvePlaybackSegments(duration, local, remote + (PlaybackSegmentSource.TheIntroDb to ambiguous), different)
+        val fallback = resolvePlaybackSegments(duration, local, remote + (PlaybackSegmentSource.TheIntroDb to ambiguous), order)
         assertEquals(PlaybackSegmentSource.Emby, fallback.intro?.source)
-        val noFallback = resolvePlaybackSegments(duration, local, mapOf(PlaybackSegmentSource.TheIntroDb to ambiguous), different)
+        val noFallback = resolvePlaybackSegments(duration, local, mapOf(PlaybackSegmentSource.TheIntroDb to ambiguous), order)
         assertFalse(requireNotNull(noFallback.intro).candidate.allowsAutoSkip)
-        val disabled = resolvePlaybackSegments(duration, local.copy(episodeDisabled = setOf(intro)), remote, different)
-        assertTrue(requireNotNull(disabled.intro).candidate.noSegment)
+        val promptOnly = resolvePlaybackSegments(duration, local.copy(episodeDisabled = setOf(intro)), remote, order)
+        assertEquals(embyTiming, promptOnly.intro?.candidate?.segments?.singleOrNull())
+        assertFalse(requireNotNull(promptOnly.intro).candidate.allowsAutoSkip)
+        assertTrue(requireNotNull(promptOnly.intro).candidate.allowsPrompt)
     }
 
-    @Test fun aPendingPreferredSourceDoesNotLetFallbackSkipOverItsColdOpen() {
+    @Test fun ambiguousSharedCutDoesNotBlockVersionSpecificEmbyMarkers() {
+        val template = PlaybackSegment(0, 120_000)
+        val confirmed = PlaybackSegment(15_000, 45_000)
+        val local = PlaybackSegmentRules(season = PlaybackSegmentMarks(intro = template))
+        val chapters = mapOf(PlaybackSegmentSource.Emby to PlaybackSegmentData(
+            intro = PlaybackSegmentCandidate(listOf(confirmed), allowsAutoSkip = true),
+        ))
+        val resolved = resolvePlaybackSegments(duration, local, chapters, order, allowSharedAuto = false)
+        assertEquals(confirmed, resolved.actionAt(15_000, true, true, true)?.range)
+        assertTrue(requireNotNull(resolved.intro).candidate.allowsAutoSkip)
+    }
+
+    @Test fun editingADraftDoesNotSupersedeTheSavedSeasonRule() {
+        val saved = PlaybackSegment(0, 15_000)
+        val draft = PlaybackSegment(2_000)
+        val local = PlaybackSegmentRules(season = PlaybackSegmentMarks(intro = saved),
+            sharedDrafts = mapOf(season to PlaybackSegmentMarks(intro = draft, pendingKind = intro)))
+        assertEquals(draft, local.editingAt(season).intro)
+        val resolved = resolvePlaybackSegments(duration, local, emptyMap(), order)
+        assertEquals(saved, resolved.actionAt(5_000, true, true, false)?.range)
+    }
+
+    @Test fun confirmedLocalScopeDoesNotWaitForLowerPriorityProviders() {
         val candidate = PlaybackSegment(0, 120_000)
         val local = PlaybackSegmentRules(season = PlaybackSegmentMarks(intro = candidate))
         val pending = mapOf(PlaybackSegmentSource.Emby to PlaybackSegmentData(status = PlaybackSegmentStatus.Loading))
-        assertNull(resolveStartupIntro(0, duration, local, pending, order))
-        val absent = mapOf(PlaybackSegmentSource.Emby to PlaybackSegmentData())
-        assertEquals(candidate, resolveStartupIntro(0, duration, local, absent, order))
+        val resolved = resolvePlaybackSegments(duration, local, pending, order)
+        assertEquals(candidate, resolved.actionAt(0, true, true, false)?.range)
+        assertTrue(requireNotNull(resolved.intro).candidate.allowsAutoSkip)
     }
 
-    @Test fun introCanSupplyTheInitialPositionWithoutRuntimeMetadata() {
+    @Test fun preparedIntroRequiresKnownMatchingRuntimeAndCurrentAutoMode() {
         val opening = PlaybackSegment(0, 35_000)
         val stream = EmbyStream(
             EmbyItem("s1e2", "第二集", 0, EmbyKind.EPISODE), EmbyMethod.DirectPlay,
             "https://example.invalid/video.mp4".toHttpUrl(), hls = false, sourceVideo = null,
             startPositionMs = 0, sourceId = "cut-b", playSessionId = "session", liveStreamId = null,
-            audioStreamIndex = null, tracks = emptyList(), choice = EmbyTrackChoice(),
+            audioStreamIndex = null, tracks = emptyList(), choice = EmbyTrackChoice(), sourceDurationMs = duration,
         )
-        val intro = PlaybackStartupIntro(opening, stream.sourceDurationMs, 3, order)
+        val intro = PlaybackStartupIntro(opening, duration, 3, order, PlaybackSegmentSource.Episode)
         val plan = PreparedNextEpisode(
             NextEpisodeTarget(1, stream.item.id, NextEpisodePreloadPreferences(), PlaybackCacheSize.Off,
-                segmentRevision = 3, autoSkipIntro = true), stream, emptyList(), intro,
+                segmentRevision = 3, introMode = PlaybackSegmentMode.Auto, originSourceId = "cut-a"),
+            stream, emptyList(), intro,
         )
         assertEquals(35_000L, plan.startPositionMs)
         assertEquals(5_000L, plan.targetDurationMs)
-        val normal = plan.copy(target = plan.target.copy(autoSkipIntro = false), startupIntro = null)
+        assertTrue(plan.matches(plan.target, 0, play = true))
+        assertFalse(plan.matches(plan.target, 0, play = false))
+        assertFalse(plan.matches(plan.target, 1, play = true))
+        listOf(
+            plan.target.copy(introMode = PlaybackSegmentMode.Off),
+            plan.target.copy(episodeCreditsMode = PlaybackSegmentMode.Auto),
+            plan.target.copy(autoplayNextEpisode = false),
+            plan.target.copy(segmentRevision = 4),
+            plan.target.copy(originSourceId = "different-cut"),
+            plan.target.copy(preferredSourceId = "remembered-cut"),
+            plan.target.copy(segmentSources = order.copy(intro = order.intro.toggle(PlaybackSegmentSource.Emby))),
+        ).forEach { assertFalse(plan.matches(it, 0, play = true)) }
+        val normal = plan.copy(target = plan.target.copy(introMode = PlaybackSegmentMode.Off), startupIntro = null)
         assertEquals(0L, normal.startPositionMs)
         assertEquals(12_000L, normal.targetDurationMs)
-        assertEquals(opening, intro.confirm(0, true, 35_000, 3, true, order))
-        assertEquals(opening, intro.confirm(duration, true, 35_000, 3, true, order))
-        assertNull(intro.confirm(35_000, true, 35_000, 3, true, order))
-        assertNull(intro.confirm(duration, false, 35_000, 3, true, order))
-        assertNull(intro.confirm(duration, true, 0, 3, true, order))
-        assertNull(intro.confirm(duration, true, 35_000, 4, true, order))
-        assertNull(intro.confirm(duration, true, 35_000, 3, false, order))
-        assertNull(intro.confirm(duration, true, 35_000, 3, true, order.copy(intro = order.intro.toggle(PlaybackSegmentSource.Emby))))
-        val durationChecked = PlaybackStartupIntro(opening, duration, 3, order)
-        assertNull(durationChecked.confirm(duration + 1, true, 35_000, 3, true, order))
+        assertTrue(normal.matches(normal.target, 0, play = false))
+        assertEquals(opening, intro.confirm(duration, true, 35_000, 3, PlaybackSegmentMode.Auto, order))
+        assertNull(intro.confirm(0, true, 35_000, 3, PlaybackSegmentMode.Auto, order))
+        assertNull(intro.confirm(35_000, true, 35_000, 3, PlaybackSegmentMode.Auto, order))
+        assertNull(intro.confirm(duration, false, 35_000, 3, PlaybackSegmentMode.Auto, order))
+        assertNull(intro.confirm(duration, true, 0, 3, PlaybackSegmentMode.Auto, order))
+        assertNull(intro.confirm(duration, true, 35_000, 4, PlaybackSegmentMode.Auto, order))
+        assertNull(intro.confirm(duration, true, 35_000, 3, PlaybackSegmentMode.Prompt, order))
+        assertNull(intro.confirm(duration, true, 35_000, 3, PlaybackSegmentMode.Auto,
+            order.copy(intro = order.intro.toggle(PlaybackSegmentSource.Episode))))
+        assertNull(intro.confirm(duration + 1, true, 35_000, 3, PlaybackSegmentMode.Auto, order))
+    }
+
+    @Test fun onlyEmbyWarmTimingAllowsTheExistingOneSecondRoundingDifference() {
+        val opening = PlaybackSegment(0, 42_000)
+        fun confirm(source: PlaybackSegmentSource, actual: Long) =
+            PlaybackStartupIntro(opening, 120_000, 3, order, source)
+                .confirm(actual, true, 42_000, 3, PlaybackSegmentMode.Auto, order)
+        assertEquals(opening, confirm(PlaybackSegmentSource.Emby, 121_000))
+        assertNull(confirm(PlaybackSegmentSource.Emby, 121_001))
+        assertNull(confirm(PlaybackSegmentSource.TheIntroDb, 120_001))
+        assertEquals(opening, confirm(PlaybackSegmentSource.TheIntroDb, 120_000))
     }
 }

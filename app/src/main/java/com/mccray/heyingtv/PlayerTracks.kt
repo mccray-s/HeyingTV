@@ -15,6 +15,12 @@ import androidx.media3.common.util.UnstableApi
 import java.util.Locale
 import java.util.MissingResourceException
 
+private fun EmbyTrack.canAttachTo(stream: EmbyStream): Boolean =
+    playableAsSidecar && (stream.method != EmbyMethod.DirectPlay || external)
+
+internal fun playbackSidecarTrack(stream: EmbyStream): EmbyTrack? =
+    stream.tracks.firstOrNull { it.index == stream.choice.subtitleIndex && it.canAttachTo(stream) }
+
 @UnstableApi
 internal class PlayerTracks(private val stream: EmbyStream) {
     private var rows by mutableStateOf<List<TrackRow>>(emptyList())
@@ -28,10 +34,9 @@ internal class PlayerTracks(private val stream: EmbyStream) {
     var actual = EmbyTrackChoice()
         private set
 
-    val attachedSidecar = stream.tracks.firstOrNull { it.index == stream.choice.subtitleIndex && canLoadSidecar(it) }
+    val attachedSidecar = playbackSidecarTrack(stream)
 
-    fun canLoadSidecar(track: EmbyTrack): Boolean =
-        track.playableAsSidecar && (stream.method != EmbyMethod.DirectPlay || track.external)
+    fun canLoadSidecar(track: EmbyTrack): Boolean = track.canAttachTo(stream)
 
     fun mediaSubtitles(): List<MediaItem.SubtitleConfiguration> = listOfNotNull(attachedSidecar?.let { track ->
         val url = checkNotNull(track.sidecar)

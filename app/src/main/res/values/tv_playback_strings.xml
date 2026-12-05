@@ -42,7 +42,5 @@
     <string name="tv_playback_device_heading">显示能力 · 设备声明</string>
     <string name="tv_playback_unverified_heading">未验证输出</string>
     <string name="tv_playback_unobserved">未观测</string>
-    <string name="tv_playback_segments_marked">已标记</string>
-    <string name="tv_playback_segments_unmarked">未标记</string>
     <string name="tv_playback_queue_count">共 %1$d 集</string>
 </resources>

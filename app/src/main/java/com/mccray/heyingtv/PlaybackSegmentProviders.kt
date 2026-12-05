@@ -159,8 +159,8 @@ internal class PlaybackSegmentProviders(
         // Alternative IDs are server-resolved; without echoed IDs we cannot corroborate identity.
         val matched = media.ids.tvdb == tvdb && duration != null && duration > 0 &&
             abs(duration - media.durationMs) <= minOf(15_000L, media.durationMs / 100)
-        val intro = theIntroCandidate(json.optJSONArray("intro"), false, media.durationMs, matched)
-        val credits = theIntroCandidate(json.optJSONArray("credits"), true, media.durationMs, matched)
+        val intro = theIntroCandidate(json.optJSONArray("intro"), false, media.durationMs, matched, media.episode != null)
+        val credits = theIntroCandidate(json.optJSONArray("credits"), true, media.durationMs, matched, media.episode != null)
         return result(intro, credits)
     }
 
@@ -172,7 +172,9 @@ internal class PlaybackSegmentProviders(
             json.long("episode") == episode.episode.toLong()
     }
 
-    private fun theIntroCandidate(array: JSONArray?, credits: Boolean, runtime: Long, matched: Boolean): PlaybackSegmentCandidate? {
+    private fun theIntroCandidate(array: JSONArray?, credits: Boolean, runtime: Long, matched: Boolean,
+        isEpisode: Boolean,
+    ): PlaybackSegmentCandidate? {
         if (array == null || array.length() == 0) return null
         val ranges = ArrayList<PlaybackSegment>(array.length())
         var noSegment = false
@@ -192,10 +194,17 @@ internal class PlaybackSegmentProviders(
             }
             if (end == null && (!credits || !value.isNull("end_ms"))) return null
             if (!validRange(start, end ?: runtime, runtime)) return null
-            ranges.add(PlaybackSegment(start, end ?: runtime.takeIf { matched }))
+            val terminal = credits && isEpisode && trusted && index == array.length() - 1 &&
+                (end == null || end == runtime) && ranges.all { (it.endMs ?: runtime) <= start }
+            // A missing intermediate endpoint cannot establish where programme content resumes.
+            // Movies require an explicit bounded interval, even for a verified runtime.
+            if (end == null && !terminal) trusted = false
+            ranges.add(PlaybackSegment(start, end.takeUnless { terminal }, toEnd = terminal))
         }
         if (noSegment && ranges.isNotEmpty()) return null
-        return PlaybackSegmentCandidate(ordered(ranges), trusted, noSegment)
+        val ordered = ordered(ranges)
+        return PlaybackSegmentCandidate(ordered, allowsAutoSkip = trusted, noSegment = noSegment,
+            allowsPrompt = trusted)
     }
 
     private fun parseIntro(json: JSONObject, media: PlaybackSegmentLookup): PlaybackSegmentData {
@@ -219,9 +228,10 @@ internal class PlaybackSegmentProviders(
     private fun introCandidate(json: JSONObject, key: String, absentKey: String, runtime: Long): PlaybackSegmentCandidate? {
         val value = json.optJSONObject(key)
         val absent = json.opt(absentKey) == true
-        if (absent) return if (json.has(key) && json.isNull(key)) PlaybackSegmentCandidate(noSegment = true) else null
+        if (absent) return if (json.has(key) && json.isNull(key))
+            PlaybackSegmentCandidate(noSegment = true, allowsPrompt = false) else null
         val range = introRange(value, runtime) ?: return null
-        return PlaybackSegmentCandidate(segments = listOf(range))
+        return PlaybackSegmentCandidate(segments = listOf(range), allowsPrompt = false)
     }
 
     private fun introRange(value: JSONObject?, runtime: Long): PlaybackSegment? {

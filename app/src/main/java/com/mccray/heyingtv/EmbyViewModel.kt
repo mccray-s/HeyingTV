@@ -103,6 +103,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private fun rememberedTracks(connected: EmbyClient, itemId: String): (String, List<EmbyTrack>) -> EmbyTrackChoice =
         { source, tracks -> trackPreferences.resolve(connected.danmakuNamespace, itemId, source, tracks) }
 
+    fun preferredPlaybackSource(itemId: String): String? = client?.let {
+        trackPreferences.source(it.danmakuNamespace, itemId)
+    }
+
     val playbackDiskCache = PlaybackDiskCache.get(application)
     var client by mutableStateOf<EmbyClient?>(null)
         private set
@@ -587,7 +591,11 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val item: EmbyItem = run.stream.item,
         var offers: List<EmbyOffer> = run.offers,
         val timing: PlaybackTiming = PlaybackTiming(),
-        val trackIntent: PlaybackTrackIntent? = null)
+        val trackIntent: PlaybackTrackIntent? = null,
+        val segmentReturn: PlaybackSegmentReturn? = null,
+        val restoredRange: PlaybackSegment? = null,
+        val automaticSegment: Boolean = false,
+        var warmed: PreparedNextEpisode? = null)
 
     fun select(item: EmbyItem, fromBeginning: Boolean = false) {
         val connected = client ?: return
@@ -653,96 +661,142 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun requestPlaybackItem(runId: Int, checkpoint: PlaybackCheckpoint, itemId: String,
-        prepared: PreparedNextEpisode? = null, previousEndAtMs: Long? = null): Boolean {
+        prepared: PreparedNextEpisode? = null, previousEndAtMs: Long? = null,
+        segmentReturn: PlaybackSegmentReturn? = null, resumeCheckpoint: PlaybackSegmentReturn? = null,
+        automaticSegment: Boolean = false): Boolean {
         val connected = client ?: return false
         val active = playback?.takeIf { it.id == runId } ?: return false
+        if (checkpoint.sourceId != active.stream.sourceId) return false
         if (swap != null || prompt != null || active.recovery != null || itemId == active.stream.item.id) return false
         val item = playbackQueue.items.firstOrNull { it.id == itemId && it.playable } ?: return false
-        val start = item.forQueuePlayback()
-        val pending = PlaybackSwap(active, checkpoint,
-            checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice()), fallback = false,
-            recover = false, item = start, timing = PlaybackTiming(previousEndAtMs))
+        val resume = resumeCheckpoint?.takeIf { it.itemId == itemId }?.checkpoint
+        val start = if (resume == null) item.forQueuePlayback() else item.copy(positionMs = resume.positionMs)
+        val initial = resume ?: checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice())
+        val pending = PlaybackSwap(active, checkpoint, initial, fallback = false, recover = false, item = start,
+            timing = PlaybackTiming(previousEndAtMs), segmentReturn = segmentReturn, restoredRange = resumeCheckpoint?.range,
+            automaticSegment = automaticSegment)
         swap = pending
-        if (prepared != null && prepared.target.runId == runId && prepared.target.itemId == itemId &&
-            prepared.target.segmentRevision == playbackSegments.revision &&
-            prepared.target.autoSkipIntro == playbackSettings.value.autoSkipLocalIntro &&
-            prepared.target.segmentSources == playbackSettings.value.segmentSources &&
-            (prepared.startupIntro == null || checkpoint.play) &&
-            prepared.stream.startPositionMs == start.positionMs && playbackQueue.nextAfter(active.stream.item.id)?.id == itemId) {
+        if (prepared != null && resume == null && preparedMatches(connected, pending, prepared)) {
             playbackNotice = null
             pending.offers = prepared.offers
+            pending.warmed = prepared
             publishReplacement(pending, prepared.stream, PlaybackStartupPlan(prepared.startupIntro, prepared.segmentSeed))
-        } else negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, EmbyTrackChoice())
+        } else {
+            if (resume == null) pending.timing.markColdStart(
+                if (prepared == null) PlaybackColdStart.NoWarmSource else PlaybackColdStart.RulesChanged,
+            )
+            negotiateSwap(connected, pending, resume?.sourceId, resume?.method ?: EmbyMethod.DirectPlay, initial.choice)
+        }
         return true
+    }
+
+    private fun preparedMatches(connected: EmbyClient, pending: PlaybackSwap, plan: PreparedNextEpisode): Boolean {
+        val target = nextEpisodeTarget(pending.run) ?: return false
+        val stream = plan.stream
+        return plan.owner === connected && pending.item.id == target.itemId &&
+            plan.matches(target, pending.initialPosition.positionMs, pending.initialPosition.play) &&
+            stream.choice == rememberedTracks(connected, pending.item.id)(stream.sourceId, stream.tracks) &&
+            playbackSidecarTrack(stream) == null
+    }
+
+    fun revalidatePreparedReplacement(runId: Int, replacementId: Int): Boolean {
+        val pending = swap?.takeIf { it.run.id == runId && playback?.id == runId } ?: return false
+        val connected = client ?: return false
+        if (playbackReplacement?.id != replacementId) return false
+        val warmed = pending.warmed ?: return true
+        if (preparedMatches(connected, pending, warmed)) return true
+        pending.warmed = null
+        pending.timing.markColdStart(PlaybackColdStart.RulesChanged)
+        playbackReplacement = null
+        negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, pending.initialPosition.choice)
+        return false
+    }
+
+    fun discardPlaybackReplacement(runId: Int, replacementId: Int) {
+        if (swap?.run?.id == runId && playbackReplacement?.id == replacementId) clearSwap()
+    }
+
+    internal fun nextEpisodeTarget(active: PlaybackRun): NextEpisodeTarget? {
+        val prefs = playbackSettings.value
+        if (!prefs.autoplayNextEpisode || prefs.nextEpisodePreload.thresholdPercent == 0 ||
+            active.stream.item.kind != EmbyKind.EPISODE) return null
+        val next = playbackQueue.nextAfter(active.stream.item.id)?.takeIf { it.playable } ?: return null
+        return NextEpisodeTarget(active.id, next.id, prefs.nextEpisodePreload, prefs.cacheSize, playbackSegments.revision,
+            prefs.introMode, active.stream.sourceId, preferredPlaybackSource(next.id), prefs.episodeCreditsMode,
+            prefs.autoplayNextEpisode, prefs.segmentSources)
     }
 
     suspend fun prepareNextEpisode(target: NextEpisodeTarget): PreparedNextEpisode? {
         val connected = client ?: return null
-        val active = playback?.takeIf { it.id == target.runId && it.stream.item.kind == EmbyKind.EPISODE } ?: return null
-        val next = playbackQueue.nextAfter(active.stream.item.id)?.takeIf { it.id == target.itemId && it.playable } ?: return null
+        val active = playback?.takeIf { nextEpisodeTarget(it) == target } ?: return null
+        val next = playbackQueue.nextAfter(active.stream.item.id) ?: return null
         // A background failure must not interrupt the current video or prompt for transcoding.
         val offers = try {
             connected.offers(next.forQueuePlayback(), playbackProfile(),
                 diskCacheEnabled = target.cacheSize != PlaybackCacheSize.Off, forPreload = true,
-                preferredSourceId = trackPreferences.source(connected.danmakuNamespace, next.id),
+                preferredSourceId = target.preferredSourceId,
                 rememberedTracks = rememberedTracks(connected, next.id))
         } catch (_: IOException) {
             return null
         }
-        val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible } ?: return null
-        val startup = startupPlan(connected, stream, offers.size)
-        if (client !== connected || playback?.id != target.runId || playbackSegments.revision != target.segmentRevision ||
-            playbackSettings.value.autoSkipLocalIntro != target.autoSkipIntro ||
-            playbackSettings.value.segmentSources != target.segmentSources ||
-            playbackQueue.nextAfter(active.stream.item.id)?.id != target.itemId) return null
-        return PreparedNextEpisode(target, stream, offers, startup.intro, startup.seed)
+        val stream = offers.firstOrNull()?.stream?.takeIf { it.preloadEligible && playbackSidecarTrack(it) == null } ?: return null
+        val startup = startupPlan(connected, stream, offers.size, target)
+        if (client !== connected || playback?.let(::nextEpisodeTarget) != target ||
+            stream.choice != rememberedTracks(connected, next.id)(stream.sourceId, stream.tracks)) return null
+        return PreparedNextEpisode(target, stream, offers, startup.intro, startup.seed, connected)
     }
 
-    private suspend fun startupPlan(client: EmbyClient, stream: EmbyStream, sourceCount: Int): PlaybackStartupPlan {
-        val settings = playbackSettings.value
-        if (!settings.autoSkipLocalIntro || stream.liveStreamId != null) return PlaybackStartupPlan()
-        val revision = playbackSegments.revision
-        val position = stream.startPositionMs.coerceAtLeast(0)
+    private suspend fun startupPlan(client: EmbyClient, stream: EmbyStream, sourceCount: Int,
+        target: NextEpisodeTarget): PlaybackStartupPlan {
         val duration = stream.sourceDurationMs
-        val sources = settings.segmentSources
-        fun plan(range: PlaybackSegment?, referenceDuration: Long): PlaybackStartupIntro? {
-            if (range == null || playbackSegments.revision != revision || !playbackSettings.value.autoSkipLocalIntro ||
-                playbackSettings.value.segmentSources != sources) return null
-            return PlaybackStartupIntro(range, referenceDuration, revision, sources)
-        }
-        suspend fun rules(item: EmbyItem) = playbackSegments.loadForStartup(
-            item.segmentKey(client.danmakuNamespace, stream.sourceId, durationMs = 0, reportedDurationMs = duration))
-        val local = rules(stream.item)
-        // A viewer-confirmed episode/season/series rule needs no cloud lookup or advertised duration.
-        savedStartupIntros(local, sources)?.let {
-            return PlaybackStartupPlan(plan(it.startupRange(position, allowLocalOpening = true), 0))
-        }
-
-        // Version-scoped chapters and local marks don't need the length of the underlying file.
-        // TheIntroDB requires duration to distinguish cuts; IntroDB is manual-only.
-        val useCommunity = duration > 0 && PlaybackSegmentSource.TheIntroDb !in sources.intro.disabled
+        if (target.introMode != PlaybackSegmentMode.Auto || duration <= 0) return PlaybackStartupPlan()
+        val position = stream.startPositionMs
+        val sources = target.segmentSources
+        val isEpisode = stream.item.kind == EmbyKind.EPISODE
+        val useCommunity = PlaybackSegmentSource.TheIntroDb !in sources.intro.disabled
         val providers = mutableMapOf<PlaybackSegmentSource, PlaybackSegmentData>()
         val loading = PlaybackSegmentData(status = PlaybackSegmentStatus.Loading)
-        if (sources.enabled(PlaybackSegmentSource.Emby)) providers[PlaybackSegmentSource.Emby] = loading
-        if (useCommunity) providers[PlaybackSegmentSource.TheIntroDb] = loading
-        var seed: PlaybackSegmentSeed? = null
-        val intro = withTimeoutOrNull(1_500L) {
-            val metadata = segmentDiscovery.metadata(client, stream, sourceCount, sources, lookupCommunityIds = useCommunity)
-            if (!metadata.unavailable) seed = PlaybackSegmentSeed(metadata, sources, useCommunity, duration)
-            val resolvedLocal = if (metadata.item == stream.item) local else rules(metadata.item)
-            savedStartupIntros(resolvedLocal, sources)?.let {
-                return@withTimeoutOrNull plan(it.startupRange(position, allowLocalOpening = true), 0)
-            }
-            if (PlaybackSegmentSource.Emby in providers) providers[PlaybackSegmentSource.Emby] = metadata.embyFor(duration)
-            resolveStartupIntro(position, duration, resolvedLocal, providers, sources)
-                ?.let { return@withTimeoutOrNull plan(it, duration) }
-            if (!useCommunity) return@withTimeoutOrNull null
-            providers[PlaybackSegmentSource.TheIntroDb] =
-                segmentDiscovery.external(PlaybackSegmentSource.TheIntroDb, metadata, duration)
-            seed = seed?.copy(communityIntro = providers[PlaybackSegmentSource.TheIntroDb])
-            plan(resolveStartupIntro(position, duration, resolvedLocal, providers, sources), duration)
+        val negotiated = stream.negotiatedSegments(duration)
+        val identityKnown = !isEpisode || stream.item.seriesId != null && stream.item.seasonNumber != null
+        if (PlaybackSegmentSource.Emby !in sources.intro.disabled) {
+            providers[PlaybackSegmentSource.Emby] =
+                negotiated?.takeIf { identityKnown && it.intro?.allowsPrompt == true } ?: loading
         }
-        return PlaybackStartupPlan(intro, seed)
+        if (useCommunity) providers[PlaybackSegmentSource.TheIntroDb] = loading
+        suspend fun rules(item: EmbyItem) = playbackSegments.load(
+            item.segmentKey(client.danmakuNamespace, stream.sourceId, duration, duration))
+        fun selected(local: PlaybackSegmentRules): PlaybackResolvedSegments =
+            resolvePlaybackSegments(duration, local, providers, sources, localLoaded = true,
+                allowSharedAuto = sourceCount == 1, isEpisode = isEpisode)
+        fun intro(resolved: PlaybackResolvedSegments): PlaybackStartupIntro? {
+            val action = resolved.actionAt(position, isEpisode, autoplayNextEpisode = false, hasPlayableSuccessor = false)
+                ?.takeIf { it.kind == PlaybackSegmentKind.Intro && it.automatic } ?: return null
+            if (action.range.endMs == duration) return null
+            return PlaybackStartupIntro(action.range, duration, target.segmentRevision, sources,
+                checkNotNull(resolved.intro).source)
+        }
+        return withTimeoutOrNull(1_500L) {
+            val local = rules(stream.item)
+            val initial = selected(local)
+            if (initial.intro?.candidate?.allowsAutoSkip == true) {
+                return@withTimeoutOrNull PlaybackStartupPlan(intro(initial))
+            }
+            val metadata = segmentDiscovery.metadata(client, stream, sourceCount, sources, lookupCommunityIds = useCommunity)
+            var seed = PlaybackSegmentSeed(metadata, sources, useCommunity, duration).takeUnless { metadata.unavailable }
+            val enriched = if (metadata.item == stream.item) local else rules(metadata.item)
+            if (PlaybackSegmentSource.Emby in providers) {
+                providers[PlaybackSegmentSource.Emby] = checkNotNull(
+                    negotiatedAndDiscoveredSegments(negotiated, metadata.embyFor(duration)),
+                )
+            }
+            val beforeCommunity = selected(enriched)
+            if (useCommunity && beforeCommunity.introStatus == PlaybackSegmentStatus.Loading) {
+                val community = segmentDiscovery.external(PlaybackSegmentSource.TheIntroDb, metadata, duration)
+                providers[PlaybackSegmentSource.TheIntroDb] = community
+                seed = seed?.copy(communityIntro = community)
+            }
+            PlaybackStartupPlan(intro(selected(enriched)), seed)
+        } ?: PlaybackStartupPlan()
     }
 
     fun retryPlaybackQueue() {
@@ -787,7 +841,8 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     fun playbackSourceFailed(runId: Int, checkpoint: PlaybackCheckpoint) {
         val connected = client ?: return
         val active = playback?.takeIf { it.id == runId } ?: return
-        if (swap != null || active.recovery != null || checkpoint.method == EmbyMethod.Transcode) return
+        if (swap != null || active.recovery != null && active.segmentReturn == null ||
+            checkpoint.method == EmbyMethod.Transcode) return
         val pending = PlaybackSwap(active, checkpoint, checkpoint, fallback = true, recover = false)
         swap = pending
         if (checkpoint.method == EmbyMethod.DirectPlay) {
@@ -804,7 +859,10 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         if (swap != null || prompt != null) return false
         val target = active.recovery ?: checkpoint
         val pending = PlaybackSwap(active, checkpoint, target, fallback = false, recover = true,
-            item = active.recoveryItem ?: active.stream.item, offers = active.recoveryOffers ?: active.offers)
+            item = active.recoveryItem ?: active.stream.item, offers = active.recoveryOffers ?: active.offers,
+            restoredRange = active.segmentReturn?.takeIf {
+                active.recoveryItem?.id == it.itemId && target.sourceId == it.checkpoint.sourceId
+            }?.range)
         swap = pending
         negotiateSwap(connected, pending, target.sourceId, target.method, target.choice)
         return true
@@ -820,23 +878,29 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 val offers = connected.offers(item, profile, sourceId, method, choice,
                     diskCacheEnabled = playbackSettings.value.cacheSize != PlaybackCacheSize.Off, timing = pending.timing,
                     preferredSourceId = if (sourceId == null) trackPreferences.source(connected.danmakuNamespace, item.id) else null,
-                    rememberedTracks = rememberedTracks(connected, item.id))
-                if (sourceId == null) pending.offers = offers
+                    rememberedTracks = if (pending.restoredRange == null) rememberedTracks(connected, item.id) else null)
+                if (sourceId == null || pending.restoredRange != null) pending.offers = offers
                 var offer = if (sourceId == null) offers.first() else offers.single()
                 val consent = item.id to offer.sourceId
                 if (offer.stream == null && method != EmbyMethod.Transcode && consent in consentedSources) {
                     offer = connected.offers(item, profile, offer.sourceId, EmbyMethod.Transcode, choice, timing = pending.timing,
-                        rememberedTracks = rememberedTracks(connected, item.id)).single()
+                        rememberedTracks = if (pending.restoredRange == null) rememberedTracks(connected, item.id) else null).single()
                 }
                 if (swap !== pending || client !== connected) return@launch
                 val stream = offer.stream
                 if (stream != null) {
+                    if (pending.segmentReturn != null && playbackQueue.nextAfter(pending.run.stream.item.id)?.id != item.id) {
+                        swap = null
+                        return@launch
+                    }
+                    if (item.id != pending.run.stream.item.id && playbackSidecarTrack(stream) != null) {
+                        pending.timing.markColdStart(PlaybackColdStart.ExternalSubtitle)
+                    }
                     if (stream.method == EmbyMethod.Transcode) consentedSources.add(consent)
                     pending.offers = pending.offers.map { if (it.sourceId == offer.sourceId) offer else it }
-                    val startup = if (item.id != pending.run.stream.item.id && pending.initialPosition.play) {
-                        startupPlan(connected, stream, pending.offers.size)
-                    } else PlaybackStartupPlan()
-                    if (swap === pending && client === connected) publishReplacement(pending, stream, startup)
+                    publishReplacement(pending, stream)
+                } else if (pending.automaticSegment) {
+                    swap = null
                 } else if (method == EmbyMethod.Transcode || consent in consentedSources) {
                     throw EmbyException(offer.reason ?: "Emby 未提供可用的视频转码流。")
                 } else {
@@ -844,19 +908,24 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 }
             } catch (failure: IOException) {
                 if (swap === pending && !handleAuthentication(connected, failure)) {
-                    playbackNotice = failure.safeNetworkMessage()
+                    if (!pending.automaticSegment) playbackNotice = failure.safeNetworkMessage()
                     swap = null
                 }
             }
         }
     }
 
-    private fun publishReplacement(pending: PlaybackSwap, stream: EmbyStream, startup: PlaybackStartupPlan) {
+    private fun publishReplacement(pending: PlaybackSwap, stream: EmbyStream, startup: PlaybackStartupPlan = PlaybackStartupPlan()) {
         val recovery = pending.run.recovery ?: pending.from.takeUnless { pending.fallback || pending.recover }
+        val fallbackRun = pending.run.takeIf {
+            pending.fallback && stream.item.id == it.stream.item.id && stream.sourceId == it.stream.sourceId
+        }
         playbackReplacement = PlaybackRun(nextPlaybackId++, stream, pending.offers, pending.initialPosition.play,
             recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
             if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers,
-            startupIntro = startup.intro, segmentSeed = startup.seed, timing = pending.timing, trackIntent = pending.trackIntent)
+            startupIntro = startup.intro, segmentSeed = startup.seed, timing = pending.timing, trackIntent = pending.trackIntent,
+            segmentReturn = pending.segmentReturn ?: fallbackRun?.segmentReturn,
+            restoredRange = pending.restoredRange ?: fallbackRun?.restoredRange)
     }
 
     fun cancelPlaybackSwitch(runId: Int) {
@@ -986,17 +1055,15 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private suspend fun openPlayback(connected: EmbyClient, stream: EmbyStream, offers: List<EmbyOffer>,
+    private fun openPlayback(connected: EmbyClient, stream: EmbyStream, offers: List<EmbyOffer>,
         timing: PlaybackTiming) {
-        val startup = startupPlan(connected, stream, offers.size)
         if (client !== connected) return
         prompt = null
         error = null
         playbackNotice = null
         consentedSources.clear()
         resumeRefresh?.cancel()
-        playback = PlaybackRun(nextPlaybackId++, stream, offers, startupIntro = startup.intro,
-            segmentSeed = startup.seed, timing = timing)
+        playback = PlaybackRun(nextPlaybackId++, stream, offers, timing = timing)
         loadQueue(stream.item)
     }
 

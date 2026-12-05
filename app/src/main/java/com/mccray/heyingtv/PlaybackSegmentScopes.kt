@@ -9,11 +9,13 @@ internal data class PlaybackSegmentTemplate(
 ) {
     fun forPlayback(kind: PlaybackSegmentKind, durationMs: Long): PlaybackSegment? {
         if (durationMs <= 0) return null
-        val end = segment.endMs ?: return null
+        val end = segment.endMs ?: referenceDurationMs.takeIf { segment.toEnd } ?: return null
         val delta = durationMs - referenceDurationMs
         val start = segment.startMs + if (kind == PlaybackSegmentKind.Credits) delta else 0L
         val finish = end + if (kind == PlaybackSegmentKind.Credits) delta else 0L
-        return if (start >= 0 && finish > start && finish <= durationMs) PlaybackSegment(start, finish) else null
+        return if (start >= 0 && finish > start && finish <= durationMs) {
+            PlaybackSegment(start, finish.takeUnless { segment.toEnd }, segment.toEnd)
+        } else null
     }
 }
 
@@ -22,6 +24,7 @@ internal data class PlaybackSegmentRules(
     val season: PlaybackSegmentMarks = PlaybackSegmentMarks(),
     val series: PlaybackSegmentMarks = PlaybackSegmentMarks(),
     val episodeDisabled: Set<PlaybackSegmentKind> = emptySet(),
+    val sharedDrafts: Map<PlaybackSegmentScope, PlaybackSegmentMarks> = emptyMap(),
 ) {
     fun at(scope: PlaybackSegmentScope): PlaybackSegmentMarks = when (scope) {
         PlaybackSegmentScope.Episode -> episode
@@ -29,9 +32,9 @@ internal data class PlaybackSegmentRules(
         PlaybackSegmentScope.Series -> series
     }
 
-    fun applyCopy(kind: PlaybackSegmentKind, selected: PlaybackSegmentScope): PlaybackSegment? =
-        at(selected).get(kind)?.takeIf { it.endMs != null }
-            ?: episode.get(kind)?.takeIf { it.endMs != null }
-            ?: season.get(kind)?.takeIf { it.endMs != null }
-            ?: series.get(kind)?.takeIf { it.endMs != null }
+    fun editingAt(scope: PlaybackSegmentScope): PlaybackSegmentMarks {
+        val confirmed = at(scope)
+        val drafts = sharedDrafts[scope] ?: return confirmed
+        return PlaybackSegmentMarks(drafts.intro ?: confirmed.intro, drafts.credits ?: confirmed.credits, drafts.pendingKind)
+    }
 }

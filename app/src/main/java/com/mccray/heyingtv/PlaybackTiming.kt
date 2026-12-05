@@ -2,6 +2,8 @@ package com.mccray.heyingtv
 
 import android.os.SystemClock
 
+internal enum class PlaybackColdStart { NoWarmSource, RulesChanged, ExternalSubtitle, IntroUnconfirmed }
+
 internal data class PlaybackStartupMetrics(
     val negotiatedMs: Long?,
     val probeMs: Long?,
@@ -12,6 +14,7 @@ internal data class PlaybackStartupMetrics(
     val decoderInitializationMs: Long?,
     val firstFrameMs: Long?,
     val episodeGapMs: Long?,
+    val coldStart: PlaybackColdStart? = null,
 )
 
 /** Per-attempt timings only; no URLs, identifiers or events kept in memory. */
@@ -28,6 +31,7 @@ internal class PlaybackTiming(
     private var byteFromNetwork: Boolean? = null
     private var decoderInitialization: Long? = null
     private var firstFrame: Long? = null
+    private var coldStart: PlaybackColdStart? = null
 
     @Synchronized fun markNegotiated() { negotiated = clock() }
     @Synchronized fun markProbed() { probed = clock() }
@@ -43,11 +47,12 @@ internal class PlaybackTiming(
         if (firstFrame == null && durationMs >= 0) decoderInitialization = durationMs
     }
     @Synchronized fun markFirstFrame() { if (firstFrame == null) firstFrame = clock() }
+    @Synchronized fun markColdStart(reason: PlaybackColdStart) { coldStart = reason }
 
     @Synchronized fun snapshot(): PlaybackStartupMetrics {
         fun elapsed(time: Long?) = time?.let { (it - startedAt).coerceAtLeast(0L) }
         return PlaybackStartupMetrics(elapsed(negotiated), elapsed(probed), elapsed(prepared), elapsed(mediaOpen),
             elapsed(firstByte), byteFromNetwork, decoderInitialization, elapsed(firstFrame),
-            switchFromEndAtMs?.let { from -> firstFrame?.let { (it - from).coerceAtLeast(0L) } })
+            switchFromEndAtMs?.let { from -> firstFrame?.let { (it - from).coerceAtLeast(0L) } }, coldStart)
     }
 }

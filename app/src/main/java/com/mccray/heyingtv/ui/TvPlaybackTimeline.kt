@@ -213,8 +213,8 @@ internal fun PlaybackTimeline(
     val theme = HeyingTheme.colors
     val primaryColor = theme.primary
     val focusIvory = theme.focusIvory
-    val introRanges = segments.intro?.candidate?.segments.orEmpty()
-    val creditsRanges = segments.credits?.candidate?.segments.orEmpty()
+    val introRanges = segments.intro?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty()
+    val creditsRanges = segments.credits?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty()
     val introDescription = timelineSegmentDescription(PlaybackSegmentKind.Intro, introRanges)
     val creditsDescription = timelineSegmentDescription(PlaybackSegmentKind.Credits, creditsRanges)
 

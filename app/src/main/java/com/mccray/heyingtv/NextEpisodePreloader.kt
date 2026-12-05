@@ -18,7 +18,11 @@ internal data class NextEpisodeTarget(
     val settings: NextEpisodePreloadPreferences,
     val cacheSize: PlaybackCacheSize,
     val segmentRevision: Int,
-    val autoSkipIntro: Boolean,
+    val introMode: PlaybackSegmentMode,
+    val originSourceId: String,
+    val preferredSourceId: String? = null,
+    val episodeCreditsMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
+    val autoplayNextEpisode: Boolean = true,
     val segmentSources: PlaybackSegmentSourcePreferences = PlaybackSegmentSourcePreferences(),
 )
 
@@ -28,9 +32,18 @@ internal data class PreparedNextEpisode(
     val offers: List<EmbyOffer>,
     val startupIntro: PlaybackStartupIntro?,
     val segmentSeed: PlaybackSegmentSeed? = null,
+    val owner: EmbyClient? = null,
 ) {
     val startPositionMs get() = startupIntro?.endMs ?: stream.startPositionMs
     val targetDurationMs get() = if (startupIntro == null) 12_000L else 5_000L
+
+    fun matches(target: NextEpisodeTarget, requestedStartMs: Long, play: Boolean): Boolean {
+        if (this.target != target || stream.item.id != target.itemId || stream.startPositionMs != requestedStartMs) return false
+        val intro = startupIntro ?: return true
+        return play && requestedStartMs in intro.range.startMs until intro.endMs &&
+            intro.confirm(stream.sourceDurationMs, true, startPositionMs, target.segmentRevision,
+                target.introMode, target.segmentSources) != null
+    }
 }
 
 internal data class NextEpisodeWarmth(
@@ -111,6 +124,7 @@ internal class NextEpisodePreloader(
         }
         allowed = canRead
         this.freeDiskBytes = freeDiskBytes.coerceAtLeast(0)
+        if (!canRead) cancelPreparation()
         allowWarmReads()
         if (next == null || !canRead || attempted) return
         attempted = true
@@ -145,6 +159,15 @@ internal class NextEpisodePreloader(
     fun pause() {
         allowed = false
         warm?.setAllowed(false)
+        cancelPreparation()
+    }
+
+    private fun cancelPreparation() {
+        if (warm == null && job?.isActive == true) {
+            job?.cancel()
+            job = null
+            attempted = false
+        }
     }
 
     fun planFor(runId: Int, itemId: String): PreparedNextEpisode? = warm?.plan?.takeIf {
@@ -160,7 +183,10 @@ internal class NextEpisodePreloader(
     }
 
     fun take(stream: EmbyStream): WarmEpisodeSource? {
-        val candidate = warm?.takeIf { reserved && it.plan.stream === stream } ?: return null
+        val candidate = warm?.takeIf { reserved && it.plan.stream === stream } ?: run {
+            clear()
+            return null
+        }
         warm = null
         clear()
         return candidate

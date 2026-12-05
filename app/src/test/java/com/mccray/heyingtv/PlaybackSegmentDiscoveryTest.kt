@@ -31,9 +31,12 @@ class PlaybackSegmentDiscoveryTest {
             assertEquals(PlaybackSegmentEpisode(2, 3, 321, "dvd", imdbOrder = false), metadata.episode)
             assertEquals(PlaybackSegment(43_000, 128_000), metadata.embyFor(1_200_000).intro?.segments?.single())
             val credits = requireNotNull(metadata.embyFor(1_200_000).credits)
-            assertEquals(PlaybackSegment(1_100_000), credits.segments.single())
-            assertFalse(credits.allowsAutoSkip)
+            assertEquals(PlaybackSegment(1_100_000, toEnd = true), credits.segments.single())
+            assertTrue(credits.allowsAutoSkip)
+            assertTrue(credits.allowsPrompt)
             assertEquals(PlaybackSegmentStatus.Unverified, metadata.embyFor(1_198_000).status)
+            assertFalse(requireNotNull(metadata.embyFor(1_198_000).intro).allowsPrompt)
+            assertFalse(requireNotNull(metadata.embyFor(0).credits).allowsAutoSkip)
             val episodeRequest = server.takeRequest()
             assertEquals("/Users/user/Items/episode", episodeRequest.requestUrl!!.encodedPath)
             assertTrue(episodeRequest.requestUrl!!.queryParameter("Fields")!!.contains("Chapters"))
@@ -68,7 +71,113 @@ class PlaybackSegmentDiscoveryTest {
             val result = discovery.external(PlaybackSegmentSource.TheIntroDb, metadata, 1_200_000)
             assertEquals(PlaybackSegment(43_000, 128_000), result.intro?.segments?.single())
             assertFalse(requireNotNull(result.intro).allowsAutoSkip)
+            assertFalse(requireNotNull(result.intro).allowsPrompt)
             assertEquals(PlaybackSegmentStatus.Unverified, result.status)
+        }
+    }
+
+    @Test fun aPinnedCutMissingFromTheItemCannotBeMatchedByCommunityRuntimeAlone() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json("""{"SeriesId":"series","ParentIndexNumber":1,"IndexNumber":1,
+                "MediaSources":[{"Id":"default","RunTimeTicks":12000000000}]}"""))
+            server.enqueue(json("""{"ProviderIds":{"Tvdb":"123"}}"""))
+            server.enqueue(json("""{"tvdb_id":123,"type":"tv","season":1,"episode":1,"group_duration_ms":1200000,
+                "intro":[{"start_ms":43000,"end_ms":128000,"confidence":0.98,"submission_count":12}]}"""))
+            val discovery = PlaybackSegmentDiscovery(PlaybackSegmentProviders(theIntroDbBase = server.url("/v4/")))
+            val metadata = discovery.metadata(client(server), stream(server, "pinned"), 1, PlaybackSegmentSourcePreferences())
+            val result = discovery.external(PlaybackSegmentSource.TheIntroDb, metadata, 1_200_000)
+            val intro = requireNotNull(result.intro)
+            assertEquals(PlaybackSegment(43_000, 128_000), intro.segments.single())
+            assertFalse(intro.allowsPrompt)
+            assertFalse(intro.allowsAutoSkip)
+        }
+    }
+
+    @Test fun creditsStartIsTerminalOnlyForEpisodes() {
+        val chapters = org.json.JSONArray("""[{"MarkerType":"CreditsStart","StartPositionTicks":920000000}]""")
+        val episode = requireNotNull(parseEmbySegments(chapters, isEpisode = true).credits)
+        assertEquals(PlaybackSegment(92_000, toEnd = true), episode.segments.single())
+        assertTrue(episode.allowsAutoSkip)
+        assertTrue(episode.allowsPrompt)
+        val movie = requireNotNull(parseEmbySegments(chapters, isEpisode = false).credits)
+        assertEquals(PlaybackSegment(92_000), movie.segments.single())
+        assertFalse(movie.allowsAutoSkip)
+        assertFalse(movie.allowsPrompt)
+    }
+
+    @Test fun ambiguousExternalAbsenceCannotSuppressAnotherSource() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json("""{"tvdb_id":123,"type":"tv","season":1,"episode":1,"group_duration_ms":1200000,
+                "intro":[{"start_ms":0,"end_ms":0,"confidence":0.98,"submission_count":12}]}"""))
+            val discovery = PlaybackSegmentDiscovery(PlaybackSegmentProviders(theIntroDbBase = server.url("/v4/")))
+            val metadata = PlaybackSegmentMetadata(stream(server, "selected").item, PlaybackSegmentIds(tvdb = 123),
+                PlaybackSegmentEpisode(1, 1), ambiguousCut = true)
+            val result = discovery.external(PlaybackSegmentSource.TheIntroDb, metadata, 1_200_000)
+            assertTrue(requireNotNull(result.intro).noSegment)
+            assertFalse(requireNotNull(result.intro).allowsAutoSkip)
+            assertFalse(requireNotNull(result.intro).allowsPrompt)
+            assertEquals(PlaybackSegmentStatus.Unverified, result.status)
+        }
+    }
+
+    @Test fun unknownOrMismatchedMetadataDurationNeverExecutesEvenAnAbsence() {
+        val metadata = PlaybackSegmentMetadata(EmbyItem("episode", "episode", 0, EmbyKind.EPISODE),
+            emby = PlaybackSegmentData(intro = PlaybackSegmentCandidate(noSegment = true, allowsAutoSkip = true)),
+            embyDurationMs = 100_000)
+        listOf(metadata.embyFor(102_000), metadata.embyFor(0),
+            metadata.copy(embyDurationMs = 0).embyFor(100_000)).forEach {
+            assertFalse(requireNotNull(it.intro).allowsAutoSkip)
+            assertFalse(requireNotNull(it.intro).allowsPrompt)
+            assertEquals(PlaybackSegmentStatus.Unverified, it.status)
+        }
+    }
+
+    @Test fun playbackInfoIntroAlreadyWorksAtTheFirstSeekableFrameWithoutAChapterRequest() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json("""{"PlaySessionId":"session","MediaSources":[
+                {"Id":"other","Container":"mp4","SupportsDirectPlay":true,"RunTimeTicks":1000000000,
+                 "Chapters":[{"MarkerType":"IntroStart","StartPositionTicks":0},{"MarkerType":"IntroEnd","StartPositionTicks":160000000}]},
+                {"Id":"selected","Container":"mp4","SupportsDirectPlay":true,"RunTimeTicks":1000000000,
+                 "Chapters":[{"MarkerType":"IntroStart","StartPositionTicks":0},{"MarkerType":"IntroEnd","StartPositionTicks":80000000}]}
+            ]}"""))
+            val item = EmbyItem("item", "episode", 0, EmbyKind.EPISODE)
+            val selected = requireNotNull(client(server).offers(item, org.json.JSONObject(),
+                preferredSourceId = "selected").first().stream)
+            val unavailable = PlaybackSegmentData(status = PlaybackSegmentStatus.Unavailable)
+            fun action(at: Long, duration: Long) = resolvePlaybackSegments(duration, PlaybackSegmentRules(
+                episode = PlaybackSegmentMarks(intro = PlaybackSegment(0), pendingKind = PlaybackSegmentKind.Intro),
+            ), mapOf(PlaybackSegmentSource.Emby to requireNotNull(negotiatedAndDiscoveredSegments(
+                selected.negotiatedSegments(duration), unavailable,
+            ))), PlaybackSegmentSourcePreferences()).actionAt(at, true, true, false)
+            val intro = requireNotNull(action(0, 100_000))
+            assertEquals(PlaybackSegment(0, 8_000), intro.range)
+            assertEquals(PlaybackSegmentMode.Auto,
+                intro.modeFor(PlaybackPreferences(introMode = PlaybackSegmentMode.Auto), true))
+            assertNull(action(8_000, 100_000))
+            assertNull(action(0, 0))
+            assertNull(action(0, 102_000))
+            assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun sameCutRuntimeFromItemMetadataCanValidateAnIntroWhenPlaybackInfoOmitsIt() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(json("""{"PlaySessionId":"session","MediaSources":[
+               {"Id":"selected","Container":"mp4","SupportsDirectPlay":true,
+                "Chapters":[{"MarkerType":"IntroStart","StartPositionTicks":0},{"MarkerType":"IntroEnd","StartPositionTicks":80000000}]}
+            ]}"""))
+            server.enqueue(json("""{"RunTimeTicks":1100000000,"MediaSources":[
+                {"Id":"other","RunTimeTicks":1100000000},{"Id":"selected","RunTimeTicks":1000000000}
+            ]}"""))
+            val connected = client(server)
+            val item = EmbyItem("item", "episode", 0, EmbyKind.EPISODE)
+            val selected = requireNotNull(connected.offers(item, org.json.JSONObject()).first().stream)
+            assertFalse(requireNotNull(selected.negotiatedSegments(100_000)?.intro).allowsPrompt)
+            val metadata = PlaybackSegmentDiscovery().metadata(connected, selected, 2,
+                PlaybackSegmentSourcePreferences(), lookupCommunityIds = false)
+            assertEquals(100_000L, metadata.embyDurationMs)
+            assertTrue(requireNotNull(selected.negotiatedSegments(100_000, metadata.embyDurationMs)?.intro).allowsAutoSkip)
+            assertFalse(requireNotNull(selected.negotiatedSegments(110_000, metadata.embyDurationMs)?.intro).allowsPrompt)
         }
     }
 

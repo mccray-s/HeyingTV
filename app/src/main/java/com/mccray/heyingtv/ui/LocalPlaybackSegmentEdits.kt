@@ -23,7 +23,7 @@ internal class LocalPlaybackSegmentEdits(
         private set
     var rules by mutableStateOf<PlaybackSegmentRules?>(null)
         private set
-    val editMarks get() = rules?.at(selectedScope)
+    val editMarks get() = rules?.editingAt(selectedScope)
     var saving by mutableStateOf(false)
         private set
     var notice by mutableStateOf<Int?>(null)
@@ -45,25 +45,23 @@ internal class LocalPlaybackSegmentEdits(
         kind: PlaybackSegmentKind,
         target: PlaybackSegmentScope = selectedScope,
         update: (PlaybackSegmentMarks) -> PlaybackSegmentMarks?,
-    ) {
-        val previous = rules?.at(target) ?: return
-        if (saving || target !in scopes) return
+    ): Boolean {
+        val previous = rules?.editingAt(target) ?: return false
+        if (saving || target !in scopes) return false
         notice = null
         val next = update(previous)
         if (next == null) {
             notice = R.string.segments_invalid_boundary
-            return
+            return false
         }
-        if (next == previous) return
-        save(scope) { store.save(key, target, kind, next) }
+        if (next != previous) save(scope) { store.save(key, target, kind, next) }
+        return true
     }
 
-    fun saveRange(scope: CoroutineScope, kind: PlaybackSegmentKind, segment: PlaybackSegment) =
-        edit(scope, kind) { it.withRange(kind, segment, key.durationMs) }
-
-    fun applyRange(scope: CoroutineScope, kind: PlaybackSegmentKind, target: PlaybackSegmentScope) {
-        val range = rules?.applyCopy(kind, selectedScope) ?: return
-        edit(scope, kind, target) { it.withRange(kind, range, key.durationMs) }
+    fun saveRange(scope: CoroutineScope, kind: PlaybackSegmentKind, segment: PlaybackSegment,
+        target: PlaybackSegmentScope = selectedScope): Boolean = edit(scope, kind, target) {
+        if (segment.toEnd) it.withTerminalCredits(segment.startMs, key.durationMs)
+        else it.withRange(kind, segment, key.durationMs)
     }
 
     fun toggleEpisodeDisabled(scope: CoroutineScope, kind: PlaybackSegmentKind) {

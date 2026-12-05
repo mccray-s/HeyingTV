@@ -188,6 +188,8 @@ internal class PlaybackSession(
     private var triedHdr10BaseLayer = false
     private var finalPosition: ReportPosition? = null
     private var finalCheckpoint: PlaybackCheckpoint? = null
+    private var segmentPreviewPosition: ReportPosition? = null
+    private var beforeEndSeek: ReportPosition? = null
     private var rateSwitch: RateSwitch? = null
     private var rateTimeout: Job? = null
     var changingPlaybackRate by mutableStateOf(false)
@@ -223,7 +225,7 @@ internal class PlaybackSession(
         player.prepare()
     }
 
-    fun confirmIntroStart(segmentRevision: Int, autoSkipIntro: Boolean, sources: PlaybackSegmentSourcePreferences): PlaybackSegment? {
+    fun confirmIntroStart(segmentRevision: Int, introMode: PlaybackSegmentMode, sources: PlaybackSegmentSourcePreferences): PlaybackSegment? {
         if (!checkingIntroStart) return null
         if (introStartFallback) {
             if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
@@ -234,7 +236,7 @@ internal class PlaybackSession(
         }
         val intro = startupIntro?.confirm(
             player.duration, player.playbackState == Player.STATE_READY && player.isCurrentMediaItemSeekable,
-            player.currentPosition, segmentRevision, autoSkipIntro, sources,
+            player.currentPosition, segmentRevision, introMode, sources,
         )
         if (intro == null) recoverIntroStart() else {
             checkingIntroStart = false
@@ -248,6 +250,7 @@ internal class PlaybackSession(
         if (closed || !checkingIntroStart || introStartFallback) return false
         introStartFallback = true
         diagnostics.discardHiddenFrame()
+        timing?.markColdStart(PlaybackColdStart.IntroUnconfirmed)
         player.playWhenReady = false
         val extractors = if (triedHdr10BaseLayer) {
             Hdr10BaseLayerExtractorsFactory(onBaseLayerOutput = diagnostics::noteHdr10BaseLayerOutput)
@@ -484,12 +487,30 @@ internal class PlaybackSession(
         false
     }
 
-    fun progress(event: String) {
-        if (!closed && reporting) reports.progress(position(), event)
+    fun beginSegmentPreview() {
+        segmentPreviewPosition = position()
+        pause()
     }
 
-    fun finish(): Deferred<Unit> {
-        val last = finalPosition ?: position()
+    fun endSegmentPreview() {
+        segmentPreviewPosition = null
+    }
+
+    fun setEndSeek(endSeek: Boolean) {
+        if (!endSeek) beforeEndSeek = null
+        else if (beforeEndSeek == null) beforeEndSeek = position()
+    }
+
+    fun progress(event: String) {
+        if (!closed && reporting && segmentPreviewPosition == null && beforeEndSeek == null) {
+            reports.progress(position(), event)
+        }
+    }
+
+    fun finish(completedAtMs: Long? = null): Deferred<Unit> {
+        val last = finalPosition ?: (segmentPreviewPosition ?: beforeEndSeek ?: position()).let { actual ->
+            if (completedAtMs == null) actual else actual.copy(position = completedAtMs, paused = true)
+        }
         if (!closed) {
             finalPosition = last
             finalCheckpoint = checkpoint()

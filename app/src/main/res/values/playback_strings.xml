@@ -40,6 +40,11 @@
     <string name="playback_info_first_frame">播放器准备至首帧</string>
     <string name="playback_info_play_to_picture">请求到可见首帧</string>
     <string name="playback_info_episode_gap">自然换集空档</string>
+    <string name="playback_info_cold_start">未使用预加载</string>
+    <string name="playback_info_cold_no_warm_source">没有可接管的暖源</string>
+    <string name="playback_info_cold_rules_changed">播放配置或片段规则已变更</string>
+    <string name="playback_info_cold_sidecar">加载当前选中的外挂字幕</string>
+    <string name="playback_info_cold_intro_unconfirmed">片头落点未通过校验，已回原位置</string>
     <string name="playback_info_negotiated">请求到协商完成</string>
     <string name="playback_info_probed">请求到片源探测完成</string>
     <string name="playback_info_prepare">请求到开始准备</string>
