@@ -2,6 +2,13 @@ package com.mccray.heyingtv
 
 internal enum class PlaybackSegmentSource { Episode, Emby, TheIntroDb, IntroDb, Local }
 internal val videoSegmentProviders = listOf(PlaybackSegmentSource.Emby, PlaybackSegmentSource.TheIntroDb, PlaybackSegmentSource.IntroDb)
+
+private val segmentPlaybackPriority = listOf(
+    PlaybackSegmentSource.Episode to PlaybackSegmentScope.Episode,
+    PlaybackSegmentSource.Local to PlaybackSegmentScope.Season,
+    PlaybackSegmentSource.Local to PlaybackSegmentScope.Series,
+) + videoSegmentProviders.map { it to null }
+
 internal enum class PlaybackSegmentStatus { NoData, Loading, MissingIdentity, Unavailable, Unverified, Conflict }
 
 internal data class PlaybackSegmentSourceOrder(
@@ -63,20 +70,15 @@ internal fun resolvePlaybackSegments(
     providers: Map<PlaybackSegmentSource, PlaybackSegmentData>,
     preferences: PlaybackSegmentSourcePreferences,
     localLoaded: Boolean = true,
-    allowSharedAuto: Boolean = true,
     isEpisode: Boolean = true,
+    episodeIdentityPending: Boolean = false,
 ): PlaybackResolvedSegments {
     fun choose(kind: PlaybackSegmentKind): Pair<PlaybackResolvedSegment?, PlaybackSegmentStatus> {
         val preference = preferences[kind]
         var provisional: PlaybackResolvedSegment? = null
         var waiting = !localLoaded
         var status = PlaybackSegmentStatus.NoData
-        val levels = listOf(
-            PlaybackSegmentSource.Episode to PlaybackSegmentScope.Episode,
-            PlaybackSegmentSource.Local to PlaybackSegmentScope.Season,
-            PlaybackSegmentSource.Local to PlaybackSegmentScope.Series,
-        ) + videoSegmentProviders.map { it to null }
-        for ((source, scope) in levels) {
+        for ((source, scope) in segmentPlaybackPriority) {
             if (source in preference.disabled) continue
             val data = if (scope == null) providers[source] else null
             if (data?.status == PlaybackSegmentStatus.Loading) waiting = true
@@ -87,37 +89,47 @@ internal fun resolvePlaybackSegments(
                     PlaybackSegmentScope.Season -> local?.season
                     PlaybackSegmentScope.Series -> local?.series
                 }?.get(kind)?.takeUnless { it.isDraft } ?: continue
-                PlaybackSegmentCandidate(listOf(mark), allowsAutoSkip = true)
+                PlaybackSegmentCandidate(listOf(mark))
             } else data?.get(kind) ?: continue
-            val ranges = if (durationMs > 0 && candidate.segments.any { it.toEnd && it.endMs == null }) {
+            val exact = scope == PlaybackSegmentScope.Episode
+            val ready = !waiting && (exact || !episodeIdentityPending)
+            val terminalAllowed = scope != null && kind == PlaybackSegmentKind.Credits && isEpisode
+            val ranges = if (terminalAllowed && durationMs > 0 && candidate.segments.any { it.toEnd && it.endMs == null }) {
                 candidate.segments.map { if (it.toEnd && it.endMs == null) it.copy(endMs = durationMs) else it }
             } else candidate.segments
-            val valid = durationMs > 0 && candidate.segments.all {
+            val valid = durationMs > 0 && ranges.all {
                 it.fits(durationMs) && !it.isDraft &&
-                    (!it.toEnd || kind == PlaybackSegmentKind.Credits && isEpisode &&
-                        (it.endMs == null || it.endMs == durationMs))
+                    (!it.toEnd || terminalAllowed && it.endMs == durationMs)
             } && ranges.zipWithNext().all { (a, b) -> a.endMs != null && a.endMs <= b.startMs }
-            val providerTrusted = when (data?.status) {
-                PlaybackSegmentStatus.Conflict, PlaybackSegmentStatus.Loading,
-                PlaybackSegmentStatus.Unavailable, PlaybackSegmentStatus.MissingIdentity -> false
-                PlaybackSegmentStatus.Unverified -> candidate.allowsAutoSkip && source != PlaybackSegmentSource.IntroDb
-                else -> source != PlaybackSegmentSource.IntroDb
-            }
-            val trusted = (scope != null || providerTrusted) && candidate.allowsPrompt &&
-                (scope == null || scope == PlaybackSegmentScope.Episode || allowSharedAuto)
-            if (candidate.noSegment && candidate.allowsAutoSkip && trusted && localLoaded && !waiting) {
-                return PlaybackResolvedSegment(source, candidate.copy(segments = emptyList()), scope) to PlaybackSegmentStatus.NoData
+            val providerTrusted = source != PlaybackSegmentSource.IntroDb && data?.status == PlaybackSegmentStatus.NoData
+            val trusted = (scope != null || providerTrusted) && candidate.allowsPrompt
+            // Compare only results already fetched. A disagreement is not a vote for the first provider.
+            val ambiguous = trusted && scope == null &&
+                listOf(PlaybackSegmentSource.Emby, PlaybackSegmentSource.TheIntroDb).any { otherSource ->
+                    if (otherSource == source || otherSource in preference.disabled) false else {
+                        val otherData = providers[otherSource]
+                        val other = otherData?.get(kind)
+                        otherData?.status == PlaybackSegmentStatus.NoData && other?.allowsPrompt == true &&
+                            (other.noSegment || other.segments.isNotEmpty() && other.segments.all {
+                                it.fits(durationMs) && !it.isDraft && !it.toEnd
+                            }) && candidate.materiallyDiffersFrom(other)
+                    }
+                }
+            if (candidate.noSegment && valid && trusted && ready && !ambiguous) {
+                return PlaybackResolvedSegment(source, candidate.copy(segments = emptyList(), allowsAutoSkip = false), scope) to PlaybackSegmentStatus.NoData
             }
             if (ranges.isEmpty()) continue
-            val executable = valid && trusted && localLoaded && !waiting
+            val executable = valid && trusted && ready && !ambiguous
             val selected = PlaybackResolvedSegment(source, candidate.copy(
                 segments = ranges,
-                allowsAutoSkip = executable && candidate.allowsAutoSkip && kind !in local?.episodeDisabled.orEmpty(),
+                allowsAutoSkip = executable && (kind == PlaybackSegmentKind.Intro || exact) &&
+                    kind !in local?.episodeDisabled.orEmpty(),
                 allowsPrompt = executable,
             ), scope)
             if (valid && trusted) {
                 return selected to when {
-                    waiting -> PlaybackSegmentStatus.Loading
+                    ambiguous -> PlaybackSegmentStatus.Conflict
+                    !ready -> PlaybackSegmentStatus.Loading
                     !executable -> PlaybackSegmentStatus.Unverified
                     else -> PlaybackSegmentStatus.NoData
                 }
@@ -126,7 +138,7 @@ internal fun resolvePlaybackSegments(
             if (!valid && status == PlaybackSegmentStatus.NoData) status = PlaybackSegmentStatus.Conflict
         }
         return provisional to when {
-            waiting -> PlaybackSegmentStatus.Loading
+            waiting || episodeIdentityPending -> PlaybackSegmentStatus.Loading
             provisional != null && status == PlaybackSegmentStatus.NoData -> PlaybackSegmentStatus.Unverified
             else -> status
         }
@@ -134,14 +146,21 @@ internal fun resolvePlaybackSegments(
 
     val (intro, introStatus) = choose(PlaybackSegmentKind.Intro)
     val (credits, creditsStatus) = choose(PlaybackSegmentKind.Credits)
-    val overlaps = intro?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty().any { a ->
-        credits?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty().any { b ->
-            a.startMs < (b.endMs ?: b.startMs) && b.startMs < (a.endMs ?: a.startMs)
-        }
+    val introRanges = intro?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty()
+    val creditsRanges = credits?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty()
+    val overlaps = introRanges.any { a ->
+        creditsRanges.any { b -> a.startMs < (b.endMs ?: durationMs) && b.startMs < (a.endMs ?: durationMs) }
     }
-    return if (overlaps) PlaybackResolvedSegments(intro?.panelOnly(), credits?.panelOnly(),
-        PlaybackSegmentStatus.Conflict, PlaybackSegmentStatus.Conflict)
-    else PlaybackResolvedSegments(intro, credits, introStatus, creditsStatus)
+    if (!overlaps) return PlaybackResolvedSegments(intro, credits, introStatus, creditsStatus)
+    val introRank = intro?.scope?.ordinal ?: Int.MAX_VALUE
+    val creditsRank = credits?.scope?.ordinal ?: Int.MAX_VALUE
+    val keepIntro = introRank < creditsRank
+    val keepCredits = creditsRank < introRank
+    return PlaybackResolvedSegments(
+        if (keepIntro) intro else intro?.panelOnly(), if (keepCredits) credits else credits?.panelOnly(),
+        if (keepIntro) introStatus else PlaybackSegmentStatus.Conflict,
+        if (keepCredits) creditsStatus else PlaybackSegmentStatus.Conflict,
+    )
 }
 
 internal fun PlaybackSegment.fits(durationMs: Long): Boolean =
@@ -149,3 +168,11 @@ internal fun PlaybackSegment.fits(durationMs: Long): Boolean =
 
 private fun PlaybackResolvedSegment.panelOnly(): PlaybackResolvedSegment =
     copy(candidate = candidate.copy(allowsAutoSkip = false, allowsPrompt = false))
+
+private fun PlaybackSegmentCandidate.materiallyDiffersFrom(other: PlaybackSegmentCandidate): Boolean =
+    noSegment != other.noSegment || segments.size != other.segments.size ||
+        segments.zip(other.segments).any { (a, b) ->
+            kotlin.math.abs(a.startMs - b.startMs) > 1_000 ||
+                (a.endMs == null) != (b.endMs == null) ||
+                a.endMs != null && b.endMs != null && kotlin.math.abs(a.endMs - b.endMs) > 1_000
+        }

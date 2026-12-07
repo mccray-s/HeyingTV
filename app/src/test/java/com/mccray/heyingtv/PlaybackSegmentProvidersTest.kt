@@ -27,7 +27,8 @@ class PlaybackSegmentProvidersTest {
             assertEquals("/v4/media?tvdb_id=123&season=1&episode=2&mapping=dvd&tvdb_episode_id=789&duration_ms=100000&details=true&merge_unknown=false",
                 server.takeRequest().path)
             assertEquals(listOf(PlaybackSegment(0, 20_000)), result.intro!!.segments)
-            assertTrue(result.intro!!.allowsAutoSkip)
+            assertFalse(result.intro!!.allowsAutoSkip)
+            assertTrue(result.intro!!.allowsPrompt)
         }
     }
 
@@ -37,9 +38,9 @@ class PlaybackSegmentProvidersTest {
                 """[${stamp(80000, null)}]""")))
             val data = providers(server).lookup(PlaybackSegmentSource.TheIntroDb, tv)
             assertEquals(listOf(PlaybackSegment(0, 10_000), PlaybackSegment(20_000, 30_000)), data.intro!!.segments)
-            assertEquals(listOf(PlaybackSegment(80_000, toEnd = true)), data.credits!!.segments)
-            assertTrue(data.credits!!.allowsAutoSkip)
-            assertTrue(data.credits!!.allowsPrompt)
+            assertEquals(listOf(PlaybackSegment(80_000)), data.credits!!.segments)
+            assertFalse(data.credits!!.allowsAutoSkip)
+            assertFalse(data.credits!!.allowsPrompt)
         }
     }
 
@@ -49,7 +50,8 @@ class PlaybackSegmentProvidersTest {
             server.enqueue(ok(theIntro("""[${stamp(0, 0)}]""")))
             val none = provider.lookup(PlaybackSegmentSource.TheIntroDb, tv)
             assertTrue(none.intro!!.noSegment)
-            assertTrue(none.intro!!.allowsAutoSkip)
+            assertFalse(none.intro!!.allowsAutoSkip)
+            assertTrue(none.intro!!.allowsPrompt)
             assertNull(none.credits)
             server.enqueue(ok(theIntro("""[${stamp(0, 0)},${stamp(10000, 20000)}]""")))
             assertNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).intro)
@@ -195,21 +197,22 @@ class PlaybackSegmentProvidersTest {
         }
     }
 
-    @Test fun splitCreditsKeepProgrammeGapsAndOnlyTheRawLastSegmentCanBeTerminal() = runBlocking {
+    @Test fun splitCreditsKeepProgrammeGapsAndNeverInferTerminal() = runBlocking {
         MockWebServer().use { server ->
             val provider = providers(server)
             listOf<Long?>(null, 100_000).forEach { end ->
                 server.enqueue(ok(theIntro("[]", """[${stamp(60000, 70000)},${stamp(85000, end)}]""")))
                 val credits = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
                 assertEquals(listOf(PlaybackSegment(60_000, 70_000),
-                    PlaybackSegment(85_000, toEnd = true)), credits.segments)
-                assertTrue(credits.allowsAutoSkip)
-                assertTrue(credits.allowsPrompt)
+                    PlaybackSegment(85_000, end)), credits.segments)
+                assertFalse(credits.allowsAutoSkip)
+                assertEquals(end != null, credits.allowsPrompt)
             }
             server.enqueue(ok(theIntro("[]", """[${stamp(60000, 70000)},${stamp(85000, 95000)}]""")))
             val bounded = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
             assertEquals(listOf(PlaybackSegment(60_000, 70_000), PlaybackSegment(85_000, 95_000)), bounded.segments)
-            assertTrue(bounded.allowsAutoSkip)
+            assertFalse(bounded.allowsAutoSkip)
+            assertTrue(bounded.allowsPrompt)
             server.enqueue(ok(theIntro("[]", """[${stamp(60000, null)},${stamp(85000, 95000)}]""")))
             val ambiguous = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, tv).credits)
             assertEquals(listOf(PlaybackSegment(60_000), PlaybackSegment(85_000, 95_000)), ambiguous.segments)
@@ -238,7 +241,7 @@ class PlaybackSegmentProvidersTest {
                 server.enqueue(ok(response))
                 val credits = requireNotNull(provider.lookup(PlaybackSegmentSource.TheIntroDb, movie).credits)
                 assertEquals(listOf(PlaybackSegment(80_000, end)), credits.segments)
-                assertEquals(end != null, credits.allowsAutoSkip)
+                assertFalse(credits.allowsAutoSkip)
                 assertEquals(end != null, credits.allowsPrompt)
             }
         }

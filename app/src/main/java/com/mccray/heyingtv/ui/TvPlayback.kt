@@ -363,8 +363,7 @@ internal fun PlaybackSurface(
     val queueEnabled = !blocked && !state.finishing && !switching && !rateChanging &&
         !session.checkingIntroStart && (available || state.ended)
     val captureEnabled = canAdjustPlayback && state.ready
-    val seed = run.segmentSeed?.takeIf { it.sources == sourcePreferences }
-    var metadata by remember(run.stream, sourcePreferences) { mutableStateOf(seed?.metadata) }
+    var metadata by remember(run.stream, sourcePreferences) { mutableStateOf<PlaybackSegmentMetadata?>(null) }
     val queuedItem = queue.items.getOrNull(queueIndex)
     val identity = remember(run.stream, metadata?.item, queuedItem) {
         val item = metadata?.item ?: run.stream.item
@@ -394,23 +393,20 @@ internal fun PlaybackSurface(
             overrideMarks.intro ?: localRules.episode.intro, overrideMarks.credits ?: localRules.episode.credits,
         ))
     }
-    val sharedCutConfirmed = run.restoredRange == null && (run.offers.singleOrNull()?.let {
-        it.sourceId == run.stream.sourceId && it.stream != null && declaredDuration > 0 &&
-            kotlin.math.abs(declaredDuration - lookupDuration) <= 1_000
-    } == true)
     val waitingForIdentity = isEpisode && (identity.seriesId == null || identity.seasonNumber == null)
-    val localLoaded = rules != null && (metadata != null || !waitingForIdentity)
+    // A season-specific mark can supersede a series or Emby interval after this lookup.
+    val episodeIdentityPending = waitingForIdentity && metadata == null
+    val localLoaded = rules != null
     fun resolveWith(results: Map<PlaybackSegmentSource, PlaybackSegmentData>, timelineMs: Long = duration) =
-        resolvePlaybackSegments(timelineMs, rules, results, sourcePreferences, localLoaded = localLoaded,
-            allowSharedAuto = sharedCutConfirmed, isEpisode = isEpisode)
-    val localOnly = remember(lookupDuration, rules, sourcePreferences, sharedCutConfirmed, isEpisode) {
-        resolvePlaybackSegments(lookupDuration, rules, emptyMap(), sourcePreferences,
-            allowSharedAuto = sharedCutConfirmed, isEpisode = isEpisode)
+        resolvePlaybackSegments(timelineMs, rules, results, sourcePreferences,
+            localLoaded = localLoaded, isEpisode = isEpisode, episodeIdentityPending = episodeIdentityPending)
+    val localOnly = remember(lookupDuration, rules, sourcePreferences, isEpisode, localLoaded, episodeIdentityPending) {
+        resolveWith(emptyMap(), lookupDuration)
     }
     fun wants(kind: PlaybackSegmentKind): Boolean = when (kind) {
         PlaybackSegmentKind.Intro -> preferences.introMode != PlaybackSegmentMode.Off
         PlaybackSegmentKind.Credits -> if (isEpisode) preferences.episodeCreditsMode != PlaybackSegmentMode.Off
-            else preferences.movieCreditsPrompt
+            else preferences.movieCreditsMode != PlaybackSegmentMode.Off
     }
     val lookupKinds = PlaybackSegmentKind.entries.filter { kind ->
         wants(kind) && localOnly[kind]?.candidate?.allowsPrompt != true
@@ -435,21 +431,21 @@ internal fun PlaybackSurface(
     val embyResults = if (sourcePreferences.enabled(PlaybackSegmentSource.Emby) && (embyData != null || embyRequested)) {
         mapOf(PlaybackSegmentSource.Emby to (embyData ?: loadingSegments))
     } else emptyMap()
-    val beforeCommunity = remember(lookupDuration, rules, embyResults, sourcePreferences, sharedCutConfirmed, isEpisode, localLoaded) {
+    val beforeCommunity = remember(lookupDuration, rules, embyResults, sourcePreferences, isEpisode, localLoaded, episodeIdentityPending) {
         resolveWith(embyResults, lookupDuration)
     }
     val missing = lookupKinds.filter { beforeCommunity[it]?.candidate?.allowsPrompt != true &&
         beforeCommunity[it]?.candidate?.noSegment != true }
     val wantedSources = videoSegmentProviders.filter { source ->
-        source != PlaybackSegmentSource.Emby && (missing + listOfNotNull(otherSourceKind)).any {
-            source !in sourcePreferences[it].disabled
-        }
+        source != PlaybackSegmentSource.Emby &&
+            (otherSourceKind?.let { source !in sourcePreferences[it].disabled } == true ||
+                source == PlaybackSegmentSource.TheIntroDb && missing.any { source !in sourcePreferences[it].disabled })
     }
     var communityMetadata by remember(run.stream, sourcePreferences) {
-        mutableStateOf(seed?.metadata?.takeIf { seed.lookedUpCommunityIds })
+        mutableStateOf<PlaybackSegmentMetadata?>(null)
     }
     var communityResults by remember(run.stream, sourcePreferences, lookupDuration) {
-        mutableStateOf(seed?.reusableCommunityIntro(lookupDuration)?.let { mapOf(PlaybackSegmentSource.TheIntroDb to it) }.orEmpty())
+        mutableStateOf(emptyMap<PlaybackSegmentSource, PlaybackSegmentData>())
     }
     LaunchedEffect(client, run.stream, sourcePreferences, lookupDuration, localLoaded, wantedSources, metadata) {
         if (!localLoaded || lookupDuration <= 0 || wantedSources.isEmpty() || embyRequested && metadata == null) return@LaunchedEffect
@@ -466,7 +462,7 @@ internal fun PlaybackSurface(
         }
     }
     val providerResults = embyResults + wantedSources.associateWith { communityResults[it] ?: loadingSegments } + communityResults
-    val resolved = remember(duration, rules, providerResults, sourcePreferences, sharedCutConfirmed, isEpisode, localLoaded) {
+    val resolved = remember(duration, rules, providerResults, sourcePreferences, isEpisode, localLoaded, episodeIdentityPending) {
         resolveWith(providerResults)
     }
     val segmentPass = remember(client, itemId, run.stream.sourceId) { PlaybackSegmentPass() }
@@ -648,9 +644,9 @@ internal fun PlaybackSurface(
         val actual = if (range.toEnd) range.copy(endMs = duration) else range
         val finish = checkNotNull(actual.endMs)
         val opposite = if (kind == PlaybackSegmentKind.Intro) PlaybackSegmentKind.Credits else PlaybackSegmentKind.Intro
-        if (resolved[opposite]?.candidate?.takeIf { it.allowsPrompt }?.segments.orEmpty().any {
-                actual.startMs < (it.endMs ?: it.startMs) && it.startMs < finish
-            }) return false
+        val otherMark = rules?.episode?.get(opposite)?.takeUnless { it.isDraft }
+        if (target == PlaybackSegmentScope.Episode && otherMark != null &&
+            actual.startMs < (otherMark.endMs ?: duration) && otherMark.startMs < finish) return false
         fun applied() {
             if (!state.active || state.released || model.playback?.id != run.id) return
             // Recording inside a range must not jump as soon as the editor closes. Preview seeking is not playback seeking.
@@ -1036,7 +1032,7 @@ internal fun PlaybackSurface(
 
     val pausedSegmentPosition = if (state.playing) 0L else state.position
     LaunchedEffect(session, resolved, canSeek, foreground, state.playing, pausedSegmentPosition, hasNextEpisode,
-        seekingPreview, preferences.introMode, preferences.episodeCreditsMode, preferences.movieCreditsPrompt,
+        seekingPreview, preferences.introMode, preferences.episodeCreditsMode, preferences.movieCreditsMode,
         preferences.autoplayNextEpisode, queue.loading, queue.error, state.requestedSegmentAction) {
         if (!canSeek || !foreground || seekingPreview || resolved.intro == null && resolved.credits == null) {
             segmentCue = null
@@ -1457,7 +1453,7 @@ internal fun PlaybackSurface(
                 }
                 PlaybackAction(stringResource(label, clock(remaining)), { requestVisibleSegmentAction() },
                     Modifier.align(Alignment.BottomEnd).padding(end = TvSafe, bottom = 30.dp)
-                        .focusProperties { canFocus = false })
+                        .focusProperties { canFocus = false }, primary = true)
             }
         }
         if (!controls && !state.ready && !terminal && !blocked && !state.finishing) {
@@ -1632,7 +1628,8 @@ internal fun PlaybackSurface(
                         if (showSegments) Box {
                             PlaybackIcon(painterResource(R.drawable.ic_playback_segments), stringResource(R.string.segments_title),
                                 { openQuickMenu(QuickMenu.Segments) }, dockModifier(DockTarget.Segment), enabled = canAdjustPlayback)
-                            if (quickMenu == QuickMenu.Segments && !blocked && segmentEdits != null) {
+                            val origin = segmentOrigin
+                            if (quickMenu == QuickMenu.Segments && !blocked && segmentEdits != null && origin != null) {
                                 PlaybackSegmentPopover(
                                     rules = rules,
                                     resolved = resolved,
@@ -1643,7 +1640,7 @@ internal fun PlaybackSurface(
                                     defaultScope = segmentEdits.defaultScope,
                                     durationMs = duration,
                                     isEpisode = isEpisode,
-                                    currentPosition = { segmentOrigin?.positionMs ?: state.position },
+                                    panelPositionMs = origin.positionMs,
                                     saving = segmentEdits.saving,
                                     notice = (segmentEdits.notice ?: R.string.segments_invalid_boundary.takeIf { segmentSaveRejected })
                                         ?.let { stringResource(it) },
@@ -1864,7 +1861,13 @@ internal fun PlaybackText(
 }
 
 @Composable
-internal fun PlaybackAction(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+internal fun PlaybackAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    primary: Boolean = false,
+) {
     val input = LocalTvInput.current
     val theme = HeyingTheme.colors
     val interaction = remember { MutableInteractionSource() }
@@ -1883,7 +1886,11 @@ internal fun PlaybackAction(label: String, onClick: () -> Unit, modifier: Modifi
                 }
             }
             .clip(shape)
-            .background(if (highlighted) theme.focusIvory else theme.panelSurface.copy(alpha = 0.92f))
+            .background(when {
+                highlighted -> theme.focusIvory
+                primary -> theme.primary
+                else -> theme.panelSurface.copy(alpha = 0.92f)
+            })
             .border(
                 width = if (highlighted) 2.dp else 1.dp,
                 color = if (highlighted) theme.primary else theme.primary.copy(alpha = 0.45f),
@@ -1895,7 +1902,11 @@ internal fun PlaybackAction(label: String, onClick: () -> Unit, modifier: Modifi
     ) {
         Text(
             label,
-            color = if (highlighted) theme.focusInk else theme.onSurface,
+            color = when {
+                highlighted -> theme.focusInk
+                primary -> theme.onPrimary
+                else -> theme.onSurface
+            },
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,

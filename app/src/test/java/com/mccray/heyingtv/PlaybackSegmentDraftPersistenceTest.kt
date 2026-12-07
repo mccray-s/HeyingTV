@@ -33,6 +33,38 @@ class PlaybackSegmentDraftPersistenceTest {
         assertNull(store.load(key.copy(namespace = "other-account")).draft(intro))
     }
 
+    @Test fun savedSeriesAndSeasonIntrosSupportAutoWithinTheirScopeButSharedCreditsOnlyPrompt() = runBlocking {
+        val preferences = MemoryPreferences().preferences
+        val store = PlaybackSegmentStore(preferences)
+        val seriesIntro = PlaybackSegment(0, 18_000)
+        val seasonIntro = PlaybackSegment(5_000, 12_000)
+        assertTrue(store.save(key, series, intro, PlaybackSegmentMarks(intro = seriesIntro)))
+        assertTrue(store.save(key, season, intro, PlaybackSegmentMarks(intro = seasonIntro)))
+        assertTrue(store.save(key, series, credits, PlaybackSegmentMarks(credits = PlaybackSegment(80_000, toEnd = true))))
+
+        val reloaded = PlaybackSegmentStore(preferences)
+        suspend fun resolve(item: PlaybackSegmentKey): PlaybackResolvedSegments =
+            resolvePlaybackSegments(item.durationMs, reloaded.load(item), emptyMap(), PlaybackSegmentSourcePreferences())
+
+        val nextEpisode = key.copy(itemId = "episode-2", sourceId = "cut-2", durationMs = 130_000)
+        val nextSeason = nextEpisode.copy(itemId = "season-2-episode-1", sourceId = "cut-3", seasonNumber = 2)
+        val sameSeason = resolve(nextEpisode)
+        assertNull(sameSeason.actionAt(0, true, true, true))
+        val seasonPrompt = requireNotNull(sameSeason.actionAt(8_000, true, true, true))
+        assertEquals(seasonIntro, seasonPrompt.range)
+        assertTrue(seasonPrompt.automatic)
+        val followingSeason = resolve(nextSeason)
+        val seriesPrompt = requireNotNull(followingSeason.actionAt(0, true, true, true))
+        assertEquals(seriesIntro, seriesPrompt.range)
+        assertTrue(seriesPrompt.automatic)
+        assertNull(followingSeason.actionAt(109_999, true, true, true))
+        val ending = requireNotNull(followingSeason.actionAt(110_000, true, true, true))
+        assertEquals(PlaybackSegment(110_000, 130_000, toEnd = true), ending.range)
+        assertEquals(PlaybackSegmentCue.NextEpisode, ending.cue)
+        assertFalse(ending.automatic)
+        assertNull(resolve(nextSeason.copy(seriesId = "other-show")).actionAt(8_000, true, true, true))
+    }
+
     @Test fun confirmedSaveClearsBothExplicitAndLegacyDraftsButPreservesOtherKind() = runBlocking {
         val memory = MemoryPreferences()
         val legacy = PlaybackSegmentMarks(intro = PlaybackSegment(2_000), credits = PlaybackSegment(90_000, 95_000), pendingKind = intro)
@@ -108,7 +140,7 @@ class PlaybackSegmentDraftPersistenceTest {
     @Test fun editorDoesNotPrefillUnconfirmedProviderTimings() {
         val candidate = PlaybackSegment(12_000, 28_000)
         val verified = PlaybackResolvedSegments(intro = PlaybackResolvedSegment(
-            PlaybackSegmentSource.TheIntroDb, PlaybackSegmentCandidate(listOf(candidate), allowsAutoSkip = true),
+            PlaybackSegmentSource.TheIntroDb, PlaybackSegmentCandidate(listOf(candidate)),
         ))
         val provisional = verified.copy(intro = verified.intro!!.copy(
             candidate = verified.intro.candidate.copy(allowsPrompt = false, allowsAutoSkip = false),

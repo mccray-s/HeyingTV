@@ -345,12 +345,11 @@ internal fun ColumnScope.PlaybackSettingsContent(
             ) { index -> settings.update(settings.value.copy(autoplayNextEpisode = index == 1)) }
             PlaybackChoice(
                 label = R.string.playback_settings_movie_credits,
-                value = stringResource(if (preferences.movieCreditsPrompt) R.string.playback_settings_segment_prompt
-                    else R.string.playback_settings_movie_credits_keep),
-                index = if (preferences.movieCreditsPrompt) 1 else 0,
-                last = 1,
+                value = stringResource(modeLabels[preferences.movieCreditsMode.ordinal]),
+                index = preferences.movieCreditsMode.ordinal,
+                last = PlaybackSegmentMode.entries.lastIndex,
                 modifier = rowFocus(9),
-            ) { index -> settings.update(settings.value.copy(movieCreditsPrompt = index == 1)) }
+            ) { index -> settings.update(settings.value.copy(movieCreditsMode = PlaybackSegmentMode.entries[index])) }
             PlaybackSettingsNote(stringResource(R.string.playback_settings_segment_note))
         }
         Column(Modifier.fillMaxWidth()) {

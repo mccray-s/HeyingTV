@@ -16,7 +16,7 @@ class PlaybackSettingsTest {
         assertEquals(PlaybackSegmentMode.Auto, restored.introMode)
         assertEquals(PlaybackSegmentMode.Prompt, restored.episodeCreditsMode)
         assertTrue(restored.autoplayNextEpisode)
-        assertFalse(restored.movieCreditsPrompt)
+        assertEquals(PlaybackSegmentMode.Prompt, restored.movieCreditsMode)
     }
 
     @Test fun invalidNewModesDoNotReviveLegacyAutoAndInvalidBooleansUseDefaults() {
@@ -30,7 +30,15 @@ class PlaybackSettingsTest {
         assertEquals(PlaybackSegmentMode.Prompt, settings.value.introMode)
         assertEquals(PlaybackSegmentMode.Prompt, settings.value.episodeCreditsMode)
         assertTrue(settings.value.autoplayNextEpisode)
-        assertFalse(settings.value.movieCreditsPrompt)
+        assertEquals(PlaybackSegmentMode.Prompt, settings.value.movieCreditsMode)
+    }
+
+    @Test fun anExplicitLegacyMovieChoiceIsPreservedButTheNewGlobalModeWins() {
+        val prefs = settingsPreferences(mutableMapOf("segment_movie_credits_prompt" to false))
+        val settings = PlaybackSettings(prefs)
+        assertEquals(PlaybackSegmentMode.Off, settings.value.movieCreditsMode)
+        settings.update(settings.value.copy(movieCreditsMode = PlaybackSegmentMode.Auto))
+        assertEquals(PlaybackSegmentMode.Auto, PlaybackSettings(prefs).value.movieCreditsMode)
     }
 
     @Test fun savingKeepsIndependentModesAndDisabledSourcesButRemovesLegacyKeys() {
@@ -47,7 +55,7 @@ class PlaybackSettingsTest {
         val prefs = settingsPreferences(values)
         val settings = PlaybackSettings(prefs)
         val desired = settings.value.copy(introMode = PlaybackSegmentMode.Off,
-            episodeCreditsMode = PlaybackSegmentMode.Auto, autoplayNextEpisode = false, movieCreditsPrompt = true)
+            episodeCreditsMode = PlaybackSegmentMode.Auto, autoplayNextEpisode = false, movieCreditsMode = PlaybackSegmentMode.Prompt)
         assertFalse(settings.value.onlineSubtitles)
         assertTrue(settings.value.onlineSubtitleSources.assrt)
         assertFalse(settings.value.onlineSubtitleSources.openSubtitles)
@@ -58,7 +66,7 @@ class PlaybackSettingsTest {
         assertEquals(setOf(PlaybackSegmentSource.TheIntroDb), restored.segmentSources.intro.disabled)
         assertEquals(setOf(PlaybackSegmentSource.Emby, PlaybackSegmentSource.Local), restored.segmentSources.credits.disabled)
         for (key in listOf("auto_skip_local_intro", "auto_skip_local_credits", "auto_next_at_fixed_credits",
-            "segment_intro_order", "segment_credits_order")) assertFalse(key, values.containsKey(key))
+            "segment_intro_order", "segment_credits_order", "segment_movie_credits_prompt")) assertFalse(key, values.containsKey(key))
     }
 
     @Test fun legacyCaptionSelectionsMigrateAndSurviveUnrelatedUpdates() {

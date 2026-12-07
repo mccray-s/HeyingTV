@@ -159,8 +159,8 @@ internal class PlaybackSegmentProviders(
         // Alternative IDs are server-resolved; without echoed IDs we cannot corroborate identity.
         val matched = media.ids.tvdb == tvdb && duration != null && duration > 0 &&
             abs(duration - media.durationMs) <= minOf(15_000L, media.durationMs / 100)
-        val intro = theIntroCandidate(json.optJSONArray("intro"), false, media.durationMs, matched, media.episode != null)
-        val credits = theIntroCandidate(json.optJSONArray("credits"), true, media.durationMs, matched, media.episode != null)
+        val intro = theIntroCandidate(json.optJSONArray("intro"), false, media.durationMs, matched)
+        val credits = theIntroCandidate(json.optJSONArray("credits"), true, media.durationMs, matched)
         return result(intro, credits)
     }
 
@@ -172,9 +172,7 @@ internal class PlaybackSegmentProviders(
             json.long("episode") == episode.episode.toLong()
     }
 
-    private fun theIntroCandidate(array: JSONArray?, credits: Boolean, runtime: Long, matched: Boolean,
-        isEpisode: Boolean,
-    ): PlaybackSegmentCandidate? {
+    private fun theIntroCandidate(array: JSONArray?, credits: Boolean, runtime: Long, matched: Boolean): PlaybackSegmentCandidate? {
         if (array == null || array.length() == 0) return null
         val ranges = ArrayList<PlaybackSegment>(array.length())
         var noSegment = false
@@ -194,16 +192,13 @@ internal class PlaybackSegmentProviders(
             }
             if (end == null && (!credits || !value.isNull("end_ms"))) return null
             if (!validRange(start, end ?: runtime, runtime)) return null
-            val terminal = credits && isEpisode && trusted && index == array.length() - 1 &&
-                (end == null || end == runtime) && ranges.all { (it.endMs ?: runtime) <= start }
-            // A missing intermediate endpoint cannot establish where programme content resumes.
-            // Movies require an explicit bounded interval, even for a verified runtime.
-            if (end == null && !terminal) trusted = false
-            ranges.add(PlaybackSegment(start, end.takeUnless { terminal }, toEnd = terminal))
+            // A provider endpoint never proves that no programme content follows the credits.
+            if (end == null) trusted = false
+            ranges.add(PlaybackSegment(start, end))
         }
         if (noSegment && ranges.isNotEmpty()) return null
         val ordered = ordered(ranges)
-        return PlaybackSegmentCandidate(ordered, allowsAutoSkip = trusted, noSegment = noSegment,
+        return PlaybackSegmentCandidate(ordered, allowsAutoSkip = false, noSegment = noSegment,
             allowsPrompt = trusted)
     }
 
@@ -256,7 +251,8 @@ internal class PlaybackSegmentProviders(
     private fun result(intro: PlaybackSegmentCandidate?, credits: PlaybackSegmentCandidate?): PlaybackSegmentData =
         PlaybackSegmentData(intro, credits, when {
             intro == null && credits == null -> PlaybackSegmentStatus.NoData
-            intro?.allowsAutoSkip == false || credits?.allowsAutoSkip == false -> PlaybackSegmentStatus.Unverified
+            intro?.allowsPrompt == true || credits?.allowsPrompt == true -> PlaybackSegmentStatus.NoData
+            intro != null || credits != null -> PlaybackSegmentStatus.Unverified
             else -> PlaybackSegmentStatus.NoData
         })
 

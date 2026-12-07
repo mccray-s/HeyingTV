@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="segments_title">片头片尾</string>
+    <string name="segments_quick_intro">将片头标记到这里</string>
+    <string name="segments_quick_credits">将片尾标记从这里开始</string>
+    <string name="segments_quick_switch">切换为标记%1$s</string>
+    <string name="segments_quick_locked">已锁定 %1$s · %2$s</string>
+    <string name="segments_quick_hint">使用打开面板时的位置，仅保存当前条目和片源。</string>
+    <string name="segments_advanced">高级编辑</string>
     <string name="segments_intro">片头</string>
     <string name="segments_credits">片尾</string>
     <string name="segments_invalid_boundary">时间无效：结束要晚于开始，片头片尾不能重叠。</string>
@@ -50,7 +56,7 @@
     <string name="segments_use_once">仅本次使用</string>
     <string name="segments_save_episode">记为本集</string>
     <string name="segments_save_movie">记为本片</string>
-    <string name="segments_confirm_overwrite">再次确认覆盖%1$s%2$s</string>
+    <string name="segments_confirm_overwrite">覆盖%1$s%2$s？</string>
     <string name="segments_editor_record_hint">先找画面，再记开始或结束，顺序不限。返回或取消恢复原观看位置。</string>
     <string name="segments_cancel_edit">取消编辑</string>
     <string name="segments_local_confirmed">本地已确认</string>
@@ -67,7 +73,8 @@
     <string name="segments_management_hint">编辑中的时间和草稿不会影响实际播放。</string>
     <string name="segments_edit_kind">%1$s · 编辑</string>
     <string name="segments_save_scope">选择保存范围</string>
-    <string name="segments_save_complete">保存完整标记…</string>
+    <string name="segments_save_complete">保存标记…</string>
+    <string name="segments_confirm_save">确认保存</string>
     <string name="segments_continue_edit">继续编辑</string>
     <string name="segments_keep_draft">保留本集草稿</string>
     <string name="segments_draft_hint">仅当前片源的本集草稿，不用于跳过，不改已有标记。</string>
@@ -84,8 +91,8 @@
     <string name="segments_missing_start">尚缺开始时间；已选的结束方式会保留。</string>
     <string name="segments_missing_end">尚缺结束时间；请继续找画面并标记结束。</string>
     <string name="segments_missing_end_terminal">尚缺结束方式；请标记结束，或明确选择一直到播完。</string>
-    <string name="segments_mark_start">将预览位置记为开始</string>
-    <string name="segments_mark_end">将预览位置记为结束</string>
+    <string name="segments_mark_start">设为开始</string>
+    <string name="segments_mark_end">设为结束</string>
     <string name="segments_until_end">一直到播完</string>
     <string name="segments_until_end_hint">明确选择终止片尾；也可以标记结束，保存有界区间。</string>
     <string name="segments_delete_scope">删除%1$s标记</string>

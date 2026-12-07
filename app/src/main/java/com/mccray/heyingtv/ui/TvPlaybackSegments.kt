@@ -16,13 +16,16 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.PlaybackPreferences
 import com.mccray.heyingtv.PlaybackResolvedSegments
@@ -37,10 +40,18 @@ import com.mccray.heyingtv.PlaybackSegmentSource
 import com.mccray.heyingtv.PlaybackSegmentSourcePreferences
 import com.mccray.heyingtv.PlaybackSegmentStatus
 import com.mccray.heyingtv.R
+import com.mccray.heyingtv.quickPlaybackSegment
+import com.mccray.heyingtv.recommendedQuickSegmentKind
 import com.mccray.heyingtv.segmentEditorDraft
 import com.mccray.heyingtv.videoSegmentProviders
 
-private enum class SegmentPage { Root, ManageKinds, Manage, Scope, Edit, Sources, Candidate }
+private enum class SegmentPage { Quick, Root, ManageKinds, Manage, Scope, Edit, Sources, Candidate }
+
+private enum class SegmentPreviewMark(val id: String, val label: Int, val icon: Int) {
+    Zero("zero", R.string.segments_from_zero, R.drawable.ic_segment_mark_zero),
+    Start("start", R.string.segments_mark_start, R.drawable.ic_segment_mark_start),
+    End("end", R.string.segments_mark_end, R.drawable.ic_segment_mark_end),
+}
 
 private data class SegmentPanelAction(
     val id: String,
@@ -49,6 +60,11 @@ private data class SegmentPanelAction(
     val enabled: Boolean = true,
     val destructive: Boolean = false,
     val invoke: () -> Unit,
+)
+
+private data class SegmentPanelFooter(
+    val primary: SegmentPanelAction,
+    val secondary: SegmentPanelAction,
 )
 
 private data class SegmentPanelCandidate(
@@ -69,7 +85,7 @@ internal fun PlaybackSegmentPopover(
     defaultScope: PlaybackSegmentScope,
     durationMs: Long,
     isEpisode: Boolean,
-    currentPosition: () -> Long,
+    panelPositionMs: Long,
     saving: Boolean,
     notice: String?,
     onSave: (PlaybackSegmentKind, PlaybackSegment, PlaybackSegmentScope, () -> Unit) -> Boolean,
@@ -82,8 +98,10 @@ internal fun PlaybackSegmentPopover(
     onUse: (PlaybackSegmentKind, PlaybackSegment, Boolean) -> Boolean,
     onDismiss: () -> Unit,
 ) {
-    var page by remember { mutableStateOf(SegmentPage.Root) }
-    var kind by remember { mutableStateOf(PlaybackSegmentKind.Intro) }
+    val lockedPositionMs = remember { panelPositionMs }
+    var page by remember { mutableStateOf(SegmentPage.Quick) }
+    var quickKind by remember { mutableStateOf(recommendedQuickSegmentKind(lockedPositionMs, durationMs)) }
+    var kind by remember { mutableStateOf(quickKind) }
     var candidate by remember { mutableStateOf<SegmentPanelCandidate?>(null) }
     var draft by remember { mutableStateOf(PlaybackSegmentDraft()) }
     var cursor by remember { mutableLongStateOf(0L) }
@@ -96,7 +114,8 @@ internal fun PlaybackSegmentPopover(
     var previewing by remember { mutableStateOf(false) }
     val focusHistory = remember { mutableMapOf<String, String>() }
     val terminalAllowed = isEpisode && kind == PlaybackSegmentKind.Credits
-    val complete = draft.complete(kind, durationMs, isEpisode)
+    val quickSegment = quickPlaybackSegment(quickKind, lockedPositionMs, durationMs, isEpisode)
+    val complete = if (page == SegmentPage.Quick) quickSegment else draft.complete(kind, durationMs, isEpisode)
 
     fun dismiss() {
         onOtherSources(null)
@@ -117,7 +136,11 @@ internal fun PlaybackSegmentPopover(
             deleteScope != null -> deleteScope = null
             confirmDiscardDraft -> confirmDiscardDraft = false
             confirmCandidate != null -> confirmCandidate = null
-            page == SegmentPage.Edit || page == SegmentPage.Root -> dismiss()
+            page == SegmentPage.Edit || page == SegmentPage.Quick -> dismiss()
+            page == SegmentPage.Root -> {
+                kind = quickKind
+                page = SegmentPage.Quick
+            }
             page == SegmentPage.Scope -> page = SegmentPage.Edit
             page == SegmentPage.Candidate -> {
                 restorePreview()
@@ -137,7 +160,7 @@ internal fun PlaybackSegmentPopover(
     fun openEditor(entry: PlaybackSegmentKind) {
         kind = entry
         draft = segmentEditorDraft(rules, resolved, entry)
-        cursor = currentPosition().coerceIn(0L, durationMs.coerceAtLeast(0L))
+        cursor = lockedPositionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
         invalid = false
         page = SegmentPage.Edit
     }
@@ -159,7 +182,7 @@ internal fun PlaybackSegmentPopover(
 
     fun saveNow() {
         val segment = complete ?: return
-        if (saving || overlaps(segment, saveScope)) return
+        if (saving || rules == null || overlaps(segment, saveScope)) return
         invalid = !onSave(kind, segment, saveScope, ::dismiss)
     }
 
@@ -186,8 +209,26 @@ internal fun PlaybackSegmentPopover(
         actions += SegmentPanelAction(id, label, detail, enabled && !saving, destructive, invoke)
     }
 
+    var footer: SegmentPanelFooter? = null
+    fun saveFooter(
+        label: String,
+        alternateLabel: String,
+        alternate: () -> Unit,
+        detail: String? = null,
+        enabled: Boolean = true,
+        save: () -> Unit,
+    ) {
+        footer = SegmentPanelFooter(
+            SegmentPanelAction("save", label, detail, enabled && !saving, invoke = save),
+            SegmentPanelAction("cancel", alternateLabel, enabled = !saving, invoke = alternate),
+        )
+    }
+
     val scopeLabel = if (isEpisode) segmentScopeLabel(saveScope) else stringResource(R.string.segments_scope_movie)
-    val title = when (page) {
+    val title = if (confirmSave) {
+        stringResource(R.string.segments_confirm_overwrite, scopeLabel, segmentKindLabel(kind))
+    } else when (page) {
+        SegmentPage.Quick -> stringResource(R.string.segments_title)
         SegmentPage.Root -> stringResource(R.string.segments_title)
         SegmentPage.ManageKinds -> stringResource(R.string.segments_manage)
         SegmentPage.Manage -> stringResource(R.string.segments_manage_kind, segmentKindLabel(kind))
@@ -207,9 +248,8 @@ internal fun PlaybackSegmentPopover(
     }
     when {
         confirmSave -> {
-            action("confirm", stringResource(R.string.segments_confirm_overwrite, scopeLabel, segmentKindLabel(kind)),
-                segmentTimeLabel(complete)) { saveNow() }
-            action("cancel", stringResource(R.string.emby_cancel)) { confirmSave = false }
+            saveFooter(stringResource(R.string.segments_confirm_save), stringResource(R.string.emby_cancel),
+                alternate = { confirmSave = false }, enabled = rules != null, save = ::saveNow)
         }
         deleteScope != null -> {
             val scope = deleteScope!!
@@ -234,6 +274,29 @@ internal fun PlaybackSegmentPopover(
             }
             action("cancel", stringResource(R.string.emby_cancel)) { confirmCandidate = null }
         }
+        page == SegmentPage.Quick -> {
+            val overlap = quickSegment?.let { overlaps(it, PlaybackSegmentScope.Episode) } == true
+            val range = quickSegment?.let { segmentTimeLabel(it) }
+                ?: stringResource(R.string.segments_invalid_boundary)
+            action("quickSave", stringResource(
+                if (quickKind == PlaybackSegmentKind.Intro) R.string.segments_quick_intro
+                else R.string.segments_quick_credits,
+            ), stringResource(R.string.segments_quick_locked, clock(lockedPositionMs), range),
+                enabled = rules != null && quickSegment != null && !overlap) {
+                saveScope = PlaybackSegmentScope.Episode
+                val previous = rules?.at(saveScope)?.get(quickKind)
+                if (previous != null && previous != quickSegment) confirmSave = true else saveNow()
+            }
+            action("quickToggle", stringResource(R.string.segments_quick_switch,
+                segmentKindLabel(if (quickKind == PlaybackSegmentKind.Intro) PlaybackSegmentKind.Credits
+                    else PlaybackSegmentKind.Intro))) {
+                quickKind = if (quickKind == PlaybackSegmentKind.Intro) PlaybackSegmentKind.Credits
+                    else PlaybackSegmentKind.Intro
+                kind = quickKind
+                invalid = false
+            }
+            action("advanced", stringResource(R.string.segments_advanced)) { page = SegmentPage.Root }
+        }
         page == SegmentPage.Root -> {
             PlaybackSegmentKind.entries.forEach { entry ->
                 val selected = resolved[entry]
@@ -242,8 +305,7 @@ internal fun PlaybackSegmentPopover(
                 val effectiveMode = when {
                     entry == PlaybackSegmentKind.Intro -> preferences.introMode
                     isEpisode -> preferences.episodeCreditsMode
-                    preferences.movieCreditsPrompt -> PlaybackSegmentMode.Prompt
-                    else -> PlaybackSegmentMode.Off
+                    else -> preferences.movieCreditsMode
                 }
                 val selectedSummary = when {
                     chosen?.noSegment == true -> stringResource(R.string.segments_explicit_none)
@@ -302,21 +364,6 @@ internal fun PlaybackSegmentPopover(
             }
         }
         page == SegmentPage.Edit -> {
-            action("start", stringResource(R.string.segments_mark_start),
-                draft.startMs?.let { clock(it) } ?: stringResource(R.string.segments_not_set)) {
-                draft = draft.copy(startMs = cursor)
-                invalid = false
-            }
-            action("end", stringResource(R.string.segments_mark_end),
-                if (draft.toEnd) stringResource(R.string.segments_until_end)
-                else draft.endMs?.let { clock(it) } ?: stringResource(R.string.segments_not_set)) {
-                draft = draft.copy(endMs = cursor, toEnd = false)
-                invalid = false
-            }
-            action("zero", stringResource(R.string.segments_from_zero)) {
-                draft = draft.copy(startMs = 0L)
-                invalid = false
-            }
             if (terminalAllowed) {
                 action("terminal", stringResource(R.string.segments_until_end) + if (draft.toEnd) " ✓" else "",
                     stringResource(R.string.segments_until_end_hint)) {
@@ -324,8 +371,10 @@ internal fun PlaybackSegmentPopover(
                     invalid = false
                 }
             }
-            action("save", stringResource(R.string.segments_save_complete),
-                missing ?: segmentTimeLabel(complete), enabled = complete != null) {
+            saveFooter(
+                stringResource(R.string.segments_save_complete), stringResource(R.string.segments_cancel_edit),
+                alternate = ::dismiss, detail = missing ?: segmentTimeLabel(complete), enabled = complete != null,
+            ) {
                 saveScope = defaultScope
                 confirmSave = false
                 page = SegmentPage.Scope
@@ -334,7 +383,6 @@ internal fun PlaybackSegmentPopover(
                 enabled = draft.startMs != null || draft.endMs != null || draft.toEnd) {
                 invalid = !onSaveDraft(kind, draft, ::dismiss)
             }
-            action("cancel", stringResource(R.string.segments_cancel_edit)) { dismiss() }
         }
         page == SegmentPage.Scope -> {
             scopes.forEach { scope ->
@@ -346,14 +394,17 @@ internal fun PlaybackSegmentPopover(
                 }
             }
             val overlap = complete?.let { overlaps(it, saveScope) } == true
-            action("save", stringResource(R.string.segments_save_scope_kind, scopeLabel, segmentKindLabel(kind)),
-                if (overlap) stringResource(R.string.segments_invalid_boundary) else segmentTimeLabel(complete),
-                enabled = complete != null && !overlap) {
+            saveFooter(
+                stringResource(R.string.segments_save_scope_kind, scopeLabel, segmentKindLabel(kind)),
+                stringResource(R.string.segments_continue_edit),
+                alternate = { page = SegmentPage.Edit },
+                detail = stringResource(R.string.segments_invalid_boundary).takeIf { overlap },
+                enabled = rules != null && complete != null && !overlap,
+            ) {
                 val previous = rules?.at(saveScope)?.get(kind)
                 if (previous != null && !previous.isDraft && previous != complete) confirmSave = true
                 else saveNow()
             }
-            action("edit", stringResource(R.string.segments_continue_edit)) { page = SegmentPage.Edit }
         }
         page == SegmentPage.Sources -> {
             val entries = mutableListOf<SegmentPanelCandidate>()
@@ -424,7 +475,7 @@ internal fun PlaybackSegmentPopover(
         }
     }
 
-    val editing = page == SegmentPage.Edit
+    val editing = page == SegmentPage.Edit && !confirmSave
     PlaybackMenuPopup(
         preferredWidth = if (editing) 480.dp else 408.dp,
         maxHeight = if (editing) 520.dp else 468.dp,
@@ -438,20 +489,34 @@ internal fun PlaybackSegmentPopover(
             } else event.confirmation
         },
     ) {
-        val pageKey = "${page.name}:${kind.name}:${candidate?.id}:$confirmSave:$deleteScope:$confirmDiscardDraft:$confirmCandidate"
+        val quickReady = page == SegmentPage.Quick && actions.firstOrNull()?.enabled == true
+        val pageKey = "${page.name}:${kind.name}:${candidate?.id}:$confirmSave:$deleteScope:$confirmDiscardDraft:$confirmCandidate:$quickReady"
         key(pageKey) {
             PlaybackSegmentsMenuContent(
                 title = title,
                 subtitle = if (editing) stringResource(R.string.segments_editor_record_hint)
-                    else if (page == SegmentPage.Scope) segmentTimeLabel(complete)
-                    else stringResource(R.string.segments_management_hint),
+                    else if (page == SegmentPage.Scope || confirmSave) segmentTimeLabel(complete)
+                    else if (page == SegmentPage.Quick) stringResource(
+                        if (rules == null) R.string.segments_loading else R.string.segments_quick_hint,
+                    ) else stringResource(R.string.segments_management_hint),
                 actions = actions,
-                initialFocus = focusHistory[pageKey] ?: if (editing) "timeline" else
-                    if (page == SegmentPage.Scope) saveScope.name else null,
+                footer = footer,
+                initialFocus = if (page == SegmentPage.Quick && !confirmSave) "quickSave"
+                    else focusHistory[pageKey] ?: if (editing) "timeline" else
+                        if (page == SegmentPage.Scope) saveScope.name else null,
                 onFocus = { focusHistory[pageKey] = it },
                 saving = saving,
                 notice = notice ?: if (invalid) stringResource(R.string.segments_invalid_boundary) else null,
                 onBack = ::back,
+                previewSummary = if (editing) segmentDraftLabel(draft) else null,
+                onPreviewMark = { mark ->
+                    draft = when (mark) {
+                        SegmentPreviewMark.Zero -> draft.copy(startMs = 0L)
+                        SegmentPreviewMark.Start -> draft.copy(startMs = cursor)
+                        SegmentPreviewMark.End -> draft.copy(endMs = cursor, toEnd = false)
+                    }
+                    invalid = false
+                },
                 editor = if (editing) { modifier ->
                     SegmentPreviewTimeline(durationMs, cursor, draft, ::moveCursor, modifier)
                 } else null,
@@ -465,18 +530,30 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
     title: String,
     subtitle: String,
     actions: List<SegmentPanelAction>,
+    footer: SegmentPanelFooter?,
     initialFocus: String?,
     onFocus: (String) -> Unit,
     saving: Boolean,
     notice: String?,
     onBack: () -> Unit,
+    previewSummary: String?,
+    onPreviewMark: (SegmentPreviewMark) -> Unit,
     editor: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val theme = HeyingTheme.colors
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(id: String) = requesters.getOrPut(id) { FocusRequester() }
-    val enabled = actions.filter { it.enabled }
-    val focusIds = (if (editor != null && !saving) listOf("timeline") else emptyList()) + enabled.map { it.id }
+    val previewEnabled = editor != null && !saving
+    val markEntry = SegmentPreviewMark.Start.id
+    val rowIds = (if (previewEnabled) listOf("timeline", markEntry) else emptyList()) +
+        actions.filter { it.enabled }.map { it.id }
+    val focusIds = rowIds + listOfNotNull(
+        footer?.primary?.takeIf { it.enabled }?.id,
+        footer?.secondary?.takeIf { it.enabled }?.id,
+    )
+    val validFocusIds = if (previewEnabled) {
+        focusIds + listOf(SegmentPreviewMark.Zero.id, SegmentPreviewMark.End.id)
+    } else focusIds
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     var initialized by remember { mutableStateOf(false) }
     var focused by remember { mutableStateOf(initialFocus) }
@@ -509,9 +586,9 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         editor?.invoke(Modifier.fillMaxWidth().focusRequester(requester("timeline")).focusProperties {
-            canFocus = !saving
+            canFocus = previewEnabled
             up = requester("back")
-            down = enabled.firstOrNull()?.let { requester(it.id) } ?: FocusRequester.Cancel
+            down = if (previewEnabled) requester(markEntry) else FocusRequester.Cancel
             left = FocusRequester.Cancel
             right = FocusRequester.Cancel
         }.onFocusChanged {
@@ -520,6 +597,53 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
                 onFocus("timeline")
             }
         })
+        if (editor != null) {
+            val marks = SegmentPreviewMark.entries
+            val next = focusIds.getOrNull(focusIds.indexOf(markEntry) + 1)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                marks.forEachIndexed { index, mark ->
+                    PlaybackSurfaceRow(
+                        onClick = { onPreviewMark(mark) },
+                        enabled = previewEnabled,
+                        minHeight = 54.dp,
+                        restingSurface = theme.controlSurface,
+                        restingBorder = theme.panelBorder,
+                        modifier = Modifier.weight(1f).focusRequester(requester(mark.id)).focusProperties {
+                            canFocus = previewEnabled
+                            up = requester("timeline")
+                            down = next?.let { requester(it) } ?: FocusRequester.Cancel
+                        }.onFocusChanged {
+                            if (it.isFocused) {
+                                focused = mark.id
+                                onFocus(mark.id)
+                            }
+                        }.onKeyEvent { event ->
+                            when (event.key) {
+                                Key.DirectionLeft, Key.DirectionRight -> {
+                                    if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                                        val offset = if (event.key == Key.DirectionLeft) -1 else 1
+                                        marks.getOrNull(index + offset)?.let { requester(it.id).requestFocus() }
+                                    }
+                                    true
+                                }
+                                else -> false
+                            }
+                        },
+                    ) { lit ->
+                        Column(
+                            Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(painterResource(mark.icon), contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(stringResource(mark.label), fontSize = 14.sp,
+                                fontWeight = if (lit) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            previewSummary?.let { Text(it, color = theme.muted, fontSize = 12.sp) }
+        }
         actions.forEach { action ->
             key(action.id) {
                 val index = focusIds.indexOf(action.id)
@@ -564,10 +688,46 @@ private fun ColumnScope.PlaybackSegmentsMenuContent(
         Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = theme.error, fontSize = 12.sp)
     }
-    LaunchedEffect(windowFocused, focusIds) {
-        if (windowFocused && (!initialized || focused != "back" && focused !in focusIds)) {
-            val target = focused?.takeIf { it == "back" || it in focusIds }
-                ?: focusIds.firstOrNull() ?: "back"
+    footer?.let {
+        Spacer(Modifier.fillMaxWidth().height(1.dp).background(theme.hairline))
+        it.primary.detail?.let { detail ->
+            Text(detail, color = theme.muted, fontSize = 12.sp)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val above = requester(rowIds.lastOrNull() ?: "back")
+            @Composable
+            fun Button(action: SegmentPanelAction, adjacent: SegmentPanelAction, primary: Boolean) {
+                SettingsActionButton(
+                    action.label, action.invoke,
+                    Modifier.weight(1f).focusRequester(requester(action.id)).focusProperties {
+                        canFocus = action.enabled
+                        up = above
+                        down = FocusRequester.Cancel
+                    }.onFocusChanged {
+                        if (it.isFocused) {
+                            focused = action.id
+                            onFocus(action.id)
+                        }
+                    }.onKeyEvent { event ->
+                        if (event.key == Key.DirectionLeft || event.key == Key.DirectionRight) {
+                            val towardAdjacent = event.key == if (primary) Key.DirectionLeft else Key.DirectionRight
+                            if (towardAdjacent && adjacent.enabled && event.type == KeyEventType.KeyDown &&
+                                event.nativeKeyEvent.repeatCount == 0) requester(adjacent.id).requestFocus()
+                            true
+                        } else false
+                    },
+                    enabled = action.enabled,
+                    tone = if (primary) SettingsButtonTone.Primary else SettingsButtonTone.Neutral,
+                )
+            }
+            Button(it.secondary, it.primary, primary = false)
+            Button(it.primary, it.secondary, primary = true)
+        }
+    }
+    LaunchedEffect(windowFocused, validFocusIds) {
+        if (windowFocused && (!initialized || focused != "back" && focused !in validFocusIds)) {
+            val target = focused?.takeIf { it == "back" || it in validFocusIds }
+                ?: validFocusIds.firstOrNull() ?: "back"
             initialized = requester(target).requestFocus()
         }
     }

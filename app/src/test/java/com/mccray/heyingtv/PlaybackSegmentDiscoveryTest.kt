@@ -31,9 +31,9 @@ class PlaybackSegmentDiscoveryTest {
             assertEquals(PlaybackSegmentEpisode(2, 3, 321, "dvd", imdbOrder = false), metadata.episode)
             assertEquals(PlaybackSegment(43_000, 128_000), metadata.embyFor(1_200_000).intro?.segments?.single())
             val credits = requireNotNull(metadata.embyFor(1_200_000).credits)
-            assertEquals(PlaybackSegment(1_100_000, toEnd = true), credits.segments.single())
-            assertTrue(credits.allowsAutoSkip)
-            assertTrue(credits.allowsPrompt)
+            assertEquals(PlaybackSegment(1_100_000), credits.segments.single())
+            assertFalse(credits.allowsAutoSkip)
+            assertFalse(credits.allowsPrompt)
             assertEquals(PlaybackSegmentStatus.Unverified, metadata.embyFor(1_198_000).status)
             assertFalse(requireNotNull(metadata.embyFor(1_198_000).intro).allowsPrompt)
             assertFalse(requireNotNull(metadata.embyFor(0).credits).allowsAutoSkip)
@@ -93,16 +93,27 @@ class PlaybackSegmentDiscoveryTest {
         }
     }
 
-    @Test fun creditsStartIsTerminalOnlyForEpisodes() {
+    @Test fun creditsStartAloneNeverEstablishesTerminalOrPlayableRange() {
         val chapters = org.json.JSONArray("""[{"MarkerType":"CreditsStart","StartPositionTicks":920000000}]""")
         val episode = requireNotNull(parseEmbySegments(chapters, isEpisode = true).credits)
-        assertEquals(PlaybackSegment(92_000, toEnd = true), episode.segments.single())
-        assertTrue(episode.allowsAutoSkip)
-        assertTrue(episode.allowsPrompt)
+        assertEquals(PlaybackSegment(92_000), episode.segments.single())
+        assertFalse(episode.allowsAutoSkip)
+        assertFalse(episode.allowsPrompt)
         val movie = requireNotNull(parseEmbySegments(chapters, isEpisode = false).credits)
         assertEquals(PlaybackSegment(92_000), movie.segments.single())
         assertFalse(movie.allowsAutoSkip)
         assertFalse(movie.allowsPrompt)
+    }
+
+    @Test fun incompleteEmbyIntroRemainsAnUnconfirmedReference() {
+        val data = parseEmbySegments(org.json.JSONArray(
+            """[{"MarkerType":"IntroStart","StartPositionTicks":180000000}]"""), isEpisode = true)
+        assertEquals(listOf(PlaybackSegment(18_000)), data.intro?.segments)
+        assertFalse(requireNotNull(data.intro).allowsPrompt)
+        val resolved = resolvePlaybackSegments(100_000, null, mapOf(PlaybackSegmentSource.Emby to data),
+            PlaybackSegmentSourcePreferences())
+        assertEquals(listOf(PlaybackSegment(18_000)), resolved.intro?.candidate?.segments)
+        assertNull(resolved.actionAt(20_000, true, true, true))
     }
 
     @Test fun ambiguousExternalAbsenceCannotSuppressAnotherSource() = runBlocking {
@@ -176,7 +187,8 @@ class PlaybackSegmentDiscoveryTest {
             val metadata = PlaybackSegmentDiscovery().metadata(connected, selected, 2,
                 PlaybackSegmentSourcePreferences(), lookupCommunityIds = false)
             assertEquals(100_000L, metadata.embyDurationMs)
-            assertTrue(requireNotNull(selected.negotiatedSegments(100_000, metadata.embyDurationMs)?.intro).allowsAutoSkip)
+            assertTrue(requireNotNull(selected.negotiatedSegments(100_000, metadata.embyDurationMs)?.intro).allowsPrompt)
+            assertFalse(requireNotNull(selected.negotiatedSegments(100_000, metadata.embyDurationMs)?.intro).allowsAutoSkip)
             assertFalse(requireNotNull(selected.negotiatedSegments(110_000, metadata.embyDurationMs)?.intro).allowsPrompt)
         }
     }

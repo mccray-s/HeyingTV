@@ -192,7 +192,6 @@ internal fun parseEmbySegments(chapters: JSONArray?, isEpisode: Boolean): Playba
     var open: Long? = null
     var duplicateStart = false
     var creditStart: Long? = null
-    var duplicateCredits = false
     for ((type, time) in markers) when (type) {
         "IntroStart" -> if (open == null) open = time else duplicateStart = true
         "IntroEnd" -> {
@@ -200,14 +199,16 @@ internal fun parseEmbySegments(chapters: JSONArray?, isEpisode: Boolean): Playba
             open = null
             duplicateStart = false
         }
-        "CreditsStart" -> if (creditStart == null) creditStart = time else duplicateCredits = true
+        "CreditsStart" -> if (creditStart == null) creditStart = time
     }
+    val partialIntro = open?.takeUnless { duplicateStart }
+    if (partialIntro != null) intro.add(PlaybackSegment(partialIntro))
     return PlaybackSegmentData(
-        intro = intro.takeIf { it.isNotEmpty() }?.let { PlaybackSegmentCandidate(it, allowsAutoSkip = true) },
+        intro = intro.takeIf { it.isNotEmpty() }?.let {
+            PlaybackSegmentCandidate(it, allowsPrompt = partialIntro == null)
+        },
         credits = creditStart?.let {
-            val trusted = isEpisode && !duplicateCredits
-            PlaybackSegmentCandidate(listOf(PlaybackSegment(it, toEnd = trusted)),
-                allowsAutoSkip = trusted, allowsPrompt = trusted)
+            PlaybackSegmentCandidate(listOf(PlaybackSegment(it)), allowsPrompt = false)
         },
     )
 }

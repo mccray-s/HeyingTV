@@ -2,6 +2,24 @@ package com.mccray.heyingtv
 
 internal enum class PlaybackSegmentScope { Episode, Season, Series }
 
+internal fun recommendedQuickSegmentKind(positionMs: Long, durationMs: Long): PlaybackSegmentKind =
+    if (durationMs > 0 && positionMs.coerceIn(0L, durationMs).let { it < durationMs - it })
+        PlaybackSegmentKind.Intro else PlaybackSegmentKind.Credits
+
+internal fun quickPlaybackSegment(
+    kind: PlaybackSegmentKind,
+    positionMs: Long,
+    durationMs: Long,
+    isEpisode: Boolean,
+): PlaybackSegment? {
+    if (durationMs <= 0 || positionMs !in 0 until durationMs) return null
+    return when (kind) {
+        PlaybackSegmentKind.Intro -> if (positionMs > 0L) PlaybackSegment(0L, positionMs) else null
+        PlaybackSegmentKind.Credits -> if (isEpisode) PlaybackSegment(positionMs, toEnd = true)
+            else PlaybackSegment(positionMs, durationMs)
+    }
+}
+
 /** Editor state is independent of executable marks, including an end marked before a start. */
 internal data class PlaybackSegmentDraft(
     val startMs: Long? = null,
@@ -71,7 +89,11 @@ internal fun segmentEditorDraft(
     rules: PlaybackSegmentRules?, resolved: PlaybackResolvedSegments, kind: PlaybackSegmentKind,
 ): PlaybackSegmentDraft {
     rules?.draft(kind)?.let { return it }
-    val segment = resolved[kind]?.candidate?.takeIf { it.allowsPrompt && !it.noSegment }?.segments?.singleOrNull()
+    val selected = resolved[kind]
+    val sharedTemplate = selected?.source == PlaybackSegmentSource.Local &&
+        (selected.scope == PlaybackSegmentScope.Season || selected.scope == PlaybackSegmentScope.Series)
+    val segment = selected?.candidate?.takeIf { (it.allowsPrompt || sharedTemplate) && !it.noSegment }
+        ?.segments?.singleOrNull()
         ?: rules?.at(PlaybackSegmentScope.Episode)?.get(kind)
     return if (segment == null) PlaybackSegmentDraft()
         else PlaybackSegmentDraft(segment.startMs, segment.endMs.takeUnless { segment.toEnd }, segment.toEnd)

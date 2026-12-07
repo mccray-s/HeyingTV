@@ -9,7 +9,6 @@ internal data class PlaybackRun(
     val recoveryItem: EmbyItem? = null,
     val recoveryOffers: List<EmbyOffer>? = null,
     val startupIntro: PlaybackStartupIntro? = null,
-    val segmentSeed: PlaybackSegmentSeed? = null,
     val timing: PlaybackTiming? = null,
     val trackIntent: PlaybackTrackIntent? = null,
     val segmentReturn: PlaybackSegmentReturn? = null,
@@ -31,30 +30,12 @@ internal data class PlaybackRun(
         }
 }
 
-internal data class PlaybackSegmentSeed(
-    val metadata: PlaybackSegmentMetadata,
-    val sources: PlaybackSegmentSourcePreferences,
-    val lookedUpCommunityIds: Boolean,
-    val durationMs: Long,
-    val communityIntro: PlaybackSegmentData? = null,
-) {
-    fun reusableCommunityIntro(currentDurationMs: Long): PlaybackSegmentData? =
-        communityIntro?.takeIf { durationMs == currentDurationMs &&
-            it.status != PlaybackSegmentStatus.Loading && it.status != PlaybackSegmentStatus.Unavailable }
-}
-
-internal data class PlaybackStartupPlan(
-    val intro: PlaybackStartupIntro? = null,
-    val seed: PlaybackSegmentSeed? = null,
-)
-
 /** A warmed bypass is provisional until the actual player timeline confirms the same cut. */
 internal data class PlaybackStartupIntro(
     val range: PlaybackSegment,
     private val referenceDurationMs: Long,
     private val segmentRevision: Int,
     private val segmentSources: PlaybackSegmentSourcePreferences,
-    private val source: PlaybackSegmentSource = PlaybackSegmentSource.Episode,
 ) {
     val endMs: Long = requireNotNull(range.endMs)
 
@@ -62,9 +43,7 @@ internal data class PlaybackStartupIntro(
         introMode: PlaybackSegmentMode, sources: PlaybackSegmentSourcePreferences,
     ): PlaybackSegment? = range.takeIf {
         seekable && positionMs in endMs until durationMs && introMode == PlaybackSegmentMode.Auto &&
-            revision == segmentRevision && sources == segmentSources && referenceDurationMs > 0 &&
-            (if (source == PlaybackSegmentSource.Emby) kotlin.math.abs(durationMs - referenceDurationMs) <= 1_000
-            else durationMs == referenceDurationMs)
+            revision == segmentRevision && sources == segmentSources && durationMs == referenceDurationMs
     }
 }
 

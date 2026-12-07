@@ -36,8 +36,7 @@ internal fun PlaybackSegmentAction.modeFor(preferences: PlaybackPreferences, isE
     val mode = when {
         kind == PlaybackSegmentKind.Intro -> preferences.introMode
         isEpisode -> preferences.episodeCreditsMode
-        preferences.movieCreditsPrompt -> PlaybackSegmentMode.Prompt
-        else -> PlaybackSegmentMode.Off
+        else -> preferences.movieCreditsMode
     }
     return if (mode == PlaybackSegmentMode.Auto && !automatic) PlaybackSegmentMode.Prompt else mode
 }

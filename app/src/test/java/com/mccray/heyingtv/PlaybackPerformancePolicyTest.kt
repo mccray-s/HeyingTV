@@ -30,18 +30,6 @@ class PlaybackPerformancePolicyTest {
         assertEquals(PlaybackStartupMetrics(60, 90, 130, 180, 230, false, 43, 380, 400), timing.snapshot())
     }
 
-    @Test fun playbackCanRetryAnUnavailableWarmIntroAndDoesNotReuseOtherDurations() {
-        val item = EmbyItem("episode", "剧集", 0, EmbyKind.EPISODE)
-        val warm = PlaybackSegmentSeed(PlaybackSegmentMetadata(item), PlaybackSegmentSourcePreferences(),
-            lookedUpCommunityIds = true, durationMs = 60_000,
-            communityIntro = PlaybackSegmentData(status = PlaybackSegmentStatus.Unavailable))
-        assertNull(warm.reusableCommunityIntro(60_000))
-        val noMarkers = PlaybackSegmentData(status = PlaybackSegmentStatus.NoData)
-        val successful = warm.copy(communityIntro = noMarkers)
-        assertEquals(noMarkers, successful.reusableCommunityIntro(60_000))
-        assertNull(successful.reusableCommunityIntro(59_000))
-    }
-
     @Test fun frameMatchingPrefersNativeFractionalCadenceButNeverChangesResolution() {
         val current = PlaybackDisplayMode(1, 3840, 2160, 60f)
         val cinema = current.copy(id = 2, hz = 24f)

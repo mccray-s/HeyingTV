@@ -31,7 +31,6 @@ internal data class PreparedNextEpisode(
     val stream: EmbyStream,
     val offers: List<EmbyOffer>,
     val startupIntro: PlaybackStartupIntro?,
-    val segmentSeed: PlaybackSegmentSeed? = null,
     val owner: EmbyClient? = null,
 ) {
     val startPositionMs get() = startupIntro?.endMs ?: stream.startPositionMs

@@ -116,7 +116,7 @@ internal data class PlaybackPreferences(
     val introMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
     val episodeCreditsMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
     val autoplayNextEpisode: Boolean = true,
-    val movieCreditsPrompt: Boolean = false,
+    val movieCreditsMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
     val allowDisplayModeSwitch: Boolean = false,
     val hud: PlaybackHudPreferences = PlaybackHudPreferences(),
     val captions: PlaybackCaptionPreferences = PlaybackCaptionPreferences(),
@@ -145,7 +145,8 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
         introMode = mode("segment_intro_mode", if (legacyIntro) PlaybackSegmentMode.Auto else defaults.introMode),
         episodeCreditsMode = mode("segment_episode_credits_mode", defaults.episodeCreditsMode),
         autoplayNextEpisode = (prefs.all["autoplay_next_episode"] as? Boolean) ?: defaults.autoplayNextEpisode,
-        movieCreditsPrompt = (prefs.all["segment_movie_credits_prompt"] as? Boolean) ?: defaults.movieCreditsPrompt,
+        movieCreditsMode = mode("segment_movie_credits_mode",
+            if (prefs.all["segment_movie_credits_prompt"] == false) PlaybackSegmentMode.Off else defaults.movieCreditsMode),
         allowDisplayModeSwitch = prefs.getBoolean("allow_display_mode_switch", defaults.allowDisplayModeSwitch),
         hud = PlaybackHudPreferences(
             resolution = prefs.getBoolean("hud_resolution", defaults.hud.resolution),
@@ -176,7 +177,8 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             .putString("segment_intro_mode", sanitized.introMode.name)
             .putString("segment_episode_credits_mode", sanitized.episodeCreditsMode.name)
             .putBoolean("autoplay_next_episode", sanitized.autoplayNextEpisode)
-            .putBoolean("segment_movie_credits_prompt", sanitized.movieCreditsPrompt)
+            .putString("segment_movie_credits_mode", sanitized.movieCreditsMode.name)
+            .remove("segment_movie_credits_prompt")
             .remove("auto_skip_local_intro")
             .remove("auto_skip_local_credits")
             .remove("auto_next_at_fixed_credits")
