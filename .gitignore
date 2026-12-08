@@ -3,5 +3,32 @@
 .kotlin/
 .idea/
 *.iml
+
+# 本地 Agent 提示词和内部开发规格
+/AGENTS.md
+/重构需求与验收基线.md
+
+# 本机配置和正式签名凭据
 local.properties
+.env
+.env.*
+!.env.example
+keystore.properties
+signing.properties
+secrets.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+keystore.pass
+
+# 构建产物和本机诊断文件
 **/build/
+*.apk
+*.aab
+*.apks
+*.idsig
+*.log
+*.hprof
+*.perfetto-trace
+/captures/
