@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +46,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Text
-import com.mccray.heyingtv.BuildConfig
 import com.mccray.heyingtv.CachedOnlineSubtitle
 import com.mccray.heyingtv.OnlineSubtitleCache
 import com.mccray.heyingtv.OnlineSubtitleCandidate
@@ -62,9 +62,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 
-internal val subtitleProviders by lazy {
-    OnlineSubtitleProviders(BuildConfig.ASSRT_SUBTITLE_TOKEN, BuildConfig.OPEN_SUBTITLES_API_KEY)
-}
 private const val SearchOption = "online-search"
 private const val CachedOption = "online-cached"
 private const val StyleOption = "subtitle-style"
@@ -78,6 +75,7 @@ internal fun PlaybackSubtitlePopover(
     attached: Boolean,
     cache: OnlineSubtitleCache?,
     sources: OnlineSubtitleSources,
+    providers: OnlineSubtitleProviders?,
     query: suspend () -> OnlineSubtitleQuery?,
     onTrack: (String) -> Unit,
     onUse: (CachedOnlineSubtitle) -> Boolean,
@@ -89,36 +87,37 @@ internal fun PlaybackSubtitlePopover(
     var subPanel by remember { mutableStateOf<String?>(null) }
     var restoreFocusId by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(cache, online, attached) {
-        cached = if (online && !attached) try { cache?.read() } catch (_: IOException) { null } else null
+    LaunchedEffect(cache, attached) {
+        cached = if (!attached) try { cache?.read() } catch (_: IOException) { null } else null
     }
     if (subPanel == StyleOption) {
         stylePanel { subPanel = null; restoreFocusId = StyleOption }
     } else if (subPanel == SearchOption) {
-        OnlineSubtitleSearchPanel(
-            cache = cache,
-            sources = sources,
-            query = query,
-            onUse = { subtitle ->
-                cached = subtitle
-                useSubtitle(subtitle)
-            },
-            onBack = { subPanel = null; restoreFocusId = SearchOption },
-        )
+        key(providers, sources) {
+            OnlineSubtitleSearchPanel(
+                cache = cache,
+                sources = sources,
+                providers = providers,
+                query = query,
+                onUse = { subtitle ->
+                    cached = subtitle
+                    useSubtitle(subtitle)
+                },
+                onBack = { subPanel = null; restoreFocusId = SearchOption },
+            )
+        }
     } else {
         PlaybackPopover(
             stringResource(R.string.tv_playback_subtitles),
             buildList {
                 addAll(tracks)
-                if (online) {
-                    cached?.let { add(PlaybackOption(CachedOption, stringResource(R.string.tv_playback_online_subtitles_saved), it.label)) }
-                    add(PlaybackOption(SearchOption, stringResource(R.string.tv_playback_online_subtitles)))
-                }
+                cached?.let { add(PlaybackOption(CachedOption, stringResource(R.string.tv_playback_online_subtitles_saved), it.label)) }
+                if (online) add(PlaybackOption(SearchOption, stringResource(R.string.tv_playback_online_subtitles)))
                 add(PlaybackOption(StyleOption, stringResource(R.string.subtitle_settings_style)))
             },
             busy = tracksBusy,
             notice = notice?.let { stringResource(it) } ?: trackNotice,
-            footer = if (tracks.isEmpty() && !tracksBusy && !online) stringResource(R.string.tv_playback_no_subtitles) else null,
+            footer = if (tracks.isEmpty() && !tracksBusy && !online && cached == null) stringResource(R.string.tv_playback_no_subtitles) else null,
             initialFocusId = restoreFocusId,
             onSelect = { id ->
                 when (id) {
@@ -137,6 +136,7 @@ internal fun PlaybackSubtitlePopover(
 private fun OnlineSubtitleSearchPanel(
     cache: OnlineSubtitleCache?,
     sources: OnlineSubtitleSources,
+    providers: OnlineSubtitleProviders?,
     query: suspend () -> OnlineSubtitleQuery?,
     onUse: (CachedOnlineSubtitle) -> Boolean,
     onBack: () -> Unit,
@@ -173,12 +173,15 @@ private fun OnlineSubtitleSearchPanel(
         onBack()
     }
 
-    LaunchedEffect(identityRequest, sources) {
+    LaunchedEffect(identityRequest) {
         identityJob = currentCoroutineContext().job
-        if (!sources.any || !subtitleProviders.configured(sources)) {
+        if (!sources.any || providers?.configured(sources) != true) {
             searching = false
-            notice = if (!sources.any) R.string.tv_playback_online_subtitles_sources_disabled
-                else R.string.tv_playback_online_subtitles_unconfigured
+            notice = when {
+                !sources.any -> R.string.tv_playback_online_subtitles_sources_disabled
+                providers == null -> R.string.subtitle_settings_credentials_loading
+                else -> R.string.tv_playback_online_subtitles_unconfigured
+            }
             return@LaunchedEffect
         }
         try {
@@ -212,13 +215,13 @@ private fun OnlineSubtitleSearchPanel(
         notice = null
         failedDownload = null
         try {
-            val response = subtitleProviders.search(current, sources = sources)
+            val response = checkNotNull(providers).search(current, sources = sources)
             currentCoroutineContext().ensureActive()
             results = response.candidates
             incomplete = response.incomplete
-        } catch (_: IOException) {
+        } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
-            notice = R.string.tv_playback_online_subtitles_search_failed
+            notice = error.subtitleFailureRes(R.string.tv_playback_online_subtitles_search_failed)
         } finally {
             if (currentCoroutineContext().isActive) searching = false
         }
@@ -236,18 +239,18 @@ private fun OnlineSubtitleSearchPanel(
         try {
             val subtitle = try {
                 // Resolve the candidate again on every attempt; never reuse an expired file URL.
-                val file = subtitleProviders.download(selected)
+                val file = checkNotNull(providers).download(selected)
                 currentCoroutineContext().ensureActive()
                 val subtitle = CachedOnlineSubtitle(selected.label, selected.language, file.extension, file.bytes, selected.seriesReleaseKey())
                 saving = true
                 targetCache.save(subtitle)
                 currentCoroutineContext().ensureActive()
                 subtitle
-            } catch (_: IOException) {
+            } catch (error: IOException) {
                 currentCoroutineContext().ensureActive()
                 failedDownload = selected
                 notice = if (saving) R.string.tv_playback_online_subtitles_save_failed
-                    else R.string.tv_playback_online_subtitles_download_failed
+                    else error.subtitleFailureRes(R.string.tv_playback_online_subtitles_download_failed)
                 return@LaunchedEffect
             }
             notice = if (useSubtitle(subtitle)) R.string.tv_playback_online_subtitles_applied
@@ -269,8 +272,8 @@ private fun OnlineSubtitleSearchPanel(
             when {
                 !sources.any ->
                     notice = R.string.tv_playback_online_subtitles_sources_disabled
-                !subtitleProviders.configured(sources) ->
-                    notice = R.string.tv_playback_online_subtitles_unconfigured
+                providers == null -> notice = R.string.subtitle_settings_credentials_loading
+                !providers.configured(sources) -> notice = R.string.tv_playback_online_subtitles_unconfigured
                 SubtitleLink.containsMatchIn(title) || (title.isEmpty() && !identityFailed) ->
                     notice = R.string.tv_playback_online_subtitles_invalid_keyword
                 identity == null && identityFailed -> {
@@ -369,16 +372,18 @@ private fun OnlineSubtitleSearchPanel(
                         fontWeight = FontWeight.SemiBold,
                     )
                     val current = identity
-                    Text(
-                        when {
-                            current == null -> stringResource(R.string.tv_playback_online_subtitles_scope_loading)
-                            current.season != null && current.episode != null ->
-                                stringResource(R.string.tv_playback_online_subtitles_scope_episode, current.season, current.episode)
-                            else -> stringResource(R.string.tv_playback_online_subtitles_scope_movie)
-                        },
-                        color = theme.muted,
-                        fontSize = 15.sp,
-                    )
+                    if (current != null || searching) {
+                        Text(
+                            when {
+                                current == null -> stringResource(R.string.tv_playback_online_subtitles_scope_loading)
+                                current.season != null && current.episode != null ->
+                                    stringResource(R.string.tv_playback_online_subtitles_scope_episode, current.season, current.episode)
+                                else -> stringResource(R.string.tv_playback_online_subtitles_scope_movie)
+                            },
+                            color = theme.muted,
+                            fontSize = 15.sp,
+                        )
+                    }
                     RemoteTextField(
                         value = keyword,
                         onChange = { if (download == null) keyword = it },

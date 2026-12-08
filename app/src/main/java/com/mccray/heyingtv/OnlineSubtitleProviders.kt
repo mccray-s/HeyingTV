@@ -59,10 +59,27 @@ internal data class OnlineSubtitleSearchResult(
 internal data class OnlineSubtitleSources(val assrt: Boolean = true, val openSubtitles: Boolean = false) {
     val any: Boolean get() = assrt || openSubtitles
 
+    fun enabled(provider: OnlineSubtitleProvider): Boolean = when (provider) {
+        OnlineSubtitleProvider.Assrt -> assrt
+        OnlineSubtitleProvider.OpenSubtitles -> openSubtitles
+    }
+
+    fun withEnabled(provider: OnlineSubtitleProvider, enabled: Boolean): OnlineSubtitleSources = when (provider) {
+        OnlineSubtitleProvider.Assrt -> copy(assrt = enabled)
+        OnlineSubtitleProvider.OpenSubtitles -> copy(openSubtitles = enabled)
+    }
+
     companion object { val All = OnlineSubtitleSources(openSubtitles = true) }
 }
 
 internal enum class OnlineSubtitleProvider { Assrt, OpenSubtitles }
+
+internal enum class OnlineSubtitleFailure { CredentialsRejected, Limited, Network, Service }
+internal class OnlineSubtitleServiceException(val failure: OnlineSubtitleFailure) : IOException(failure.name)
+
+internal fun normalizeSubtitleCredential(raw: String): String =
+    raw.trim().takeIf { value -> value.all { it in '!'..'~' } }.orEmpty()
+
 internal data class OnlineSubtitleReference(
     val provider: OnlineSubtitleProvider,
     val remoteId: Long,
@@ -79,13 +96,34 @@ internal class OnlineSubtitleProviders(
     private val assrtBase: HttpUrl = "https://api.assrt.net/v1/".toHttpUrl(),
     private val openSubtitlesBase: HttpUrl = "https://api.opensubtitles.com/api/v1/".toHttpUrl(),
 ) {
-    private val assrtToken = credential(assrtToken)
-    private val openSubtitlesKey = credential(openSubtitlesKey)
+    private val assrtToken = normalizeSubtitleCredential(assrtToken)
+    private val openSubtitlesKey = normalizeSubtitleCredential(openSubtitlesKey)
     private val allowLoopbackHttp = !assrtBase.isHttps || !openSubtitlesBase.isHttps
     val configured: Boolean get() = configured(OnlineSubtitleSources.All)
 
     fun configured(sources: OnlineSubtitleSources): Boolean =
         sources.assrt && assrtToken.isNotEmpty() || sources.openSubtitles && openSubtitlesKey.isNotEmpty()
+
+    fun credentialFor(provider: OnlineSubtitleProvider): String = when (provider) {
+        OnlineSubtitleProvider.Assrt -> assrtToken
+        OnlineSubtitleProvider.OpenSubtitles -> openSubtitlesKey
+    }
+
+    suspend fun testConnection(provider: OnlineSubtitleProvider, raw: String): Unit = withContext(Dispatchers.IO) {
+        val credential = normalizeSubtitleCredential(raw)
+        if (credential.isEmpty()) throw OnlineSubtitleServiceException(OnlineSubtitleFailure.CredentialsRejected)
+        when (provider) {
+            OnlineSubtitleProvider.Assrt -> {
+                val url = assrtBase.newBuilder().addPathSegments("user/quota").build()
+                if (assrtJson(url, credential).optJSONObject("user")?.optInt("quota", -1)?.let { it >= 0 } != true) invalid()
+            }
+            OnlineSubtitleProvider.OpenSubtitles -> {
+                val url = openSubtitlesBase.newBuilder().addPathSegment("subtitles").addQueryParameter("query", "matrix").build()
+                if (osJson(Request.Builder().url(url), credential).optJSONArray("data") == null) invalid()
+            }
+        }
+    }
+
     private val http = client.newBuilder().apply {
         interceptors().clear()
         networkInterceptors().clear()
@@ -116,19 +154,25 @@ internal class OnlineSubtitleProviders(
         val assrtEnabled = sources.assrt && assrtToken.isNotEmpty() && (provider == null || provider == OnlineSubtitleProvider.Assrt)
         val openSubtitlesEnabled = sources.openSubtitles && openSubtitlesKey.isNotEmpty() &&
             (provider == null || provider == OnlineSubtitleProvider.OpenSubtitles)
-        val assrt = if (assrtEnabled) async { searchOrNull { searchAssrt(query) } } else null
-        val openSubtitles = if (openSubtitlesEnabled) async { searchOrNull { searchOpenSubtitles(query) } } else null
+        val assrt = if (assrtEnabled) async { searchResult { searchAssrt(query) } } else null
+        val openSubtitles = if (openSubtitlesEnabled) async { searchResult { searchOpenSubtitles(query) } } else null
         val a = assrt?.await()
         val b = openSubtitles?.await()
-        val incomplete = assrt != null && a == null || openSubtitles != null && b == null
-        if (incomplete && a == null && b == null) throw IOException("在线字幕服务暂不可用")
-        val results = (a.orEmpty() + b.orEmpty()).distinctBy { it.id }
+        val incomplete = a?.isFailure == true || b?.isFailure == true
+        if (incomplete && a?.isSuccess != true && b?.isSuccess != true) {
+            val first = a?.exceptionOrNull() ?: b?.exceptionOrNull()
+            val second = if (a == null) null else b?.exceptionOrNull()
+            if (first is OnlineSubtitleServiceException &&
+                (second == null || (second as? OnlineSubtitleServiceException)?.failure == first.failure)) throw first
+            throw OnlineSubtitleServiceException(OnlineSubtitleFailure.Service)
+        }
+        val results = (a?.getOrNull().orEmpty() + b?.getOrNull().orEmpty()).distinctBy { it.id }
             .sortedBy { if (it.language?.startsWith("zh") == true) 0 else 1 }
         OnlineSubtitleSearchResult(results, incomplete)
     }
 
-    private suspend fun searchOrNull(search: suspend () -> List<OnlineSubtitleCandidate>) =
-        try { search() } catch (_: IOException) { null }
+    private suspend fun searchResult(search: suspend () -> List<OnlineSubtitleCandidate>) =
+        try { Result.success(search()) } catch (error: IOException) { Result.failure(error) }
 
     suspend fun download(candidate: OnlineSubtitleCandidate): OnlineSubtitleFile = withContext(Dispatchers.IO) {
         val ref = candidate.reference
@@ -277,17 +321,27 @@ internal class OnlineSubtitleProviders(
         return normalize(fetchFile(json.optString("link")), "srt")
     }
 
-    private suspend fun assrtJson(url: HttpUrl): JSONObject {
-        val json = json(Request.Builder().url(url).header("Authorization", "Bearer $assrtToken"))
-        if (json.optInt("status", -1) != 0) throw IOException("在线字幕服务暂时不可用")
-        return json
+    private suspend fun assrtJson(url: HttpUrl, token: String = assrtToken): JSONObject =
+        json(Request.Builder().url(url).header("Authorization", "Bearer $token"), assrt = true)
+
+    private suspend fun osJson(builder: Request.Builder, key: String = openSubtitlesKey): JSONObject =
+        json(builder.header("Api-Key", key), assrt = false)
+
+    private suspend fun json(builder: Request.Builder, assrt: Boolean): JSONObject {
+        val request = builder.header("Accept", "application/json").header("User-Agent", userAgent).build()
+        val response = fetchResponse(http, request, 1024 * 1024,
+            target = if (assrt) RequestTarget.AssrtApi else RequestTarget.OpenSubtitlesApi)
+        val data = try { JSONObject(response.bytes.toString(Charsets.UTF_8)) } catch (_: JSONException) { null }
+        val status = if (assrt) data?.optInt("status", -1) else 0
+        val failure = when {
+            status == 30900 || response.code == 429 -> OnlineSubtitleFailure.Limited
+            status == 20001 || response.code == 401 || response.code == 403 -> OnlineSubtitleFailure.CredentialsRejected
+            response.code !in 200..299 || status != 0 || data == null -> OnlineSubtitleFailure.Service
+            else -> null
+        }
+        if (failure != null) throw OnlineSubtitleServiceException(failure)
+        return checkNotNull(data)
     }
-
-    private suspend fun osJson(builder: Request.Builder): JSONObject = json(builder.header("Api-Key", openSubtitlesKey))
-
-    private suspend fun json(builder: Request.Builder): JSONObject = try {
-        JSONObject(String(fetch(http, builder.header("Accept", "application/json").header("User-Agent", userAgent).build(), 1024 * 1024), Charsets.UTF_8))
-    } catch (_: JSONException) { invalid() }
 
     private suspend fun fetchFile(raw: String): ByteArray {
         var url = fileUrl(raw)
@@ -311,34 +365,44 @@ internal class OnlineSubtitleProviders(
         return url.takeIf { safeUrl(it) && it.username.isEmpty() && it.password.isEmpty() }
     }
 
-    private data class Payload(val bytes: ByteArray, val redirect: String? = null)
-    private suspend fun fetch(client: OkHttpClient, request: Request, limit: Int): ByteArray =
-        fetchResponse(client, request, limit, false).bytes
+    private enum class RequestTarget { File, AssrtApi, OpenSubtitlesApi }
+    private data class Payload(val bytes: ByteArray, val code: Int, val redirect: String? = null)
 
-    private suspend fun fetchResponse(client: OkHttpClient, request: Request, limit: Int, redirects: Boolean = true): Payload =
+    private suspend fun fetchResponse(
+        client: OkHttpClient, request: Request, limit: Int, target: RequestTarget = RequestTarget.File,
+    ): Payload =
         suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(IOException("在线字幕网络请求失败"))
+                    continuation.resumeWithException(OnlineSubtitleServiceException(OnlineSubtitleFailure.Network))
                 }
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val payload = response.use {
-                            if (redirects && it.code in redirectCodes) {
-                                return@use Payload(ByteArray(0), it.header("Location") ?: throw IOException("字幕下载响应无效"))
+                            if (target == RequestTarget.File && it.code in redirectCodes) {
+                                return@use Payload(ByteArray(0), it.code, it.header("Location") ?: invalid())
                             }
-                            if (!it.isSuccessful) throw IOException(if (it.code == 429) "字幕服务请求过于频繁，请稍后重试" else "在线字幕请求失败（${it.code}）")
-                            val body = it.body ?: throw IOException("字幕响应为空")
+                            if (target == RequestTarget.File && !it.isSuccessful) {
+                                throw OnlineSubtitleServiceException(
+                                    if (it.code == 429) OnlineSubtitleFailure.Limited else OnlineSubtitleFailure.Service,
+                                )
+                            }
+                            if (target == RequestTarget.OpenSubtitlesApi && !it.isSuccessful) {
+                                return@use Payload(ByteArray(0), it.code)
+                            }
+                            val body = it.body ?: invalid()
                             if (body.contentLength() > limit) throw IOException("字幕文件过大")
                             val input = body.source()
                             if (input.request(limit.toLong() + 1)) throw IOException("字幕文件过大")
-                            Payload(input.readByteArray())
+                            Payload(input.readByteArray(), it.code)
                         }
                         continuation.resume(payload)
-                    } catch (_: Exception) {
-                        // Never retain network/JSON exception causes: they may contain signed URLs or keys.
+                    } catch (error: OnlineSubtitleServiceException) {
+                        continuation.resumeWithException(error)
+                    } catch (_: IOException) {
+                        // Network exceptions may contain signed URLs or keys.
                         continuation.resumeWithException(IOException("字幕响应无效或文件过大"))
                     }
                 }
@@ -444,7 +508,6 @@ internal class OnlineSubtitleProviders(
     private fun extension(name: String) = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
     private fun objects(array: JSONArray): List<JSONObject> = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
     private fun invalid(): Nothing = throw IOException("在线字幕响应无效")
-    private fun credential(raw: String) = raw.trim().takeIf { value -> value.all { it in '!'..'~' } }.orEmpty()
     private fun safeUrl(url: HttpUrl) = url.isHttps || allowLoopbackHttp && url.host in loopbackHosts
 
     private companion object {

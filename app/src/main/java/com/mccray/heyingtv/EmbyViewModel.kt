@@ -94,6 +94,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     val appearance = AppearanceSettings(application)
     val danmaku = DanmakuSettings(application)
     val playbackSettings = PlaybackSettings(application)
+    val onlineSubtitleSettings = OnlineSubtitleSettings(application, viewModelScope)
     val playbackSegments = PlaybackSegmentStore(application)
     val segmentDiscovery = PlaybackSegmentDiscovery()
     private val libraryPreferences = LibraryBrowsePreferences(application)
@@ -118,8 +119,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var phoneSetup by mutableStateOf<PhoneSetupUiState>(PhoneSetupUiState.Closed)
-        private set
+    val phoneSetup = PhoneSetupSession(application, viewModelScope, PhoneSetupForm.Login)
     val versionUnavailable get() = error == VersionUnavailable
     var route by mutableStateOf<EmbyRoute>(EmbyRoute.Home(0))
         private set
@@ -149,7 +149,6 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     private val backStack = ArrayDeque<EmbyRoute>()
     private var nextKey = 1
     private var requestJob: Job? = null
-    private var phoneSetupJob: Job? = null
     private var homeRequest: Job? = null
     private var expirationRequest: Job? = null
     private val sectionSlots = Semaphore(2)
@@ -192,46 +191,22 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun openPhoneSetup() {
-        if (sessionPhase != SessionPhase.SignedOut || busy || phoneSetup == PhoneSetupUiState.Starting) return
-        phoneSetupJob?.cancel()
-        phoneSetup = PhoneSetupUiState.Starting
-        phoneSetupJob = viewModelScope.launch {
-            val app = getApplication<Application>()
-            val address = phoneSetupAddress(app)
-            if (address == null) {
-                phoneSetup = PhoneSetupUiState.Unavailable("电视尚未连接可用的局域网，请检查 Wi-Fi 或网线。")
-                return@launch
-            }
-            try {
-                val page = withContext(Dispatchers.IO) { app.assets.open("phone_setup.html").use { it.readBytes() } }
-                val accepted = servePhoneSetup(address, page, PhoneSetupLifetimeMs, onReady = { url ->
-                    val qr = phoneSetupQr(url)
-                    withContext(Dispatchers.Main.immediate) { phoneSetup = PhoneSetupUiState.Ready(qr) }
-                }, onLogin = ::connectFromPhone)
-                phoneSetup = if (accepted || sessionPhase == SessionPhase.SignedIn) PhoneSetupUiState.Closed else
-                    PhoneSetupUiState.Unavailable("二维码已过期，请重新生成。")
-            } catch (_: IOException) {
-                currentCoroutineContext().ensureActive()
-                phoneSetup = PhoneSetupUiState.Unavailable("无法打开扫码设置，请重试。")
-            }
-        }
+        if (sessionPhase != SessionPhase.SignedOut || busy) return
+        phoneSetup.open(
+            wasCommitted = { sessionPhase == SessionPhase.SignedIn },
+            onSubmit = ::connectFromPhone,
+        )
     }
 
-    fun closePhoneSetup() {
-        phoneSetupJob?.cancel()
-        phoneSetupJob = null
-        phoneSetup = PhoneSetupUiState.Closed
-    }
-
-    private suspend fun connectFromPhone(fields: PhoneLoginFields): PhoneLoginResult = withContext(Dispatchers.Main.immediate) {
-        if (busy || sessionPhase != SessionPhase.SignedOut) return@withContext PhoneLoginResult.Busy
+    private suspend fun connectFromPhone(fields: PhoneLoginFields): PhoneSetupResult {
+        if (busy || sessionPhase != SessionPhase.SignedOut) return PhoneSetupResult.Busy
         busy = true
         error = null
-        try {
+        return try {
             signIn(fields.host, fields.port, fields.useHttps, fields.path, fields.username, fields.password)
-            PhoneLoginResult.Accepted(error ?: "登录成功，电视已进入鹤映。")
+            PhoneSetupResult.Accepted(error ?: "登录成功，电视已进入鹤映。")
         } catch (failure: IOException) {
-            PhoneLoginResult.Rejected(failure.safeNetworkMessage())
+            PhoneSetupResult.Rejected(failure.safeNetworkMessage())
         } finally {
             busy = false
         }
@@ -1425,7 +1400,6 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private companion object {
-        const val PhoneSetupLifetimeMs = 180_000L
         const val PageSize = 36
         const val HomePageSize = 18
         const val VersionUnavailable = "所选媒体版本已不可用。"

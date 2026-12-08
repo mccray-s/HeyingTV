@@ -29,8 +29,8 @@
     <string name="tv_playback_online_subtitles_searching">正在搜索字幕…</string>
     <string name="tv_playback_online_subtitles_downloading">正在下载字幕…</string>
     <string name="tv_playback_online_subtitles_empty">没有找到符合当前影片或季集的字幕。</string>
-    <string name="tv_playback_online_subtitles_unconfigured">此安装包未配置在线字幕服务。</string>
-    <string name="tv_playback_online_subtitles_sources_disabled">请先在播放设置开启一个字幕源。</string>
+    <string name="tv_playback_online_subtitles_unconfigured">没有已配置且启用的字幕源。请前往「设置 → 字幕 → 在线字幕来源」配置。</string>
+    <string name="tv_playback_online_subtitles_sources_disabled">请前往「设置 → 字幕 → 在线字幕来源」启用一个字幕源。</string>
     <string name="tv_playback_online_subtitles_unknown_episode">无法确认季集，未搜索字幕。</string>
     <string name="tv_playback_online_subtitles_search_failed">所有字幕服务均未成功响应，请重试。这不代表没有匹配字幕。</string>
     <string name="tv_playback_online_subtitles_download_failed">字幕下载失败，当前字幕未更改。可重试下载或选择其他结果。</string>

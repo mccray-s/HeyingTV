@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        model.closePhoneSetup()
+        model.phoneSetup.close()
         super.onStop()
     }
 }

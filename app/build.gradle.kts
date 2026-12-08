@@ -6,27 +6,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val subtitleProperties = Properties().apply {
-    val file = rootProject.file("local.properties")
-    if (file.isFile) file.inputStream().use { load(it) }
+val subtitleLocalProperties by lazy {
+    Properties().apply {
+        val file = rootProject.file("local.properties")
+        if (file.isFile) file.inputStream().use { load(it) }
+    }
 }
 
-fun subtitleCredentialLiteral(key: String): String = buildString {
-    append('"')
-    for (character in subtitleProperties.getProperty(key, "")) {
-        when (character) {
-            '\\' -> append("\\\\")
-            '"' -> append("\\\"")
-            '\n' -> append("\\n")
-            '\r' -> append("\\r")
-            '\t' -> append("\\t")
-            else -> if (character < ' ') {
-                append('\\')
-                append(character.code.toString(8).padStart(3, '0'))
-            } else append(character)
-        }
-    }
-    append('"')
+fun subtitleCredentialLiteral(property: String, variable: String): String {
+    val value = (providers.gradleProperty(property).orNull
+        ?: providers.environmentVariable(variable).orNull
+        ?: subtitleLocalProperties.getProperty(property, "")).trim()
+    require(value.all { it in '!'..'~' }) { "$property 包含无效字符" }
+    return "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 }
 
 android {
@@ -40,12 +32,22 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        buildConfigField("String", "ASSRT_SUBTITLE_TOKEN", subtitleCredentialLiteral("heying.subtitles.assrtToken"))
-        buildConfigField("String", "OPEN_SUBTITLES_API_KEY", subtitleCredentialLiteral("heying.subtitles.openSubtitlesApiKey"))
+        buildConfigField("String", "ASSRT_SUBTITLE_TOKEN", "\"\"")
+        buildConfigField("String", "OPEN_SUBTITLES_API_KEY", "\"\"")
 
         ndk {
             // 实机默认 32 位，ARM64 模拟器可用 -PheyingAbi=arm64-v8a 构建。
             abiFilters += providers.gradleProperty("heyingAbi").getOrElse("armeabi-v7a")
+        }
+    }
+
+    buildTypes {
+        // 仅自用调试 APK 带构建机的凭据；用于公开分发的 release APK 不带凭据。
+        debug {
+            buildConfigField("String", "ASSRT_SUBTITLE_TOKEN",
+                subtitleCredentialLiteral("heying.subtitles.assrtToken", "HEYING_SUBTITLES_ASSRT_TOKEN"))
+            buildConfigField("String", "OPEN_SUBTITLES_API_KEY",
+                subtitleCredentialLiteral("heying.subtitles.openSubtitlesApiKey", "HEYING_SUBTITLES_OPENSUBTITLES_API_KEY"))
         }
     }
 

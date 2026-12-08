@@ -360,7 +360,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                                 model.playbackDiskCache,
                                 entryFocus = entry,
                             )
-                            SettingsCategory.Subtitles -> SubtitleSettingsContent(model.playbackSettings, entry)
+                            SettingsCategory.Subtitles -> SubtitleSettingsContent(model.playbackSettings, model.onlineSubtitleSettings, entry)
                             SettingsCategory.Danmaku -> DanmakuApiSettings(model.danmaku, editor, entry)
                             SettingsCategory.About -> AboutSettings(appVersion, entry)
                         }
@@ -568,12 +568,15 @@ internal fun SettingsActionButton(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val pressed by interaction.collectIsPressedAsState()
-    val lit = focused && input.remote
+    val lit = enabled && focused && input.remote
 
-    val background = when (tone) {
-        SettingsButtonTone.Primary -> if (lit) theme.focusIvory else theme.primary
-        SettingsButtonTone.Neutral -> if (lit) theme.focusIvory else theme.controlSurface
-        SettingsButtonTone.Danger -> if (lit) theme.error else theme.dangerFill
+    val background = when {
+        !enabled -> theme.controlSurface
+        lit && tone == SettingsButtonTone.Danger -> theme.error
+        lit -> theme.focusIvory
+        tone == SettingsButtonTone.Primary -> theme.primary
+        tone == SettingsButtonTone.Danger -> theme.dangerFill
+        else -> theme.controlSurface
     }
     val foreground = when {
         !enabled -> theme.muted
@@ -582,6 +585,7 @@ internal fun SettingsActionButton(
         else -> if (lit) Color(0xFF2B0E0B) else theme.error
     }
     val borderColor = when {
+        !enabled -> theme.panelBorder
         lit && tone == SettingsButtonTone.Danger -> theme.focusIvory.copy(alpha = 0.65f)
         lit -> Color.Transparent
         tone == SettingsButtonTone.Danger -> theme.error.copy(alpha = 0.32f)
@@ -593,11 +597,7 @@ internal fun SettingsActionButton(
         modifier
             .heightIn(min = 44.dp)
             .graphicsLayer {
-                alpha = when {
-                    pressed -> 0.68f
-                    !enabled -> 0.50f
-                    else -> 1f
-                }
+                alpha = if (enabled && pressed) 0.68f else 1f
             }
             .clip(SettingsButtonShape)
             .background(background)

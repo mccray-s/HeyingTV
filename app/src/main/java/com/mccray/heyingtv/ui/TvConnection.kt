@@ -192,7 +192,7 @@ private fun Login(model: EmbyViewModel) {
     val scrollState = rememberScrollState()
     val ime = WindowInsets.isImeVisible
     val theme = HeyingTheme.colors
-    val phoneSetup = model.phoneSetup
+    val phoneSetup = model.phoneSetup.state
     val phoneSetupOpen = phoneSetup !is PhoneSetupUiState.Closed
     var returnToPhoneSetup by remember { mutableStateOf(false) }
 
@@ -368,7 +368,7 @@ private fun Login(model: EmbyViewModel) {
     PhoneSetupDialog(
         state = phoneSetup,
         onRetry = { if (!model.busy) model.openPhoneSetup() },
-        onClose = model::closePhoneSetup,
+        onClose = model.phoneSetup::close,
     )
 
     RestoreTvFocus(focus, enabled = !phoneSetupOpen) {
@@ -1247,6 +1247,7 @@ internal fun RemoteTextField(
     onLeave: () -> Unit,
     onSubmit: () -> Unit,
     loginStyle: Boolean = false,
+    maskPassword: Boolean = true,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -1349,7 +1350,7 @@ internal fun RemoteTextField(
             readOnly = !editing,
             textStyle = TextStyle(color = theme.onSurface, fontSize = if (loginStyle) 16.sp else 17.sp),
             cursorBrush = SolidColor(theme.primary),
-            visualTransformation = if (type == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
+            visualTransformation = if (type == KeyboardType.Password && maskPassword) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = action, autoCorrectEnabled = false),
             keyboardActions = KeyboardActions(onNext = { onSubmit() }, onDone = { onSubmit() }, onSearch = { onSubmit() }),
             decorationBox = { field ->

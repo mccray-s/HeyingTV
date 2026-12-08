@@ -46,6 +46,7 @@ import androidx.tv.material3.Text
 import com.mccray.heyingtv.DanmakuApi
 import com.mccray.heyingtv.DanmakuException
 import com.mccray.heyingtv.DanmakuSettings
+import com.mccray.heyingtv.PhoneSetupForm
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.normalizeDanmakuUrl
 import kotlinx.coroutines.Job
@@ -263,7 +264,7 @@ private fun ColumnScope.DanmakuApiEditor(
 ) {
     val theme = HeyingTheme.colors
     var name by rememberSaveable(api?.id) { mutableStateOf(api?.name.orEmpty()) }
-    var url by rememberSaveable(api?.id) { mutableStateOf(api?.url.orEmpty()) }
+    var url by remember(api?.id) { mutableStateOf(api?.url.orEmpty()) }
     var field by remember { mutableIntStateOf(0) }
     var status by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
@@ -365,6 +366,13 @@ private fun ColumnScope.DanmakuApiEditor(
             onLeave = { if (field == 2) field = 0 },
             onSubmit = { leaveField(); scope.launch { focus.request(testAnchor) } },
         )
+
+        PhoneSetupDraftAction(PhoneSetupForm.Danmaku, onOpen = ::leaveField) { fields ->
+            name = fields.name
+            url = fields.url
+            clearTest()
+            confirmRemove = false
+        }
 
         // Full URL readout so long proxy/token URLs are always completely visible during edit & test
         if (url.isNotBlank()) {

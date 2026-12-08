@@ -25,25 +25,49 @@ internal class PhoneLoginFields(
     val password: String,
 )
 
-internal sealed interface PhoneLoginResult {
-    data class Accepted(val message: String) : PhoneLoginResult
-    data class Rejected(val message: String) : PhoneLoginResult
-    data object Busy : PhoneLoginResult
+internal class PhoneDanmakuFields(val name: String, val url: String)
+
+internal class PhoneSetupForm<T : Any> private constructor(val id: String, val parse: (Map<String, String>) -> T?) {
+    companion object {
+        val Login = PhoneSetupForm("login") { values ->
+            PhoneLoginFields(values["host"].orEmpty(), values["port"].orEmpty(), values["useHttps"] == "true",
+                values["path"].orEmpty(), values["username"].orEmpty(), values["password"].orEmpty())
+        }
+        val Assrt = PhoneSetupForm("assrt", ::readCredential)
+        val OpenSubtitles = PhoneSetupForm("opensubtitles", ::readCredential)
+        val Danmaku = PhoneSetupForm("danmaku") { values ->
+            values["url"]?.takeIf { it.length <= 2048 }?.let(::normalizeDanmakuUrl)
+                ?.let { url -> PhoneDanmakuFields(values["name"].orEmpty().trim().take(40), url) }
+        }
+
+        private fun readCredential(values: Map<String, String>): String? =
+            normalizeSubtitleCredential(values["credential"].orEmpty()).ifEmpty { null }
+    }
 }
 
-/** true 为登录成功且手机端响应已写出；false 为会话过期。取消调用会关掉监听并取消未完成的登录。 */
-internal suspend fun servePhoneSetup(
+internal sealed interface PhoneSetupResult {
+    data class Accepted(val message: String) : PhoneSetupResult
+    data class Rejected(val message: String) : PhoneSetupResult
+    data object Busy : PhoneSetupResult
+}
+
+/** 到期仍可识别已提交的业务结果；取消时关闭监听和未提交的请求。 */
+internal suspend fun <T : Any> servePhoneSetup(
     address: String,
-    page: ByteArray,
+    page: String,
+    form: PhoneSetupForm<T>,
     lifetimeMs: Long,
     onReady: suspend (String) -> Unit,
-    onLogin: suspend (PhoneLoginFields) -> PhoneLoginResult,
+    wasCommitted: () -> Boolean = { false },
+    onSubmit: suspend (T) -> PhoneSetupResult,
 ): Boolean = withTimeoutOrNull(lifetimeMs) {
     withContext(Dispatchers.IO) {
         val sessionScope = this
         val responseSent = CompletableDeferred<Unit>()
-        val server = PhoneSetupServer(address, page, { fields ->
-            sessionScope.async { onLogin(fields) }.await()
+        val html = page.replace("{{PHONE_SETUP_FORM}}", form.id).toByteArray(Charsets.UTF_8)
+        val server = PhoneSetupServer(address, html, form.id, { values ->
+            val fields = form.parse(values) ?: return@PhoneSetupServer PhoneSetupResult.Rejected("请检查填写内容后重试。")
+            sessionScope.async { onSubmit(fields) }.await()
         }) { responseSent.complete(Unit) }
         try {
             server.start()
@@ -54,17 +78,19 @@ internal suspend fun servePhoneSetup(
         }
     }
     true
-} ?: false
+} ?: wasCommitted()
 
 private class PhoneSetupServer(
     private val address: String,
     private val page: ByteArray,
-    private val onLogin: suspend (PhoneLoginFields) -> PhoneLoginResult,
+    private val form: String,
+    private val onSubmit: suspend (Map<String, String>) -> PhoneSetupResult,
     private val onAcceptedResponseSent: () -> Unit,
 ) : NanoHTTPD(address, 0) {
     private val sessionPath = "/${UUID.randomUUID()}"
     private val submitting = AtomicBoolean()
-    val url get() = "http://$address:$listeningPort$sessionPath"
+    private val origin get() = "http://$address:$listeningPort"
+    val url get() = origin + sessionPath
 
     override fun serve(session: IHTTPSession): Response {
         if (session.uri != sessionPath) return reply(Response.Status.NOT_FOUND, "扫码会话已失效，请重新扫码。")
@@ -77,7 +103,10 @@ private class PhoneSetupServer(
     }
 
     private fun submit(session: IHTTPSession): Response {
-        if (!submitting.compareAndSet(false, true)) return reply(Response.Status.CONFLICT, "电视正在登录，请稍候。")
+        if (session.headers["origin"]?.let { it != origin } == true) {
+            return reply(Response.Status.FORBIDDEN, "请从电视显示的二维码打开表单。")
+        }
+        if (!submitting.compareAndSet(false, true)) return reply(Response.Status.CONFLICT, "电视正在处理，请稍候。")
         var accepted = false
         try {
             val fields = try {
@@ -87,14 +116,15 @@ private class PhoneSetupServer(
             } catch (_: IllegalArgumentException) {
                 null
             } ?: return reply(Unprocessable, "表单格式无效，请重新提交。")
+            if (fields["form"] != form) return reply(Unprocessable, "表单与本次扫码用途不符，请重新扫码。")
 
-            return when (val result = runBlocking { onLogin(fields) }) {
-                is PhoneLoginResult.Accepted -> {
+            return when (val result = runBlocking { onSubmit(fields) }) {
+                is PhoneSetupResult.Accepted -> {
                     accepted = true
                     reply(Response.Status.OK, result.message, onAcceptedResponseSent)
                 }
-                is PhoneLoginResult.Rejected -> reply(Unprocessable, result.message)
-                PhoneLoginResult.Busy -> reply(Response.Status.CONFLICT, "电视正在登录，请稍候。")
+                is PhoneSetupResult.Rejected -> reply(Unprocessable, result.message)
+                PhoneSetupResult.Busy -> reply(Response.Status.CONFLICT, "电视正在处理，请稍候。")
             }
         } catch (_: CancellationException) {
             return reply(Response.Status.NOT_FOUND, "扫码会话已失效，请重新扫码。")
@@ -103,7 +133,7 @@ private class PhoneSetupServer(
         }
     }
 
-    private fun readForm(session: IHTTPSession): PhoneLoginFields? {
+    private fun readForm(session: IHTTPSession): Map<String, String>? {
         if (session.headers["content-type"]?.substringBefore(';')?.trim()
                 ?.equals("application/x-www-form-urlencoded", ignoreCase = true) != true) return null
         val length = session.headers["content-length"]?.toIntOrNull()?.takeIf { it in 1..16_384 } ?: return null
@@ -117,10 +147,7 @@ private class PhoneSetupServer(
             val value = URLDecoder.decode(pair.substring(split + 1), "UTF-8")
             if (values.put(name, value) != null) return null
         }
-        return PhoneLoginFields(
-            values["host"].orEmpty(), values["port"].orEmpty(), values["useHttps"] == "true",
-            values["path"].orEmpty(), values["username"].orEmpty(), values["password"].orEmpty(),
-        )
+        return values
     }
 
     private fun reply(status: Response.IStatus, message: String, afterSend: (() -> Unit)? = null): Response {
@@ -142,7 +169,8 @@ private class PhoneSetupServer(
     private fun Response.withoutCache() = apply {
         closeConnection(true)
         addHeader("Cache-Control", "no-store")
-        addHeader("Referrer-Policy", "no-referrer")
+        addHeader("Referrer-Policy", "same-origin")
+        addHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
     }
 
     private object Unprocessable : Response.IStatus {

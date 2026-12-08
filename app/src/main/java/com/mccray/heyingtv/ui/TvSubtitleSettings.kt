@@ -23,6 +23,7 @@ import androidx.media3.ui.SubtitleView
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.PlaybackCaptionColor
 import com.mccray.heyingtv.PlaybackCaptionEdge
+import com.mccray.heyingtv.OnlineSubtitleSettings
 import com.mccray.heyingtv.PlaybackCaptionFont
 import com.mccray.heyingtv.PlaybackCaptionOpacity
 import com.mccray.heyingtv.PlaybackCaptionPosition
@@ -33,7 +34,11 @@ import com.mccray.heyingtv.PlaybackSettings
 import com.mccray.heyingtv.R
 
 @Composable
-internal fun ColumnScope.SubtitleSettingsContent(settings: PlaybackSettings, entryFocus: FocusRequester) {
+internal fun ColumnScope.SubtitleSettingsContent(
+    settings: PlaybackSettings,
+    onlineSettings: OnlineSubtitleSettings,
+    entryFocus: FocusRequester,
+) {
     var draft by remember(settings) { mutableStateOf(settings.value.captions) }
     var applied by remember { mutableStateOf(false) }
     var bright by remember { mutableStateOf(false) }
@@ -50,13 +55,14 @@ internal fun ColumnScope.SubtitleSettingsContent(settings: PlaybackSettings, ent
                 Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                OnlineSubtitleSettingsSection(settings, onlineSettings, entryFocus)
+                Spacer(Modifier.height(4.dp))
                 SettingsSectionHeader(stringResource(R.string.subtitle_settings_style))
                 SubtitleNote(stringResource(R.string.subtitle_settings_draft_note))
                 CaptionAccessibilityNote(accessibility)
                 SubtitleExampleChoice(bright) { bright = it }
                 PlaybackHudToggleRow(
                     stringResource(R.string.subtitle_settings_override), draft.overrideStyledText, false,
-                    modifier = Modifier.focusRequester(entryFocus),
                 ) { draft = draft.copy(overrideStyledText = !draft.overrideStyledText); applied = false }
                 SubtitleNote(stringResource(R.string.subtitle_settings_override_note))
                 SubtitleAppearanceControls(draft) { draft = it; applied = false }
@@ -75,27 +81,6 @@ internal fun ColumnScope.SubtitleSettingsContent(settings: PlaybackSettings, ent
                     })
                 }
                 if (applied) SubtitleNote(stringResource(R.string.subtitle_settings_applied))
-                SettingsSectionHeader(stringResource(R.string.subtitle_settings_online), Modifier.padding(top = 12.dp))
-                SubtitleNote(stringResource(R.string.subtitle_settings_online_note))
-                PlaybackHudToggleRow(
-                    stringResource(R.string.subtitle_settings_online_enabled), settings.value.onlineSubtitles, true,
-                ) { settings.update(settings.value.copy(onlineSubtitles = !settings.value.onlineSubtitles)) }
-                PlaybackHudToggleRow(
-                    stringResource(R.string.subtitle_settings_assrt), settings.value.onlineSubtitleSources.assrt, true,
-                ) {
-                    val current = settings.value
-                    settings.update(current.copy(onlineSubtitleSources = current.onlineSubtitleSources.copy(
-                        assrt = !current.onlineSubtitleSources.assrt,
-                    )))
-                }
-                PlaybackHudToggleRow(
-                    stringResource(R.string.subtitle_settings_opensubtitles), settings.value.onlineSubtitleSources.openSubtitles, false,
-                ) {
-                    val current = settings.value
-                    settings.update(current.copy(onlineSubtitleSources = current.onlineSubtitleSources.copy(
-                        openSubtitles = !current.onlineSubtitleSources.openSubtitles,
-                    )))
-                }
                 Spacer(Modifier.height(12.dp))
             }
         }

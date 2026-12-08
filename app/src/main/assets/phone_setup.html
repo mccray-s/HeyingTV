@@ -408,7 +408,7 @@
     }
   </style>
 </head>
-<body>
+<body data-form="{{PHONE_SETUP_FORM}}">
   <main>
     <header class="brand">
       <div class="mark" aria-hidden="true">
@@ -424,14 +424,16 @@
         </svg>
       </div>
       <div>
-        <h1>鹤映 · 连接 Emby</h1>
-        <p>手机端辅助填写，提交后电视直接完成登录</p>
+        <h1 id="title">鹤映 · 连接 Emby</h1>
+        <p id="subtitle">手机端辅助填写，提交后电视直接完成登录</p>
       </div>
     </header>
 
-    <p class="lead">点击“登录电视”后电视会立即连接，无需在电视上二次确认。</p>
+    <p class="lead" id="lead">点击“登录电视”后电视会立即连接，无需在电视上二次确认。</p>
+    <p class="protocol-note">手机通过局域网 HTTP 明文传输，只在可信网络使用。</p>
 
     <form id="login-form" method="post" novalidate>
+      <div id="login-fields">
       <div class="section-head"><span>服务器</span></div>
 
       <div class="field">
@@ -499,6 +501,25 @@
                autocomplete="current-password"
                placeholder="输入密码（无密码可留空）">
       </div>
+      </div>
+
+      <div id="subtitle-fields" hidden>
+        <div class="field">
+          <label for="credential" id="credential-label">字幕凭据</label>
+          <input id="credential" class="input" type="password" autocomplete="off" spellcheck="false">
+        </div>
+      </div>
+      <div id="danmaku-fields" hidden>
+        <div class="field">
+          <label for="api-name">名称（可选）</label>
+          <input id="api-name" class="input" type="text" maxlength="40" autocomplete="off">
+        </div>
+        <div class="field">
+          <label for="api-url">LogVar API 地址</label>
+          <input id="api-url" class="input" type="text" inputmode="url" maxlength="2048"
+                 autocomplete="off" spellcheck="false" placeholder="粘贴完整地址，保留反代前缀和令牌">
+        </div>
+      </div>
 
       <div id="error-banner" class="banner banner-error" role="alert" hidden>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -510,13 +531,13 @@
       </div>
 
       <button id="submit-btn" class="submit-btn" type="submit">登录电视</button>
-      <p class="foot-note">仅通过局域网发送到当前电视，不保存密码。</p>
+      <p class="foot-note">表单仅发送到二维码指定的电视，不在此页面保存内容。</p>
     </form>
 
     <section id="done-panel" class="done-panel" aria-live="polite" hidden>
-      <h2 class="done-title">登录成功</h2>
+      <h2 class="done-title" id="done-title">登录成功</h2>
       <p id="done-msg" class="done-msg"></p>
-      <p class="done-sub">现在可以关闭此页面并回到电视观影。</p>
+      <p class="done-sub" id="done-sub">现在可以关闭此页面并回到电视观影。</p>
     </section>
   </main>
 
@@ -540,6 +561,29 @@
       var submitBtn = document.getElementById("submit-btn");
       var donePanel = document.getElementById("done-panel");
       var doneMsg = document.getElementById("done-msg");
+      var mode = document.body.dataset.form;
+      var login = mode === "login";
+      var subtitle = mode === "assrt" || mode === "opensubtitles";
+      var credentialEl = document.getElementById("credential");
+      var apiNameEl = document.getElementById("api-name");
+      var apiUrlEl = document.getElementById("api-url");
+      var action = login ? "登录电视" : "发送到电视";
+
+      if (!login) {
+        var target = mode === "assrt" ? "Assrt 字幕库" : subtitle ? "OpenSubtitles" : "弹幕 API";
+        var title = "鹤映 · " + target;
+        document.title = title;
+        document.getElementById("title").textContent = title;
+        document.getElementById("subtitle").textContent = "用手机填写，电视上确认保存";
+        document.getElementById("lead").textContent = "提交只会填写电视上的当前表单，不会自动保存。";
+        document.getElementById("login-fields").hidden = true;
+        document.getElementById("subtitle-fields").hidden = !subtitle;
+        document.getElementById("danmaku-fields").hidden = subtitle;
+        document.getElementById("credential-label").textContent = mode === "assrt" ? "Assrt Token" : "OpenSubtitles API Key";
+        document.getElementById("done-title").textContent = "已发送";
+        document.getElementById("done-sub").textContent = "请回到电视检查内容，再测试或保存。";
+        submitBtn.textContent = action;
+      }
 
       var submitting = false;
       var completed = false;
@@ -594,17 +638,23 @@
         clearError();
         submitting = true;
         submitBtn.disabled = true;
-        submitBtn.textContent = "正在连接电视…";
+        submitBtn.textContent = login ? "正在连接电视…" : "正在发送…";
 
         var params = new URLSearchParams();
-        params.set("host", hostEl.value);
-        params.set("port", portEl.value);
-        if (httpsEl.checked) {
-          params.set("useHttps", "true");
+        params.set("form", mode);
+        if (login) {
+          params.set("host", hostEl.value);
+          params.set("port", portEl.value);
+          if (httpsEl.checked) params.set("useHttps", "true");
+          params.set("path", pathEl.value);
+          params.set("username", userEl.value);
+          params.set("password", passEl.value);
+        } else if (subtitle) {
+          params.set("credential", credentialEl.value);
+        } else {
+          params.set("name", apiNameEl.value);
+          params.set("url", apiUrlEl.value);
         }
-        params.set("path", pathEl.value);
-        params.set("username", userEl.value);
-        params.set("password", passEl.value);
 
         fetch(window.location.pathname, {
           method: "POST",
@@ -630,17 +680,19 @@
             if (result.ok && result.data && result.data.success === true) {
               completed = true;
               passEl.value = "";
+              credentialEl.value = "";
+              apiUrlEl.value = "";
               form.hidden = true;
-              doneMsg.textContent = msg || "电视已成功连接 Emby。";
+              doneMsg.textContent = msg || (login ? "电视已成功连接 Emby。" : "电视已收到内容。");
               donePanel.hidden = false;
               return;
             }
             if (result.status === 404) {
               showError(msg || "当前配对链接已失效，请在电视上重新生成二维码。");
             } else if (result.status === 409) {
-              showError(msg || "电视正在处理登录请求，请稍候再试。");
+              showError(msg || "电视正在处理请求，请稍候再试。");
             } else {
-              showError(msg || "登录失败，请检查填写内容后重试。");
+              showError(msg || "提交失败，请检查填写内容后重试。");
             }
           })
           .catch(function () {
@@ -650,7 +702,7 @@
             submitting = false;
             if (!completed) {
               submitBtn.disabled = false;
-              submitBtn.textContent = "登录电视";
+              submitBtn.textContent = action;
             }
           });
       });

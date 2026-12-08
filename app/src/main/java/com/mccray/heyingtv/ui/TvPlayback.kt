@@ -280,19 +280,21 @@ internal fun PlaybackSurface(
     val canAdjustPlayback = available && !terminal && !switching && !rateChanging && !session.checkingIntroStart
     val online = preferences.onlineSubtitles && run.stream.liveStreamId == null
     val subtitleSources = preferences.onlineSubtitleSources
-    val onlineCache = remember(online, client, run.stream) {
-        if (online) OnlineSubtitleCache(context, client.danmakuNamespace, run.stream) else null
+    val subtitleProviders = model.onlineSubtitleSettings.providers
+    val onlineCache = remember(client, run.stream) {
+        if (run.stream.liveStreamId == null) OnlineSubtitleCache(context, client.danmakuNamespace, run.stream) else null
     }
     var manualSubtitleSelection by remember(run.id) { mutableStateOf(false) }
     var attemptedOnlineRestore by remember(run.id) { mutableStateOf(false) }
-    LaunchedEffect(session, onlineCache, subtitleSources, state.ready, state.seekable, canAdjustPlayback, modalOpen, manualSubtitleSelection) {
+    LaunchedEffect(session, onlineCache, online, subtitleProviders, subtitleSources, state.ready, state.seekable, canAdjustPlayback, modalOpen, manualSubtitleSelection) {
         val cache = onlineCache ?: return@LaunchedEffect
         if (!state.ready || !state.seekable || !canAdjustPlayback || modalOpen || manualSubtitleSelection ||
             attemptedOnlineRestore || session.hasOnlineSubtitle) return@LaunchedEffect
         val remembered = model.preferredOnlineSubtitle(run.id) ?: return@LaunchedEffect
         val cached = try { cache.read() } catch (_: IOException) { null }
         val applicable = cached?.takeIf { remembered.isEmpty() || it.releaseKey == remembered }
-        val subtitle = applicable ?: if (remembered.isNotEmpty() && subtitleProviders.configured(subtitleSources)) {
+        if (applicable == null && online && subtitleProviders == null) return@LaunchedEffect
+        val subtitle = applicable ?: if (online && remembered.isNotEmpty() && subtitleProviders?.configured(subtitleSources) == true) {
             try {
                 val query = client.onlineSubtitleQuery(run.stream.item)
                 val selected = query?.let { subtitleProviders.findSeriesRelease(it, remembered, subtitleSources) }
@@ -304,7 +306,8 @@ internal fun PlaybackSurface(
         } else null
         attemptedOnlineRestore = true
         if (subtitle == null || manualSubtitleSelection || model.playback?.id != run.id || model.playbackSwitching ||
-            model.prompt != null || model.preferredOnlineSubtitle(run.id) != remembered || !model.playbackSettings.value.onlineSubtitles) {
+            model.prompt != null || model.preferredOnlineSubtitle(run.id) != remembered ||
+            (applicable == null && !model.playbackSettings.value.onlineSubtitles)) {
             return@LaunchedEffect
         }
         if (session.useOnlineSubtitle(subtitle) && applicable == null) {
@@ -1563,8 +1566,9 @@ internal fun PlaybackSurface(
                                         trackNotice = model.playbackNotice ?: state.notice,
                                         online = online && state.seekable,
                                         attached = session.hasOnlineSubtitle,
-                                        cache = onlineCache,
+                                        cache = onlineCache.takeIf { state.seekable },
                                         sources = subtitleSources,
+                                        providers = subtitleProviders,
                                         query = { client.onlineSubtitleQuery(run.stream.item) },
                                         onTrack = { choose(PlaybackOptionGroup.SUBTITLE, it) },
                                         onUse = { subtitle ->

@@ -83,6 +83,73 @@ class OnlineSubtitleProvidersTest {
         }
     }
 
+    @Test fun connectionTestsUseDraftCredentialsAndNeverDownload() = runBlocking<Unit> {
+        MockWebServer().use { assrt -> MockWebServer().use { os ->
+            val providers = providers(assrt, osServer = os)
+            assrt.enqueue(json("""{"status":0,"user":{"quota":0}}"""))
+            os.enqueue(json("""{"data":[]}"""))
+            providers.testConnection(OnlineSubtitleProvider.Assrt, "  draft-assrt-secret  ")
+            providers.testConnection(OnlineSubtitleProvider.OpenSubtitles, "draft-os-secret")
+            val assrtRequest = assrt.takeRequest()
+            assertEquals("/v1/user/quota", assrtRequest.path)
+            assertEquals("Bearer draft-assrt-secret", assrtRequest.getHeader("Authorization"))
+            val osRequest = os.takeRequest()
+            assertEquals("/api/v1/subtitles?query=matrix", osRequest.path)
+            assertEquals("draft-os-secret", osRequest.getHeader("Api-Key"))
+            assertNull(osRequest.getHeader("Authorization"))
+            assertEquals(1, assrt.requestCount)
+            assertEquals(1, os.requestCount)
+            assrt.enqueue(assrtEmpty())
+            providers.search(movie, sources = OnlineSubtitleSources())
+            assertEquals("Bearer assrt-secret", assrt.takeRequest().getHeader("Authorization"))
+        } }
+    }
+
+    @Test fun reportsRejectedLimitedAndUnavailableConnectionsWithoutEchoingTheKey() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val providers = providers(server)
+            val draft = "draft-secret"
+            val cases = listOf(
+                Triple(OnlineSubtitleProvider.Assrt, json("""{"status":20001,"message":"draft-secret"}""").setResponseCode(400),
+                    OnlineSubtitleFailure.CredentialsRejected),
+                Triple(OnlineSubtitleProvider.Assrt, json("""{"status":30900}""").setResponseCode(503), OnlineSubtitleFailure.Limited),
+                Triple(OnlineSubtitleProvider.OpenSubtitles, MockResponse().setResponseCode(403), OnlineSubtitleFailure.CredentialsRejected),
+                Triple(OnlineSubtitleProvider.OpenSubtitles, MockResponse().setResponseCode(429), OnlineSubtitleFailure.Limited),
+                Triple(OnlineSubtitleProvider.OpenSubtitles, MockResponse().setBody("<html>not JSON</html>"), OnlineSubtitleFailure.Service),
+            )
+            for ((source, response, expected) in cases) {
+                server.enqueue(response)
+                val error = failure { providers.testConnection(source, draft) }
+                assertSafe(error)
+                assertEquals(expected, (error as OnlineSubtitleServiceException).failure)
+            }
+        }
+    }
+
+    @Test fun reportsAConnectionFailureAsNetworkInsteadOfNoMatches() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
+            val error = failure { providers(server).testConnection(OnlineSubtitleProvider.OpenSubtitles, "draft-secret") }
+            assertSafe(error)
+            assertEquals(OnlineSubtitleFailure.Network, (error as OnlineSubtitleServiceException).failure)
+        }
+    }
+
+    @Test fun searchAndDownloadRetainActionableProviderErrors() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val providers = providers(server, assrt = "")
+            server.enqueue(MockResponse().setResponseCode(403))
+            assertEquals(OnlineSubtitleFailure.CredentialsRejected,
+                (failure { providers.search(movie) } as OnlineSubtitleServiceException).failure)
+            server.enqueue(osSearch("Movie"))
+            val candidate = providers.search(movie).candidates.single()
+            server.enqueue(MockResponse().setResponseCode(429))
+            assertEquals(OnlineSubtitleFailure.Limited,
+                (failure { providers.download(candidate) } as OnlineSubtitleServiceException).failure)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
     @Test fun disabledProviderReceivesNoRequestsEvenWithCredentials() = runBlocking<Unit> {
         MockWebServer().use { assrt -> MockWebServer().use { os ->
             val providers = providers(assrt, osServer = os)

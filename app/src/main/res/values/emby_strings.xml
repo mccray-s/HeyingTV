@@ -31,12 +31,14 @@
     <string name="emby_phone_setup_title">手机扫码登录</string>
     <string name="emby_phone_setup_starting">正在准备本地配对…</string>
     <string name="emby_phone_setup_guide">手机扫码填写服务器与账号后点击登录，电视将自动完成连接，无需遥控确认。</string>
-    <string name="emby_phone_setup_lan_hint">请保持手机与电视在同一局域网</string>
+    <string name="emby_phone_setup_lan_hint">手机与电视须在同一可信局域网，扫码通过 HTTP 明文传输</string>
     <string name="emby_phone_setup_expire_hint">二维码 3 分钟内有效</string>
-    <string name="emby_phone_setup_qr_desc">手机扫码登录二维码</string>
+    <string name="emby_phone_setup_qr_desc">手机扫码配置二维码</string>
     <string name="emby_phone_setup_refresh">重新生成</string>
     <string name="emby_phone_setup_close">关闭</string>
-    <string name="emby_phone_setup_unavailable_title">无法开启扫码登录</string>
+    <string name="emby_phone_setup_unavailable_title">无法开启扫码</string>
+    <string name="phone_setup_fill">手机扫码填写</string>
+    <string name="phone_setup_fill_guide">扫码后在手机上填写，提交只会回填当前表单，请在电视上检查后保存。</string>
     <string name="emby_retry">重试</string>
     <string name="emby_sign_out">退出登录</string>
     <string name="emby_transcode_title">允许视频转码？</string>
