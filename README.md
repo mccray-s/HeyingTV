@@ -6,6 +6,8 @@
 
 用鹤映需要你自己的 Emby 服务器。鹤映不是 Emby 官方应用，也不提供片源或 API Key。
 
+**下载 APK：[GitHub Releases · 最新正式版](https://github.com/mccray-s/HeyingTV/releases/latest)**。在 Assets 中下载 `armeabi-v7a`（32 位 ARM）签名包。
+
 ![鹤映首页：媒体库入口、继续观看与最近入库](docs/screenshots/home.jpg)
 
 ## 功能
