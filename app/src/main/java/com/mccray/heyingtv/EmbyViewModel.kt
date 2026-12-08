@@ -259,6 +259,14 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
 
     fun openSettings() = enter(EmbyRoute.Settings(nextKey++))
 
+    suspend fun loadAccountName(connected: EmbyClient): String? = try {
+        connected.accountName()
+    } catch (failure: IOException) {
+        currentCoroutineContext().ensureActive()
+        handleAuthentication(connected, failure)
+        null
+    }
+
     fun back(): Int? {
         if (route is EmbyRoute.Settings && busy) return null
         val previous = backStack.removeLastOrNull() ?: return null

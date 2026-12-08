@@ -47,6 +47,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -882,15 +883,23 @@ private fun ThemePreviewSwatch(preview: TvThemePalette, active: Boolean) {
 @Composable
 private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel, entry: FocusRequester) {
     val theme = HeyingTheme.colors
+    var accountName by remember(client) { mutableStateOf<String?>(null) }
+    var loadingAccount by remember(client) { mutableStateOf(true) }
     var confirm by remember { mutableStateOf(false) }
     var returnToSignOut by remember { mutableStateOf(false) }
     val focus = rememberTvFocus()
     val cancel = control("logout", "cancel")
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
 
-    LaunchedEffect(confirm) {
-        if (!confirm && returnToSignOut) {
-            returnToSignOut = false
-            entry.requestFocus()
+    LaunchedEffect(client) {
+        accountName = model.loadAccountName(client)
+        loadingAccount = false
+    }
+
+    LaunchedEffect(confirm, returnToSignOut, windowFocused) {
+        if (!confirm && returnToSignOut && windowFocused) {
+            withFrameNanos { }
+            if (entry.requestFocus()) returnToSignOut = false
         }
     }
 
@@ -898,8 +907,7 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
         Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        SettingsSectionHeader(stringResource(R.string.tv_settings_account_section_connection))
-        SettingsBannerCard(accentTint = theme.primary) {
+        SettingsBannerCard {
             Box(
                 Modifier.size(48.dp).clip(CircleShape)
                     .background(theme.primary.copy(alpha = 0.14f))
@@ -909,13 +917,24 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
                 Icon(Icons.Default.Person, contentDescription = null, Modifier.size(24.dp), tint = theme.primary)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(stringResource(R.string.tv_settings_server), color = theme.muted, fontSize = 13.sp)
+                Text(stringResource(R.string.tv_settings_account_section_connection), color = theme.muted, fontSize = 13.sp)
                 Text(
-                    client.serverHost,
-                    color = theme.onSurface,
-                    fontSize = 20.sp,
+                    accountName ?: stringResource(
+                        if (loadingAccount) R.string.tv_settings_account_loading else R.string.tv_settings_account_unavailable,
+                    ),
+                    color = if (accountName != null) theme.onSurface else theme.muted,
+                    fontSize = 22.sp,
+                    lineHeight = 27.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(R.string.tv_settings_server, client.serverHost),
+                    color = theme.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -975,7 +994,13 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
                 tone = SettingsButtonTone.Danger,
             )
         }
-        LaunchedEffect(Unit) { focus.request(cancel) }
+        val dialogFocused = LocalWindowInfo.current.isWindowFocused
+        LaunchedEffect(dialogFocused) {
+            if (dialogFocused) {
+                withFrameNanos { }
+                focus.request(cancel)
+            }
+        }
     }
 }
 

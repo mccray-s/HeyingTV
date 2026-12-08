@@ -118,6 +118,10 @@ internal class EmbyClient private constructor(
     private val libraryTotals = LinkedHashMap<String, LibraryTotal>(16, 0.75f, true)
     private val libraryTotalQueries = Semaphore(3)
 
+    suspend fun accountName(): String? =
+        (get(endpoint("Users", userId)).opt("Name") as? String)
+            ?.let { safeText(it.trim(), "").ifEmpty { null } }
+
     suspend fun libraries(): List<EmbyItem> = get(
         endpoint("Users", userId, "Views").newBuilder().addQueryParameter("IncludeExternalContent", "false")
             .addQueryParameter("EnableImages", "true").addQueryParameter("Fields", "ChildCount").build(),

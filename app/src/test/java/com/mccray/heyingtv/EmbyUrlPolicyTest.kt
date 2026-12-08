@@ -74,6 +74,27 @@ class EmbyUrlPolicyTest {
         }
     }
 
+    @Test fun restoredAccountUsesItsOwnNameAtTheConfiguredServer() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"Id":"account","Name":" 客厅 访客 ","ServerName":"电影库"}"""))
+            val client = EmbyClient.restore(EmbySession(server.url("/proxy/emby/"), "account", token), "test", "TV")
+
+            assertEquals("客厅 访客", client.accountName())
+            val request = server.takeRequest()
+            assertEquals("/proxy/emby/Users/account", request.path)
+            assertEquals(token, request.getHeader("X-Emby-Token"))
+        }
+    }
+
+    @Test fun unnamedAccountDoesNotDisplayTheServerNameAsItsOwn() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"Id":"account","ServerName":"电影库"}"""))
+            val client = EmbyClient.restore(EmbySession(server.url("/emby/"), "account", token), "test", "TV")
+
+            assertNull(client.accountName())
+        }
+    }
+
     private fun loginBase(host: String, port: String = "", https: Boolean = false, path: String = "") =
         embyBases(embyLoginAddress(host, port, https, path)).first()
 
