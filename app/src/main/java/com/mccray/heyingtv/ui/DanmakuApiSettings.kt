@@ -124,7 +124,7 @@ internal fun ColumnScope.DanmakuApiSettings(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    stringResource(R.string.danmaku_api_help),
+                    stringResource(R.string.danmaku_api_supported),
                     color = theme.muted.copy(alpha = 0.82f),
                     fontSize = 12.sp,
                     maxLines = 1,

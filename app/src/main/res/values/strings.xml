@@ -23,6 +23,7 @@
     <string name="danmaku_configure_hint">到设置 → 弹幕 API 添加线路。</string>
     <string name="danmaku_default_label">%1$s · 默认</string>
     <string name="danmaku_api_add">添加线路</string>
+    <string name="danmaku_api_supported">目前仅支持 LogVar API，不支持直连弹弹play官方 API。</string>
     <string name="danmaku_api_edit">编辑线路</string>
     <string name="danmaku_api_name">线路名称</string>
     <string name="danmaku_api_url">LogVar API 地址</string>
