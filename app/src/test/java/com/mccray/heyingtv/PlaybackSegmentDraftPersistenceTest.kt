@@ -1,6 +1,7 @@
 package com.mccray.heyingtv
 
 import android.content.SharedPreferences
+import com.mccray.heyingtv.ui.LocalPlaybackSegmentEdits
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -16,6 +17,16 @@ class PlaybackSegmentDraftPersistenceTest {
     private val season = PlaybackSegmentScope.Season
     private val series = PlaybackSegmentScope.Series
     private val key = PlaybackSegmentKey("account", "episode", "cut", 100_000, "show", 1, isEpisode = true)
+
+    @Test fun marksDefaultToSeriesOnlyWhenAvailable() {
+        val store = PlaybackSegmentStore(MemoryPreferences().preferences)
+        fun defaultFor(item: PlaybackSegmentKey) = LocalPlaybackSegmentEdits(store, item).defaultScope
+        assertEquals(series, defaultFor(key))
+        assertEquals(series, defaultFor(key.copy(seasonNumber = null)))
+        assertEquals(episode, defaultFor(key.copy(seasonNumber = 0)))
+        assertEquals(episode, defaultFor(key.copy(seriesId = null)))
+        assertEquals(episode, defaultFor(key.copy(seriesId = null, seasonNumber = null, isEpisode = false)))
+    }
 
     @Test fun endFirstDraftSurvivesReloadWithoutOverwritingAnyConfirmedScope() = runBlocking {
         val memory = MemoryPreferences()
@@ -33,7 +44,7 @@ class PlaybackSegmentDraftPersistenceTest {
         assertNull(store.load(key.copy(namespace = "other-account")).draft(intro))
     }
 
-    @Test fun savedSeriesAndSeasonIntrosSupportAutoWithinTheirScopeButSharedCreditsOnlyPrompt() = runBlocking {
+    @Test fun savedSeriesAndSeasonMarksSupportAutoWithinTheirScope() = runBlocking {
         val preferences = MemoryPreferences().preferences
         val store = PlaybackSegmentStore(preferences)
         val seriesIntro = PlaybackSegment(0, 18_000)
@@ -61,8 +72,57 @@ class PlaybackSegmentDraftPersistenceTest {
         val ending = requireNotNull(followingSeason.actionAt(110_000, true, true, true))
         assertEquals(PlaybackSegment(110_000, 130_000, toEnd = true), ending.range)
         assertEquals(PlaybackSegmentCue.NextEpisode, ending.cue)
-        assertFalse(ending.automatic)
+        assertTrue(ending.automatic)
         assertNull(resolve(nextSeason.copy(seriesId = "other-show")).actionAt(8_000, true, true, true))
+    }
+
+    @Test fun quickMarksProjectAcrossEpisodesWithoutOverwritingAnException() = runBlocking {
+        val store = PlaybackSegmentStore(MemoryPreferences().preferences)
+        val start = requireNotNull(quickPlaybackSegment(intro, 15_000, key.durationMs, true))
+        val end = requireNotNull(quickPlaybackSegment(credits, 90_000, key.durationMs, true))
+        assertTrue(store.save(key, series, intro, PlaybackSegmentMarks(intro = start)))
+        assertTrue(store.save(key, series, credits, PlaybackSegmentMarks(intro = start, credits = end)))
+        val exception = PlaybackSegment(0, 9_000)
+        assertTrue(store.save(key, episode, intro, PlaybackSegmentMarks(intro = exception)))
+        suspend fun resolve(k: PlaybackSegmentKey) = resolvePlaybackSegments(k.durationMs, store.load(k),
+            emptyMap(), PlaybackSegmentSourcePreferences())
+        assertEquals(exception, resolve(key).actionAt(0, true, true, true)?.range)
+        val next = resolve(key.copy(itemId = "next", seasonNumber = 3, durationMs = 150_000))
+        assertEquals(start, next.actionAt(0, true, true, true)?.range)
+        assertEquals(PlaybackSegment(140_000, 150_000, toEnd = true), next.terminalCredits())
+        assertTrue(requireNotNull(next.actionAt(140_000, true, true, true)).automatic)
+    }
+
+    @Test fun shortEpisodesCannotSilentlyReplaceLongerSharedMarks() = runBlocking {
+        val store = PlaybackSegmentStore(MemoryPreferences().preferences)
+        val opening = PlaybackSegment(0, 15_000)
+        val ending = PlaybackSegment(80_000, toEnd = true)
+        assertTrue(store.save(key, series, intro, PlaybackSegmentMarks(intro = opening)))
+        assertTrue(store.save(key, season, credits, PlaybackSegmentMarks(credits = ending)))
+        val short = store.load(key.copy(itemId = "short", durationMs = 10_000))
+        assertNull(short.series.intro)
+        assertNull(short.season.credits)
+        assertTrue(short.requiresOverwrite(series, intro, PlaybackSegment(0, 4_000)))
+        assertTrue(short.requiresOverwrite(season, credits, PlaybackSegment(7_000, toEnd = true)))
+        assertFalse(short.requiresOverwrite(series, credits, PlaybackSegment(7_000, toEnd = true)))
+        assertFalse(short.requiresOverwrite(episode, intro, PlaybackSegment(0, 4_000)))
+        val original = store.load(key)
+        assertFalse(original.requiresOverwrite(series, intro, opening))
+        assertTrue(original.requiresOverwrite(series, intro, PlaybackSegment(0, 8_000)))
+    }
+
+    @Test fun endRelativeCreditsNeverAutoAdvancePastAnEntireShortEpisode() = runBlocking {
+        val store = PlaybackSegmentStore(MemoryPreferences().preferences)
+        val ending = PlaybackSegment(80_000, toEnd = true)
+        assertTrue(store.save(key, series, credits, PlaybackSegmentMarks(credits = ending)))
+        val short = key.copy(itemId = "short", durationMs = 20_000)
+        val rules = store.load(short)
+        val resolved = resolvePlaybackSegments(short.durationMs, rules, emptyMap(), PlaybackSegmentSourcePreferences())
+        val action = requireNotNull(resolved.actionAt(0, true, true, true))
+        assertEquals(PlaybackSegmentCue.NextEpisode, action.cue)
+        assertEquals(PlaybackSegmentMode.Prompt,
+            action.modeFor(PlaybackPreferences(episodeCreditsMode = PlaybackSegmentMode.Auto), true))
+        assertNull(resolved.terminalCredits())
     }
 
     @Test fun confirmedSaveClearsBothExplicitAndLegacyDraftsButPreservesOtherKind() = runBlocking {

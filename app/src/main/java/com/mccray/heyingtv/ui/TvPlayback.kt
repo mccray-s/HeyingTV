@@ -112,7 +112,7 @@ import com.mccray.heyingtv.PlaybackSegmentMetadata
 import com.mccray.heyingtv.PlaybackSegmentCue
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackSegmentMode
-import com.mccray.heyingtv.PlaybackSegmentReturn
+import com.mccray.heyingtv.PlaybackCreditsTransition
 import com.mccray.heyingtv.PlaybackSegmentPass
 import com.mccray.heyingtv.PlaybackSegmentScope
 import com.mccray.heyingtv.PlaybackSegmentSource
@@ -123,7 +123,6 @@ import com.mccray.heyingtv.SubtitleOff
 import com.mccray.heyingtv.awaitPlaybackSuccessor
 import com.mccray.heyingtv.modeFor
 import com.mccray.heyingtv.terminalCredits
-import com.mccray.heyingtv.PlaybackSegmentReturnWindow
 import com.mccray.heyingtv.canReadNextEpisode
 import com.mccray.heyingtv.actionAt
 import com.mccray.heyingtv.negotiatedAndDiscoveredSegments
@@ -150,7 +149,6 @@ private enum class QuickMenu(val target: DockTarget) {
 }
 private val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
-private data class SegmentJump(val kind: PlaybackSegmentKind, val positionMs: Long)
 private data class QuickSeekFeedback(val positionMs: Long, val eventTime: Long)
 private data class PictureFeedback(val label: Int, val percent: Int? = null)
 
@@ -190,9 +188,8 @@ private class SurfaceState {
     var pending: PlaybackCheckpoint? = null
     var endedBySeek = false
     var autoNextAttempted = false
-    var segmentUndo by mutableStateOf<SegmentJump?>(null)
+    var undoIntroMs by mutableStateOf<Long?>(null)
     var silentAdvance by mutableStateOf(false)
-    var returnNotice by mutableStateOf(false)
     var requestedSegmentAction by mutableStateOf<PlaybackSegmentAction?>(null)
     var active = true
 }
@@ -526,14 +523,9 @@ internal fun PlaybackSurface(
         }
     }
     var segmentCue by remember(run.id) { mutableStateOf<PlaybackSegmentAction?>(null) }
-    val undoJump = state.segmentUndo
-    val returnWindow = remember(run.segmentReturn) { run.segmentReturn?.let { PlaybackSegmentReturnWindow() } }
-    var returnAvailable by remember(returnWindow) { mutableStateOf(false) }
-    val undoEpisode = run.segmentReturn?.takeIf { returnAvailable && state.ready }
+    val undoIntroMs = state.undoIntroMs
     val segmentAction = if (!canSeek || segmentKey == null || seekingPreview) null else when {
-        undoEpisode != null -> R.string.segments_credits_undo
-        undoJump?.kind == PlaybackSegmentKind.Intro -> R.string.segments_intro_undo
-        undoJump != null -> R.string.segments_credits_undo
+        undoIntroMs != null -> R.string.segments_intro_undo
         else -> segmentCue?.cue?.label
     }
     val showVersions = !terminal && run.offers.size >= 2
@@ -719,16 +711,16 @@ internal fun PlaybackSurface(
     }
 
     fun requestQueueItem(id: String, playAfterEnd: Boolean, previousEndAtMs: Long? = null,
-        segmentReturn: PlaybackSegmentReturn? = null, resume: PlaybackSegmentReturn? = null,
+        creditsTransition: PlaybackCreditsTransition? = null,
         automatic: Boolean = false): Boolean {
         if (!queueEnabled) return false
         val original = session.checkpoint()
         val checkpoint = if (playAfterEnd) original.copy(play = true) else original
-        val plan = if (resume == null) preloader.planFor(run.id, id) else null
-        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan, previousEndAtMs, segmentReturn, resume,
+        val plan = preloader.planFor(run.id, id)
+        if (!model.requestPlaybackItem(run.id, checkpoint, id, plan, previousEndAtMs, creditsTransition,
                 automaticSegment = automatic)) return false
         preloader.reserve(plan?.takeIf { model.playbackReplacement?.stream === it.stream })
-        if (panel == null && segmentReturn == null && resume == null) focusRequest = DockTarget.Play
+        if (panel == null && creditsTransition == null) focusRequest = DockTarget.Play
         state.pending = original
         state.silentAdvance = automatic
         session.pause()
@@ -874,7 +866,7 @@ internal fun PlaybackSurface(
         val introRanges = resolved.intro?.candidate?.segments.orEmpty()
         val creditsRanges = resolved.credits?.candidate?.segments.orEmpty()
         segmentPass.onUserSeek(from, position, introRanges + creditsRanges)
-        state.segmentUndo = null
+        state.undoIntroMs = null
         seekPlayback(position)
     }
 
@@ -962,7 +954,7 @@ internal fun PlaybackSurface(
             if (successor != null) {
                 val checkpoint = session.checkpoint()
                 requestQueueItem(successor.id, playAfterEnd = true,
-                    segmentReturn = PlaybackSegmentReturn(itemId, checkpoint, range), automatic = !manual)
+                    creditsTransition = PlaybackCreditsTransition(itemId, checkpoint, range), automatic = !manual)
                 return
             }
         } else if (preferences.autoplayNextEpisode && !state.autoNextAttempted && state.ready && foreground &&
@@ -1000,22 +992,18 @@ internal fun PlaybackSurface(
             finishEnded(action, manual)
         } else {
             segmentPass.suppress(range)
-            state.segmentUndo = SegmentJump(action.kind, current)
+            state.undoIntroMs = current.takeIf { action.kind == PlaybackSegmentKind.Intro }
             segmentCue = null
             seekPlayback(end)
         }
     }
 
     fun activateSegmentAction() {
-        undoEpisode?.takeIf { (returnWindow?.remainingMs(SystemClock.elapsedRealtime()) ?: 0L) > 0L }?.let {
-            if (!requestQueueItem(it.itemId, playAfterEnd = false, resume = it)) state.returnNotice = true
-            return
-        }
         if (!canSeek || seekingPreview) return
-        state.segmentUndo?.let { jump ->
-            segmentCue = currentSegment(jump.positionMs)
-            state.segmentUndo = null
-            seekPlayback(jump.positionMs)
+        state.undoIntroMs?.let { position ->
+            segmentCue = currentSegment(position)
+            state.undoIntroMs = null
+            seekPlayback(position)
             return
         }
         currentSegment(player.currentPosition)?.takeIf { mode(it) == PlaybackSegmentMode.Prompt }?.let {
@@ -1059,29 +1047,17 @@ internal fun PlaybackSurface(
             delay(250)
         } while (true)
     }
-    LaunchedEffect(session, undoJump) {
-        if (undoJump != null) {
+    LaunchedEffect(session, undoIntroMs) {
+        if (undoIntroMs != null) {
             delay(8_000)
-            state.segmentUndo = null
+            state.undoIntroMs = null
         }
     }
-    LaunchedEffect(session, state.reachedEnd, undoJump, session.checkingIntroStart, switching, blocked, foreground, modalOpen,
+    LaunchedEffect(session, state.reachedEnd, undoIntroMs, session.checkingIntroStart, switching, blocked, foreground, modalOpen,
         preferences.autoplayNextEpisode) {
-        if (state.reachedEnd && undoJump == null && !session.checkingIntroStart && !switching && !blocked && !modalOpen)
+        if (state.reachedEnd && undoIntroMs == null && !session.checkingIntroStart && !switching && !blocked && !modalOpen)
             finishEnded()
     }
-    LaunchedEffect(session, state.ready, returnWindow) {
-        if (returnWindow == null) return@LaunchedEffect
-        val now = SystemClock.elapsedRealtime()
-        if (state.ready) returnWindow.onReady(now)
-        val remaining = returnWindow.remainingMs(now)
-        returnAvailable = remaining > 0
-        if (remaining > 0) {
-            delay(remaining)
-            returnAvailable = false
-        }
-    }
-
     DisposableEffect(session) {
         fun valid() = state.active && model.playback?.id == run.id && !state.released
         fun fail(label: Int, allowFallback: Boolean = true) {
@@ -1122,7 +1098,7 @@ internal fun PlaybackSurface(
                     if (intro != null) {
                         segmentPass.suppress(intro)
                         val original = run.stream.startPositionMs.coerceAtLeast(0)
-                        state.segmentUndo = SegmentJump(PlaybackSegmentKind.Intro, original)
+                        state.undoIntroMs = original
                     }
                     if (session.checkingIntroStart || player.playbackState != Player.STATE_READY) return
                     state.reachedEnd = false
@@ -1263,7 +1239,7 @@ internal fun PlaybackSurface(
     LaunchedEffect(session, replacement?.id) {
         if (replacement == null || state.finishing || !state.active ||
             model.playback?.id != run.id || model.playbackReplacement?.id != replacement.id) return@LaunchedEffect
-        val transition = replacement.segmentReturn?.takeIf { replacement.stream.item.id != itemId }
+        val transition = replacement.creditsTransition?.takeIf { replacement.stream.item.id != itemId }
         if (transition != null) {
             val action = currentSegment(transition.checkpoint.positionMs)
             if (transition.itemId != itemId || action?.range != transition.range || action.cue != PlaybackSegmentCue.NextEpisode ||
@@ -1520,7 +1496,6 @@ internal fun PlaybackSurface(
                 state.failure?.let { PlaybackText(stringResource(it), color = theme.error) }
                 if (state.ended) PlaybackText(stringResource(R.string.playback_ended))
                 if (state.reportingFailed) PlaybackText(stringResource(R.string.playback_report_failed))
-                if (state.returnNotice) PlaybackText(stringResource(R.string.segments_return_failed), color = theme.error)
                 if (session.onlineSubtitleLoadFailed)
                     PlaybackText(stringResource(R.string.tv_playback_online_subtitles_load_failed), color = theme.error)
                 model.playbackNotice?.let { PlaybackText(it, color = theme.error) }

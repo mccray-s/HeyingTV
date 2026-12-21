@@ -120,10 +120,11 @@ internal fun resolvePlaybackSegments(
             }
             if (ranges.isEmpty()) continue
             val executable = valid && trusted && ready && !ambiguous
+            // 共享标记套到短集时可能恰好覆盖整集，保留手动跳过，避免连播时直接跳过该集。
+            val coversEntireItem = !exact && ranges.any { it.startMs == 0L && it.endMs == durationMs }
             val selected = PlaybackResolvedSegment(source, candidate.copy(
                 segments = ranges,
-                allowsAutoSkip = executable && (kind == PlaybackSegmentKind.Intro || exact) &&
-                    kind !in local?.episodeDisabled.orEmpty(),
+                allowsAutoSkip = executable && !coversEntireItem && kind !in local?.episodeDisabled.orEmpty(),
                 allowsPrompt = executable,
             ), scope)
             if (valid && trusted) {

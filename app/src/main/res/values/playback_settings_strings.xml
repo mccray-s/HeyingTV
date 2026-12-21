@@ -42,7 +42,7 @@
     <string name="playback_settings_enabled">开启</string>
     <string name="playback_settings_disabled">关闭</string>
     <string name="playback_settings_movie_credits">电影片尾</string>
-    <string name="playback_settings_segment_note">默认按 OK 跳过。片头设为自动后，适用的本集、本季、整部剧和已匹配的外部标记都可自动跳过。片尾自动跳过仅用本集或本片标记。</string>
+    <string name="playback_settings_segment_note">默认按 OK 跳过。设为自动后，片头和片尾都可按本集或本片、本季、整部剧及已匹配的外部标记自动跳过。</string>
     <string name="playback_settings_segment_sources">高级：片段来源</string>
     <string name="playback_settings_segment_sources_note">按 OK 展开来源，分别启停片头和片尾。采用顺序为本集或本片、本季、整部剧、匹配的外部来源；未确认的外部时间仅供参考。</string>
     <string name="playback_settings_source_collapsed">展开</string>

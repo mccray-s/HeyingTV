@@ -20,7 +20,7 @@ internal class LocalPlaybackSegmentEdits(
     private val key: PlaybackSegmentKey,
 ) {
     val scopes = key.scopes
-    val defaultScope = if (PlaybackSegmentScope.Season in scopes) PlaybackSegmentScope.Season else scopes.first()
+    val defaultScope = if (PlaybackSegmentScope.Series in scopes) PlaybackSegmentScope.Series else scopes.first()
     var rules by mutableStateOf<PlaybackSegmentRules?>(null)
         private set
     var saving by mutableStateOf(false)

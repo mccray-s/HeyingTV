@@ -45,7 +45,7 @@ import com.mccray.heyingtv.recommendedQuickSegmentKind
 import com.mccray.heyingtv.segmentEditorDraft
 import com.mccray.heyingtv.videoSegmentProviders
 
-private enum class SegmentPage { Quick, Root, ManageKinds, Manage, Scope, Edit, Sources, Candidate }
+private enum class SegmentPage { Quick, QuickScope, Root, ManageKinds, Manage, Scope, Edit, Sources, Candidate }
 
 private enum class SegmentPreviewMark(val id: String, val label: Int, val icon: Int) {
     Zero("zero", R.string.segments_from_zero, R.drawable.ic_segment_mark_zero),
@@ -105,17 +105,18 @@ internal fun PlaybackSegmentPopover(
     var candidate by remember { mutableStateOf<SegmentPanelCandidate?>(null) }
     var draft by remember { mutableStateOf(PlaybackSegmentDraft()) }
     var cursor by remember { mutableLongStateOf(0L) }
-    var saveScope by remember { mutableStateOf(defaultScope) }
+    var saveScope by remember(defaultScope) { mutableStateOf(defaultScope) }
     var deleteScope by remember { mutableStateOf<PlaybackSegmentScope?>(null) }
     var confirmDiscardDraft by remember { mutableStateOf(false) }
-    var confirmSave by remember { mutableStateOf(false) }
+    var confirmSave by remember(defaultScope) { mutableStateOf(false) }
     var confirmCandidate by remember { mutableStateOf<Boolean?>(null) }
     var invalid by remember { mutableStateOf(false) }
     var previewing by remember { mutableStateOf(false) }
     val focusHistory = remember { mutableMapOf<String, String>() }
     val terminalAllowed = isEpisode && kind == PlaybackSegmentKind.Credits
     val quickSegment = quickPlaybackSegment(quickKind, lockedPositionMs, durationMs, isEpisode)
-    val complete = if (page == SegmentPage.Quick) quickSegment else draft.complete(kind, durationMs, isEpisode)
+    val quick = page == SegmentPage.Quick || page == SegmentPage.QuickScope
+    val complete = if (quick) quickSegment else draft.complete(kind, durationMs, isEpisode)
 
     fun dismiss() {
         onOtherSources(null)
@@ -137,7 +138,7 @@ internal fun PlaybackSegmentPopover(
             confirmDiscardDraft -> confirmDiscardDraft = false
             confirmCandidate != null -> confirmCandidate = null
             page == SegmentPage.Edit || page == SegmentPage.Quick -> dismiss()
-            page == SegmentPage.Root -> {
+            page == SegmentPage.Root || page == SegmentPage.QuickScope -> {
                 kind = quickKind
                 page = SegmentPage.Quick
             }
@@ -183,6 +184,10 @@ internal fun PlaybackSegmentPopover(
     fun saveNow() {
         val segment = complete ?: return
         if (saving || rules == null || overlaps(segment, saveScope)) return
+        if (!confirmSave && rules.requiresOverwrite(saveScope, kind, segment)) {
+            confirmSave = true
+            return
+        }
         invalid = !onSave(kind, segment, saveScope, ::dismiss)
     }
 
@@ -232,7 +237,7 @@ internal fun PlaybackSegmentPopover(
         SegmentPage.Root -> stringResource(R.string.segments_title)
         SegmentPage.ManageKinds -> stringResource(R.string.segments_manage)
         SegmentPage.Manage -> stringResource(R.string.segments_manage_kind, segmentKindLabel(kind))
-        SegmentPage.Scope -> stringResource(R.string.segments_save_scope)
+        SegmentPage.Scope, SegmentPage.QuickScope -> stringResource(R.string.segments_save_scope)
         SegmentPage.Edit -> stringResource(R.string.segments_edit_kind, segmentKindLabel(kind))
         SegmentPage.Sources -> stringResource(R.string.segments_other_sources_kind, segmentKindLabel(kind))
         SegmentPage.Candidate -> candidate?.source.orEmpty()
@@ -275,17 +280,19 @@ internal fun PlaybackSegmentPopover(
             action("cancel", stringResource(R.string.emby_cancel)) { confirmCandidate = null }
         }
         page == SegmentPage.Quick -> {
-            val overlap = quickSegment?.let { overlaps(it, PlaybackSegmentScope.Episode) } == true
+            val overlap = quickSegment?.let { overlaps(it, saveScope) } == true
             val range = quickSegment?.let { segmentTimeLabel(it) }
                 ?: stringResource(R.string.segments_invalid_boundary)
             action("quickSave", stringResource(
                 if (quickKind == PlaybackSegmentKind.Intro) R.string.segments_quick_intro
                 else R.string.segments_quick_credits,
-            ), stringResource(R.string.segments_quick_locked, clock(lockedPositionMs), range),
-                enabled = rules != null && quickSegment != null && !overlap) {
-                saveScope = PlaybackSegmentScope.Episode
-                val previous = rules?.at(saveScope)?.get(quickKind)
-                if (previous != null && previous != quickSegment) confirmSave = true else saveNow()
+            ), if (overlap) stringResource(R.string.segments_invalid_boundary)
+                else stringResource(R.string.segments_quick_locked, clock(lockedPositionMs), range),
+                enabled = rules != null && quickSegment != null && !overlap, invoke = ::saveNow)
+            if (scopes.size > 1) {
+                action("quickScope", stringResource(R.string.segments_scope), scopeLabel) {
+                    page = SegmentPage.QuickScope
+                }
             }
             action("quickToggle", stringResource(R.string.segments_quick_switch,
                 segmentKindLabel(if (quickKind == PlaybackSegmentKind.Intro) PlaybackSegmentKind.Credits
@@ -384,27 +391,25 @@ internal fun PlaybackSegmentPopover(
                 invalid = !onSaveDraft(kind, draft, ::dismiss)
             }
         }
-        page == SegmentPage.Scope -> {
+        page == SegmentPage.Scope || page == SegmentPage.QuickScope -> {
             scopes.forEach { scope ->
                 action(scope.name,
                     (if (isEpisode) segmentScopeLabel(scope) else stringResource(R.string.segments_scope_movie)) +
                         if (scope == saveScope) " ✓" else "") {
                     saveScope = scope
+                    if (quick) page = SegmentPage.Quick
                     invalid = false
                 }
             }
             val overlap = complete?.let { overlaps(it, saveScope) } == true
-            saveFooter(
+            if (!quick) saveFooter(
                 stringResource(R.string.segments_save_scope_kind, scopeLabel, segmentKindLabel(kind)),
                 stringResource(R.string.segments_continue_edit),
                 alternate = { page = SegmentPage.Edit },
                 detail = stringResource(R.string.segments_invalid_boundary).takeIf { overlap },
                 enabled = rules != null && complete != null && !overlap,
-            ) {
-                val previous = rules?.at(saveScope)?.get(kind)
-                if (previous != null && !previous.isDraft && previous != complete) confirmSave = true
-                else saveNow()
-            }
+                save = ::saveNow,
+            )
         }
         page == SegmentPage.Sources -> {
             val entries = mutableListOf<SegmentPanelCandidate>()
@@ -495,7 +500,7 @@ internal fun PlaybackSegmentPopover(
             PlaybackSegmentsMenuContent(
                 title = title,
                 subtitle = if (editing) stringResource(R.string.segments_editor_record_hint)
-                    else if (page == SegmentPage.Scope || confirmSave) segmentTimeLabel(complete)
+                    else if (page == SegmentPage.Scope || page == SegmentPage.QuickScope || confirmSave) segmentTimeLabel(complete)
                     else if (page == SegmentPage.Quick) stringResource(
                         if (rules == null) R.string.segments_loading else R.string.segments_quick_hint,
                     ) else stringResource(R.string.segments_management_hint),
@@ -503,7 +508,7 @@ internal fun PlaybackSegmentPopover(
                 footer = footer,
                 initialFocus = if (page == SegmentPage.Quick && !confirmSave) "quickSave"
                     else focusHistory[pageKey] ?: if (editing) "timeline" else
-                        if (page == SegmentPage.Scope) saveScope.name else null,
+                        if (page == SegmentPage.Scope || page == SegmentPage.QuickScope) saveScope.name else null,
                 onFocus = { focusHistory[pageKey] = it },
                 saving = saving,
                 notice = notice ?: if (invalid) stringResource(R.string.segments_invalid_boundary) else null,

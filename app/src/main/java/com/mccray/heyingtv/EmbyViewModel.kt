@@ -588,7 +588,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         var offers: List<EmbyOffer> = run.offers,
         val timing: PlaybackTiming = PlaybackTiming(),
         val trackIntent: PlaybackTrackIntent? = null,
-        val segmentReturn: PlaybackSegmentReturn? = null,
+        val creditsTransition: PlaybackCreditsTransition? = null,
         val restoredRange: PlaybackSegment? = null,
         val automaticSegment: Boolean = false,
         var warmed: PreparedNextEpisode? = null)
@@ -660,30 +660,29 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
 
     fun requestPlaybackItem(runId: Int, checkpoint: PlaybackCheckpoint, itemId: String,
         prepared: PreparedNextEpisode? = null, previousEndAtMs: Long? = null,
-        segmentReturn: PlaybackSegmentReturn? = null, resumeCheckpoint: PlaybackSegmentReturn? = null,
+        creditsTransition: PlaybackCreditsTransition? = null,
         automaticSegment: Boolean = false): Boolean {
         val connected = client ?: return false
         val active = playback?.takeIf { it.id == runId } ?: return false
         if (checkpoint.sourceId != active.stream.sourceId) return false
         if (swap != null || prompt != null || active.recovery != null || itemId == active.stream.item.id) return false
         val item = playbackQueue.items.firstOrNull { it.id == itemId && it.playable } ?: return false
-        val resume = resumeCheckpoint?.takeIf { it.itemId == itemId }?.checkpoint
-        val start = if (resume == null) item.forQueuePlayback() else item.copy(positionMs = resume.positionMs)
-        val initial = resume ?: checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice())
+        val start = item.forQueuePlayback()
+        val initial = checkpoint.copy(positionMs = start.positionMs, choice = EmbyTrackChoice())
         val pending = PlaybackSwap(active, checkpoint, initial, fallback = false, recover = false, item = start,
-            timing = PlaybackTiming(previousEndAtMs), segmentReturn = segmentReturn, restoredRange = resumeCheckpoint?.range,
+            timing = PlaybackTiming(previousEndAtMs), creditsTransition = creditsTransition,
             automaticSegment = automaticSegment)
         swap = pending
-        if (prepared != null && resume == null && preparedMatches(connected, pending, prepared)) {
+        if (prepared != null && preparedMatches(connected, pending, prepared)) {
             playbackNotice = null
             pending.offers = prepared.offers
             pending.warmed = prepared
             publishReplacement(pending, prepared.stream, prepared.startupIntro)
         } else {
-            if (resume == null) pending.timing.markColdStart(
+            pending.timing.markColdStart(
                 if (prepared == null) PlaybackColdStart.NoWarmSource else PlaybackColdStart.RulesChanged,
             )
-            negotiateSwap(connected, pending, resume?.sourceId, resume?.method ?: EmbyMethod.DirectPlay, initial.choice)
+            negotiateSwap(connected, pending, null, EmbyMethod.DirectPlay, initial.choice)
         }
         return true
     }
@@ -803,7 +802,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     fun playbackSourceFailed(runId: Int, checkpoint: PlaybackCheckpoint) {
         val connected = client ?: return
         val active = playback?.takeIf { it.id == runId } ?: return
-        if (swap != null || active.recovery != null && active.segmentReturn == null ||
+        if (swap != null || active.recovery != null && active.creditsTransition == null ||
             checkpoint.method == EmbyMethod.Transcode) return
         val pending = PlaybackSwap(active, checkpoint, checkpoint, fallback = true, recover = false)
         swap = pending
@@ -822,7 +821,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
         val target = active.recovery ?: checkpoint
         val pending = PlaybackSwap(active, checkpoint, target, fallback = false, recover = true,
             item = active.recoveryItem ?: active.stream.item, offers = active.recoveryOffers ?: active.offers,
-            restoredRange = active.segmentReturn?.takeIf {
+            restoredRange = active.creditsTransition?.takeIf {
                 active.recoveryItem?.id == it.itemId && target.sourceId == it.checkpoint.sourceId
             }?.range)
         swap = pending
@@ -851,7 +850,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
                 if (swap !== pending || client !== connected) return@launch
                 val stream = offer.stream
                 if (stream != null) {
-                    if (pending.segmentReturn != null && playbackQueue.nextAfter(pending.run.stream.item.id)?.id != item.id) {
+                    if (pending.creditsTransition != null && playbackQueue.nextAfter(pending.run.stream.item.id)?.id != item.id) {
                         swap = null
                         return@launch
                     }
@@ -886,7 +885,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             recovery, if (recovery == null) null else pending.run.recoveryItem ?: pending.run.stream.item,
             if (recovery == null) null else pending.run.recoveryOffers ?: pending.run.offers,
             startupIntro = startupIntro, timing = pending.timing, trackIntent = pending.trackIntent,
-            segmentReturn = pending.segmentReturn ?: fallbackRun?.segmentReturn,
+            creditsTransition = pending.creditsTransition ?: fallbackRun?.creditsTransition,
             restoredRange = pending.restoredRange ?: fallbackRun?.restoredRange)
     }
 

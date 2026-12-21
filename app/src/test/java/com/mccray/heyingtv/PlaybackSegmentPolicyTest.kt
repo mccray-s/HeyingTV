@@ -53,7 +53,7 @@ class PlaybackSegmentPolicyTest {
         assertEquals(PlaybackSegmentCue.SkipCredits, ranges.actionAt(350_000, true, true, true)?.cue)
         assertNull(ranges.actionAt(380_000, true, true, true))
         assertEquals(PlaybackSegmentCue.SkipCredits, ranges.actionAt(393_000, true, true, true)?.cue)
-        assertFalse(requireNotNull(ranges.actionAt(393_000, true, true, true)).automatic)
+        assertTrue(requireNotNull(ranges.actionAt(393_000, true, true, true)).automatic)
         val pass = PlaybackSegmentPass()
         pass.suppress(credits)
         assertFalse(pass.canSkip(credits, true, true))
@@ -87,7 +87,7 @@ class PlaybackSegmentPolicyTest {
         assertTrue(forward.canSkip(intro, true, true))
     }
 
-    @Test fun modesOnlyAllowConfirmedLocalMovieCreditsToBecomeAutomatic() {
+    @Test fun movieAndEpisodeCreditsRespectIndependentModes() {
         val preferences = PlaybackPreferences(introMode = PlaybackSegmentMode.Auto,
             episodeCreditsMode = PlaybackSegmentMode.Auto)
         val action = requireNotNull(marks.actionAt(20_000, true, true, true))
@@ -227,15 +227,19 @@ class PlaybackSegmentPolicyTest {
         assertTrue(requireNotNull(exact.actionAt(20_000, true, true, true)).automatic)
     }
 
-    @Test fun recoveringTheSuccessorDoesNotRestartTheUndoWindow() {
-        val window = PlaybackSegmentReturnWindow()
-        assertEquals(0L, window.remainingMs(2_000))
-        window.onReady(10_000)
-        assertEquals(8_000L, window.remainingMs(10_000))
-        window.onReady(15_000)
-        assertEquals(3_000L, window.remainingMs(15_000))
-        assertEquals(0L, window.remainingMs(18_000))
-        window.onReady(20_000)
-        assertEquals(0L, window.remainingMs(20_000))
+    @Test fun automaticCreditsRespectExceptionsAndNeverInferAnEnd() {
+        val settings = PlaybackPreferences(episodeCreditsMode = PlaybackSegmentMode.Auto,
+            movieCreditsMode = PlaybackSegmentMode.Auto)
+        val shared = PlaybackSegmentRules(series = PlaybackSegmentMarks(credits = credits))
+        fun resolve(rules: PlaybackSegmentRules) = resolvePlaybackSegments(400_000, rules, emptyMap(),
+            PlaybackSegmentSourcePreferences()).actionAt(345_000, true, true, true)
+        assertEquals(PlaybackSegmentMode.Auto, resolve(shared)?.modeFor(settings, true))
+        val disabled = shared.copy(episodeDisabled = setOf(PlaybackSegmentKind.Credits))
+        assertEquals(PlaybackSegmentMode.Prompt, resolve(disabled)?.modeFor(settings, true))
+        fun external(range: PlaybackSegment) = resolvePlaybackSegments(400_000, null, mapOf(
+            PlaybackSegmentSource.TheIntroDb to PlaybackSegmentData(credits = PlaybackSegmentCandidate(listOf(range)))),
+            PlaybackSegmentSourcePreferences(), isEpisode = false).actionAt(345_000, false, false, false)
+        assertEquals(PlaybackSegmentMode.Auto, external(credits)?.modeFor(settings, false))
+        assertNull(external(credits.copy(endMs = null)))
     }
 }

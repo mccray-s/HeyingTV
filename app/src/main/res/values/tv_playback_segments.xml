@@ -5,7 +5,7 @@
     <string name="segments_quick_credits">将片尾标记从这里开始</string>
     <string name="segments_quick_switch">切换为标记%1$s</string>
     <string name="segments_quick_locked">已锁定 %1$s · %2$s</string>
-    <string name="segments_quick_hint">使用打开面板时的位置，仅保存当前条目和片源。</string>
+    <string name="segments_quick_hint">使用打开面板时锁定的位置。</string>
     <string name="segments_advanced">高级编辑</string>
     <string name="segments_intro">片头</string>
     <string name="segments_credits">片尾</string>
@@ -17,8 +17,6 @@
     <string name="segments_ok_skip_credits">OK 跳过片尾 · %1$s</string>
     <string name="segments_ok_next_episode">OK 下一集 · %1$s</string>
     <string name="segments_intro_undo">已跳过片头 · 撤销</string>
-    <string name="segments_credits_undo">已跳过片尾 · 撤销</string>
-    <string name="segments_return_failed">无法返回上一集，将继续播放本集。</string>
     <string name="segments_back">返回</string>
     <string name="segments_loading">正在读取片头片尾…</string>
     <string name="segments_saving">正在保存…</string>

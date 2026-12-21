@@ -78,6 +78,7 @@ internal class PlaybackSegmentStore(private val preferences: SharedPreferences) 
             ?: key.reportedDurationMs.takeIf(key::canReuseDuration)?.let(::readEpisode)
             ?: PlaybackSegmentMarks()
         val drafts = mutableMapOf<PlaybackSegmentScope, PlaybackSegmentMarks>()
+        val unavailableTemplates = mutableSetOf<Pair<PlaybackSegmentScope, PlaybackSegmentKind>>()
         val exactEpisode = record(digest)?.let { PlaybackSegmentRecord.decode(it, key.durationMs, key.isEpisode) }
         if (exactEpisode != null && exactEpisode != exactEpisode.confirmed()) {
             drafts[PlaybackSegmentScope.Episode] = exactEpisode
@@ -90,7 +91,10 @@ internal class PlaybackSegmentStore(private val preferences: SharedPreferences) 
                 val draft = record(key.draftKey(storageKey, digest))?.toLongOrNull()
                     ?.takeIf { it in 0 until key.durationMs }?.let { PlaybackSegment(it) }
                 if (kind == PlaybackSegmentKind.Intro) pendingIntro = draft else pendingCredits = draft
-                return PlaybackSegmentRecord.decodeTemplate(record(storageKey), kind)?.forPlayback(kind, key.durationMs)
+                val template = PlaybackSegmentRecord.decodeTemplate(record(storageKey), kind) ?: return null
+                val projected = template.forPlayback(kind, key.durationMs)
+                if (projected == null) unavailableTemplates.add(scope to kind)
+                return projected
             }
             val intro = segment(PlaybackSegmentKind.Intro)
             val credits = segment(PlaybackSegmentKind.Credits)
@@ -113,6 +117,7 @@ internal class PlaybackSegmentStore(private val preferences: SharedPreferences) 
                 PlaybackSegmentRecord.decodeDraft(record(key.editorDraftKey(kind)), kind, key.durationMs, key.isEpisode)
                     ?.let { kind to it }
             }.toMap(),
+            unavailableTemplates = unavailableTemplates,
         )
     }
 

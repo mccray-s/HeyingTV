@@ -68,11 +68,18 @@ internal data class PlaybackSegmentRules(
     val episodeDisabled: Set<PlaybackSegmentKind> = emptySet(),
     val sharedDrafts: Map<PlaybackSegmentScope, PlaybackSegmentMarks> = emptyMap(),
     val editorDrafts: Map<PlaybackSegmentKind, PlaybackSegmentDraft> = emptyMap(),
+    val unavailableTemplates: Set<Pair<PlaybackSegmentScope, PlaybackSegmentKind>> = emptySet(),
 ) {
     fun at(scope: PlaybackSegmentScope): PlaybackSegmentMarks = when (scope) {
         PlaybackSegmentScope.Episode -> episode.confirmed()
         PlaybackSegmentScope.Season -> season.confirmed()
         PlaybackSegmentScope.Series -> series.confirmed()
+    }
+
+    fun requiresOverwrite(scope: PlaybackSegmentScope, kind: PlaybackSegmentKind, segment: PlaybackSegment): Boolean {
+        // 短集装不下原来的范围，但保存仍会替换其他集正在使用的模板。
+        val current = at(scope).get(kind)
+        return (scope to kind) in unavailableTemplates || (current != null && current != segment)
     }
 
     fun draft(kind: PlaybackSegmentKind): PlaybackSegmentDraft? {

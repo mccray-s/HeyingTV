@@ -71,7 +71,7 @@ class PlaybackSegmentScopesTest {
         val prompt = requireNotNull(resolved.actionAt(1_170_000, true, true, true))
         assertEquals(PlaybackSegmentCue.SkipCredits, prompt.cue)
         assertEquals(1_225_000L, prompt.range.endMs)
-        assertFalse(prompt.automatic)
+        assertTrue(prompt.automatic)
         assertNull(resolved.actionAt(1_225_000, true, true, true))
         assertEquals(PlaybackSegment(1_930_000, 1_985_000), restored.forPlayback(credits, 2_000_000))
         assertNull(restored.forPlayback(credits, 60_000))
@@ -102,10 +102,10 @@ class PlaybackSegmentScopesTest {
         assertNull(resolve(PlaybackSegment(finalCredits.startMs, duration)).terminalCredits())
         assertNull(resolve(promptOnly).terminalCredits())
         assertNull(resolve(null).terminalCredits())
-        assertNull(resolve(finalCredits, shared = true).terminalCredits())
+        assertEquals(finalCredits.copy(endMs = duration), resolve(finalCredits, shared = true).terminalCredits())
         val sharedPrompt = requireNotNull(resolve(finalCredits, shared = true).actionAt(duration - 1, true, true, true))
         assertEquals(PlaybackSegmentCue.NextEpisode, sharedPrompt.cue)
-        assertFalse(sharedPrompt.automatic)
+        assertTrue(sharedPrompt.automatic)
     }
 
     @Test fun oldCreditsEndingAtTheFileEndDoesNotEraseAValidIntroWhenTimelineRoundingChanges() {
