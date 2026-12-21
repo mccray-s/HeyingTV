@@ -7,6 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal val playbackSeekSteps = listOf(5, 10, 15, 30, 60)
+internal val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+
+internal fun String.playbackRateOrNull(): Float? = toFloatOrNull()?.takeIf { it in playbackRates }
+
 internal val playbackHideDelays = listOf(3, 5, 8, 10, 0)
 private const val DefaultPreloadThreshold = 80
 private const val PreloadThresholdStep = 5
@@ -107,6 +111,7 @@ internal data class PlaybackCaptionPreferences(
 internal enum class PlaybackSegmentMode { Off, Prompt, Auto }
 
 internal data class PlaybackPreferences(
+    val defaultPlaybackRate: Float = 1f,
     val seekStepSeconds: Int = 15,
     val hideAfterSeconds: Int = 5,
     val showRemainingTime: Boolean = false,
@@ -132,6 +137,8 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
         it == "caption_size" || it == "caption_position" || it == "caption_brightness"
     }
     var value by mutableStateOf(PlaybackPreferences(
+        defaultPlaybackRate = (prefs.all["default_playback_rate"] as? String)?.playbackRateOrNull()
+            ?: defaults.defaultPlaybackRate,
         seekStepSeconds = prefs.getInt("seek_seconds", defaults.seekStepSeconds)
             .takeIf { it in playbackSeekSteps } ?: defaults.seekStepSeconds,
         hideAfterSeconds = prefs.getInt("hide_seconds", defaults.hideAfterSeconds)
@@ -167,12 +174,16 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
 
     fun update(next: PlaybackPreferences) {
         val preload = next.nextEpisodePreload.normalized()
-        val sanitized = if (preload === next.nextEpisodePreload) next else next.copy(nextEpisodePreload = preload)
+        val sanitized = next.copy(
+            defaultPlaybackRate = next.defaultPlaybackRate.takeIf { it in playbackRates } ?: defaults.defaultPlaybackRate,
+            nextEpisodePreload = preload,
+        )
         if (sanitized == value && !hasLegacyCaptions) return
         value = sanitized
         val introOrder = sanitized.segmentSources.intro
         val creditsOrder = sanitized.segmentSources.credits
-        prefs.edit().putInt("seek_seconds", sanitized.seekStepSeconds).putInt("hide_seconds", sanitized.hideAfterSeconds)
+        prefs.edit().putString("default_playback_rate", sanitized.defaultPlaybackRate.toString())
+            .putInt("seek_seconds", sanitized.seekStepSeconds).putInt("hide_seconds", sanitized.hideAfterSeconds)
             .putBoolean("remaining_time", sanitized.showRemainingTime).putInt("cache_mib", sanitized.cacheSize.mib)
             .putString("segment_intro_mode", sanitized.introMode.name)
             .putString("segment_episode_credits_mode", sanitized.episodeCreditsMode.name)

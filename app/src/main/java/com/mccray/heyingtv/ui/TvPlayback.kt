@@ -96,6 +96,9 @@ import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.NextEpisodePreloader
 import com.mccray.heyingtv.OnlineSubtitleCache
 import com.mccray.heyingtv.PlaybackCheckpoint
+import com.mccray.heyingtv.PlaybackRateSelection
+import com.mccray.heyingtv.playbackRateOrNull
+import com.mccray.heyingtv.playbackRates
 import com.mccray.heyingtv.PlaybackColdStart
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.PlaybackOptionGroup
@@ -149,8 +152,8 @@ private enum class QuickMenu(val target: DockTarget) {
     Subtitle(DockTarget.Subtitle), Danmaku(DockTarget.Danmaku), Audio(DockTarget.Audio),
     More(DockTarget.More), Speed(DockTarget.Speed), Segments(DockTarget.Segment)
 }
-private val playbackRates = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
-private fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
+private const val FollowGlobalRate = "global"
+internal fun rateLabel(rate: Float) = "${rate.toString().removeSuffix(".0")}×"
 private data class QuickSeekFeedback(val positionMs: Long, val eventTime: Long)
 private data class PictureFeedback(val label: Int, val percent: Int? = null)
 
@@ -181,6 +184,8 @@ private class SurfaceState {
     var seekable by mutableStateOf(false)
     var speedAvailable by mutableStateOf(false)
     var speedRejected by mutableStateOf(false)
+    var attemptedRate: Float? = null
+    var retryRateWhenSeekable = false
     var observedTracks by mutableStateOf(false)
     var captionTrackStyle by mutableStateOf(PlaybackCaptionTrackStyle.None)
     var subtitleCues by mutableStateOf<List<Cue>>(emptyList())
@@ -225,7 +230,9 @@ internal fun PlaybackSurface(
     val state = remember(run.id) { SurfaceState() }
     var controls by remember { mutableStateOf(false) }
     var quickMenu by remember { mutableStateOf<QuickMenu?>(null) }
-    var preferredPlaybackRate by remember { mutableFloatStateOf(1f) }
+    val rateSelection = remember(client, run.id) {
+        PlaybackRateSelection(context.applicationContext, client.danmakuNamespace, run.stream.item)
+    }
     var playbackRate by remember(run.id) { mutableFloatStateOf(1f) }
     val frameCapture = rememberPlaybackFrameCapture()
     var panel by remember { mutableStateOf<PlaybackPanel?>(null) }
@@ -711,17 +718,37 @@ internal fun PlaybackSurface(
         if (!showSegments && quickMenu == QuickMenu.Segments) closeQuickMenu(QuickMenu.Segments)
     }
 
-    fun selectSpeed(id: String) {
-        if (!speedEnabled) return
-        val rate = id.toFloatOrNull()?.takeIf { it in playbackRates } ?: return
-        state.speedRejected = false
-        session.setPlaybackRate(rate) { applied ->
-            if (applied) {
-                playbackRate = player.playbackParameters.speed
-                preferredPlaybackRate = rate
-                closeQuickMenu(QuickMenu.Speed)
-            } else state.speedRejected = true
+    fun applySpeed(custom: Float?, manual: Boolean) {
+        if (!speedEnabled || !state.active || model.playback?.id != run.id) return
+        val rate = custom ?: preferences.defaultPlaybackRate
+        val seekable = state.seekable
+        if (!manual) {
+            // 压缩音轨切换到 PCM 需要可定位。首帧早于时间轴时，等可定位后再试一次。
+            if (state.attemptedRate == rate && !(state.retryRateWhenSeekable && seekable)) return
+            state.attemptedRate = rate
+            state.retryRateWhenSeekable = false
         }
+        state.speedRejected = false
+        fun complete(applied: Boolean) {
+            if (!state.active || state.released || model.playback?.id != run.id) return
+            playbackRate = player.playbackParameters.speed
+            state.speedRejected = !applied || playbackRate != rate
+            if (!manual) {
+                state.retryRateWhenSeekable = state.speedRejected && !seekable
+            } else if (!state.speedRejected) {
+                state.attemptedRate = rate
+                state.retryRateWhenSeekable = false
+                rateSelection.rememberApplied(custom)
+                closeQuickMenu(QuickMenu.Speed)
+            }
+        }
+        if (player.playbackParameters.speed == rate) complete(true)
+        else session.setPlaybackRate(rate, ::complete)
+    }
+
+    fun selectSpeed(id: String) {
+        if (id == FollowGlobalRate) applySpeed(null, manual = true)
+        else id.playbackRateOrNull()?.let { applySpeed(it, manual = true) }
     }
 
     fun requestQueueItem(id: String, playAfterEnd: Boolean, previousEndAtMs: Long? = null,
@@ -1213,13 +1240,16 @@ internal fun PlaybackSurface(
         }
     }
 
-    LaunchedEffect(session, state.ready) {
-        if (state.ready && preferredPlaybackRate != 1f && !session.changingPlaybackRate) {
-            session.setPlaybackRate(preferredPlaybackRate) { applied ->
-                if (applied) playbackRate = player.playbackParameters.speed
-                else preferredPlaybackRate = playbackRate
-            }
-        }
+    LaunchedEffect(rateSelection, identity.seriesId) {
+        rateSelection.resolveSeries(identity.seriesId)
+    }
+    val waitingForRateScope = isEpisode && !rateSelection.forSeries && run.stream.liveStreamId == null &&
+        (!identity.seriesId.isNullOrBlank() || metadata == null)
+    LaunchedEffect(session, speedEnabled, state.seekable, foreground, modalOpen, seekingPreview, waitingForRateScope,
+        rateSelection.customRate, preferences.defaultPlaybackRate) {
+        // 不阻塞起播。避免在手势、菜单或音频重配中恢复倍速，失败后本次会话不循环重试。
+        if (speedEnabled && foreground && !modalOpen && !seekingPreview && !waitingForRateScope)
+            applySpeed(rateSelection.customRate, manual = false)
     }
 
     LaunchedEffect(session, resumed, foreground) {
@@ -1679,13 +1709,26 @@ internal fun PlaybackSurface(
                                 dockModifier(DockTarget.Speed), enabled = speedEnabled, active = playbackRate != 1f,
                             )
                             if (quickMenu == QuickMenu.Speed && !blocked) {
-                                val rates = remember(playbackRate) {
-                                    playbackRates.map { value -> PlaybackOption(value.toString(), rateLabel(value), selected = playbackRate == value) }
+                                val title = stringResource(when {
+                                    rateSelection.forSeries -> R.string.tv_playback_speed_series
+                                    isEpisode -> R.string.tv_playback_speed_episode
+                                    else -> R.string.tv_playback_speed_item
+                                })
+                                val global = stringResource(R.string.tv_playback_speed_global, rateLabel(preferences.defaultPlaybackRate))
+                                val custom = rateSelection.customRate
+                                val rates = remember(global, custom) {
+                                    listOf(PlaybackOption(FollowGlobalRate, global, selected = custom == null)) +
+                                        playbackRates.map { value ->
+                                            PlaybackOption(value.toString(), rateLabel(value), selected = custom == value)
+                                        }
                                 }
-                                PlaybackPopover(speedTitle, rates, preferredWidth = 224.dp,
+                                val preferred = custom ?: preferences.defaultPlaybackRate
+                                val unavailable = state.speedRejected ||
+                                    (!rateChanging && state.attemptedRate == preferred && playbackRate != preferred)
+                                PlaybackPopover(title, rates, preferredWidth = 248.dp, compact = CompactPlaybackMenu(showChecks = true),
                                     busy = !speedEnabled,
-                                    notice = if (state.speedRejected) stringResource(R.string.tv_playback_speed_unavailable) else null,
-                                    onSelect = ::selectSpeed, onDismiss = { closeQuickMenu(QuickMenu.Speed) })
+                                    notice = if (unavailable) stringResource(R.string.tv_playback_speed_unavailable) else null,
+                                    onSelect = { selectSpeed(it) }, onDismiss = { closeQuickMenu(QuickMenu.Speed) })
                             }
                         }
                     }

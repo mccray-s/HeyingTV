@@ -6,6 +6,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackSettingsTest {
+    @Test fun defaultRateSurvivesOtherEditsAndResetRestoresNormalSpeed() {
+        val prefs = settingsPreferences(mutableMapOf())
+        val settings = PlaybackSettings(prefs)
+        assertEquals(1f, settings.value.defaultPlaybackRate)
+        for (rate in playbackRates) {
+            settings.update(settings.value.copy(defaultPlaybackRate = rate))
+            settings.update(settings.value.copy(showRemainingTime = !settings.value.showRemainingTime))
+            assertEquals(rate, PlaybackSettings(prefs).value.defaultPlaybackRate)
+        }
+        settings.resetPlayback()
+        assertEquals(1f, PlaybackSettings(prefs).value.defaultPlaybackRate)
+    }
+
+    @Test fun invalidRateSettingsFallBackToNormalSpeed() {
+        for (invalid in listOf("0", "NaN", "1.11", "3", 1, false)) {
+            val prefs = settingsPreferences(mutableMapOf("default_playback_rate" to invalid))
+            val settings = PlaybackSettings(prefs)
+            assertEquals(1f, settings.value.defaultPlaybackRate)
+            settings.update(settings.value.copy(defaultPlaybackRate = Float.POSITIVE_INFINITY))
+            assertEquals(1f, settings.value.defaultPlaybackRate)
+        }
+    }
+
     @Test fun legacyIntroMigratesButCreditsNeverEnableAutomaticSkipping() {
         val prefs = settingsPreferences(mutableMapOf(
             "auto_skip_local_intro" to true,

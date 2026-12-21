@@ -54,6 +54,10 @@
     <string name="tv_playback_more">更多</string>
     <string name="tv_playback_diagnostics_details">详细数据</string>
     <string name="tv_playback_speed">播放速度</string>
+    <string name="tv_playback_speed_series">本剧播放速度</string>
+    <string name="tv_playback_speed_episode">本集播放速度</string>
+    <string name="tv_playback_speed_item">本片播放速度</string>
+    <string name="tv_playback_speed_global">跟随全局 · %1$s</string>
     <string name="tv_playback_speed_unavailable">当前音轨或片源不支持此倍速，已保留原速度。</string>
     <string name="tv_playback_previous">上一集</string>
     <string name="tv_playback_next">下一集</string>

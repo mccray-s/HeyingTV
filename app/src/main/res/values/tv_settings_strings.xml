@@ -4,7 +4,7 @@
     <string name="tv_settings_rail_hint">上下切换分类 · 右键进入</string>
     <string name="tv_settings_pane_hint">返回键回上一级</string>
     <string name="tv_settings_playback">播放</string>
-    <string name="tv_settings_playback_summary">跳转、进度条与缓存</string>
+    <string name="tv_settings_playback_summary">倍速、跳转、进度条与缓存</string>
     <string name="tv_settings_danmaku_summary">API 线路与连通性</string>
     <string name="tv_settings_account">Emby 账号</string>
     <string name="tv_settings_account_summary">账号与服务器</string>

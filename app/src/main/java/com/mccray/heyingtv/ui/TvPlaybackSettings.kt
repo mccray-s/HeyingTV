@@ -48,6 +48,7 @@ import com.mccray.heyingtv.PlaybackSegmentSource
 import com.mccray.heyingtv.PlaybackSegmentMode
 import com.mccray.heyingtv.R
 import com.mccray.heyingtv.playbackHideDelays
+import com.mccray.heyingtv.playbackRates
 import com.mccray.heyingtv.playbackSeekSteps
 import com.mccray.heyingtv.stepPreloadThreshold
 import java.io.IOException
@@ -72,9 +73,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var returnToClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
-    val rows = remember(entryFocus) {
-        List(10) { index -> if (index == 0) entryFocus else FocusRequester() }
-    }
+    val rows = remember { List(10) { FocusRequester() } }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
     val hudFocus = remember { List(6) { FocusRequester() } }
@@ -84,7 +83,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
     val lastSourceFocus = sourceFocus[if (expandedSource == segmentSettingsSources.last()) sourceFocus.lastIndex else sourceFocus.lastIndex - 2]
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
-        up = if (index == 6) clearFocus else rows.getOrNull(index - 1) ?: FocusRequester.Cancel
+        up = if (index == 6) clearFocus else rows.getOrNull(index - 1) ?: entryFocus
         down = when (index) {
             5 -> clearFocus
             rows.lastIndex -> hudFocus.first()
@@ -124,6 +123,22 @@ internal fun ColumnScope.PlaybackSettingsContent(
         Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        Column(Modifier.fillMaxWidth()) {
+            SettingsSectionHeader(stringResource(R.string.tv_playback_speed))
+            PlaybackChoice(
+                label = R.string.playback_settings_default_speed,
+                value = rateLabel(preferences.defaultPlaybackRate),
+                index = playbackRates.indexOf(preferences.defaultPlaybackRate),
+                last = playbackRates.lastIndex,
+                modifier = Modifier.focusRequester(entryFocus).focusProperties {
+                    up = FocusRequester.Cancel
+                    down = rows.first()
+                },
+            ) { index ->
+                settings.update(settings.value.copy(defaultPlaybackRate = playbackRates[index]))
+            }
+            PlaybackSettingsNote(stringResource(R.string.playback_settings_default_speed_note))
+        }
         // Section 1: Remote & Controls
         Column(Modifier.fillMaxWidth()) {
             SettingsSectionHeader(stringResource(R.string.playback_settings_remote))
