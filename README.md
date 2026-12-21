@@ -6,7 +6,7 @@
 
 用鹤映需要你自己的 Emby 服务器。鹤映不是 Emby 官方应用，也不提供片源或 API Key。
 
-**下载 APK：[GitHub Releases · 最新正式版](https://github.com/mccray-s/HeyingTV/releases/latest)**。在 Assets 中下载 `armeabi-v7a`（32 位 ARM）签名包。
+**下载 APK：[GitHub Releases · 最新正式版](https://github.com/mccray-s/HeyingTV/releases/latest)**。在 Assets 中下载 `armeabi-v7a`（32 位 ARM）签名包。查看[更新日志](CHANGELOG.md)。
 
 安装支持自更新的版本后，进入首页会每天自动检查一次 GitHub 正式版。有更新时，首页设置图标会出现提示。打开「设置 → 关于与设备」可手动检查、下载并确认安装。电视限制安装时，可扫码打开发布页，下载后通过 U 盘安装。
 
@@ -67,7 +67,7 @@ APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。默认 ABI 是 `arme
 
 如果自用 Debug 构建注入了字幕 Key，**不要分享该 APK**。Release 构建不内置字幕 Key；用户可在设置中填写自己的凭据。
 
-自更新读取本仓库的最新正式 Release。后续发布请同步提高 `versionCode` 和 `versionName`，例如版本 `1.0.1` 对应标签 `v1.0.1` 和附件 `HeyingTV-1.0.1-armeabi-v7a.apk`。App 会核对 GitHub 提供的 SHA-256、包名、版本和签名。调试版只检查更新，无法直接换成正式签名包。
+自更新读取本仓库的最新正式 Release。后续发布请同步提高 `versionCode` 和 `versionName`，例如版本 `1.1.0` 对应标签 `v1.1.0` 和附件 `HeyingTV-1.1.0-armeabi-v7a.apk`。App 会核对 GitHub 提供的 SHA-256、包名、版本和签名。调试版只检查更新，无法直接换成正式签名包。
 
 ## 关于开发、维护与 Fork
 
