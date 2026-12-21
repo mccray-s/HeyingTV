@@ -1,5 +1,6 @@
 package com.mccray.heyingtv.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,13 +16,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,8 +68,9 @@ import com.mccray.heyingtv.R
 import com.mccray.heyingtv.PlaybackSegmentKind
 import com.mccray.heyingtv.PlaybackResolvedSegments
 import com.mccray.heyingtv.PlaybackSegment
+import kotlinx.coroutines.delay
 
-private val timelineTouchHeight = 48.dp
+private val timelineTrackHeight = 48.dp
 private val timelineInset = 6.dp
 private val timelineRailCenter = 38.dp
 private val timelineRailHeight = 4.dp
@@ -76,18 +78,47 @@ private val timelineSegmentHeight = 3.dp
 private val timelineHeatmapHeight = 16.dp
 private val segmentMarkColor = Color(0xFF7DD3FC)
 
+private const val SeekHoldDelayMs = 400L
+
+// 只按按住的时长计算。前 4 秒从每秒 20 秒平滑加速到每秒 100 秒，然后保持匀速。
+private fun holdDistanceMs(elapsedMs: Long): Long {
+    val accelerating = elapsedMs.coerceIn(0L, 4_000L)
+    val distance = 20 * accelerating + accelerating * accelerating / 100
+    val cruising = (elapsedMs - accelerating).coerceIn(0L, (Long.MAX_VALUE - distance) / 100)
+    return distance + cruising * 100
+}
+
+@Composable
+internal fun PlaybackSeekClock(preview: PlaybackSeekPreview) {
+    val start = preview.keyStartedMs ?: return
+    LaunchedEffect(preview, start) {
+        delay((SeekHoldDelayMs - (SystemClock.uptimeMillis() - start)).coerceAtLeast(0))
+        while (preview.keyStartedMs == start && preview.advanceHold(SystemClock.uptimeMillis())) {
+            delay(40)
+        }
+    }
+}
+
+internal fun timelineTargetMs(x: Float, width: Int, inset: Float, duration: Long): Long {
+    val span = (width - 2 * inset).coerceAtLeast(1f)
+    return (((x - inset) / span).coerceIn(0f, 1f).toDouble() * duration).toLong()
+}
+
 /** A gesture owns its preview until release; playback clock updates never rebase it. */
 internal class PlaybackSeekPreview(private var touchStartMs: Long? = null) {
     var positionMs: Long? by mutableStateOf(null)
         private set
     var queuedMs: Long? by mutableStateOf(null)
         private set
-    private var keyForward: Boolean? = null
-    private var keyGesture = 0L
+    var keyStartedMs: Long? by mutableStateOf(null)
+        private set
+    var showThumbnail by mutableStateOf(false)
+        private set
+    private var keyForward = false
+    private var firstTargetMs = 0L
     private var touchGesture: Long? = null
     private var generation = 0L
     private var limit = 0L
-    private var keyStepMs = 0L
 
     // 起播期间只保留最后一个松手位置，连续短按基于上次目标累加。
     fun queue(position: Long) {
@@ -96,19 +127,30 @@ internal class PlaybackSeekPreview(private var touchStartMs: Long? = null) {
 
     fun takeQueued(): Long? = queuedMs.also { queuedMs = null }
 
+    // 连接时可能还没有时长。播放器确认片长后收紧上限，不改变按下时的起点和步长。
+    fun limitToDuration(durationMs: Long) {
+        if (durationMs <= 0) return
+        if ((queuedMs ?: 0L) > durationMs) queuedMs = durationMs
+        if (keyStartedMs == null || durationMs >= limit) return
+        limit = durationMs
+        firstTargetMs = minOf(firstTargetMs, limit)
+        positionMs = positionMs?.coerceAtMost(limit)
+    }
+
     fun cancel(): Boolean {
         val pending = positionMs != null || queuedMs != null
         positionMs = null
         queuedMs = null
         touchStartMs = null
-        keyForward = null
+        keyStartedMs = null
+        showThumbnail = false
         touchGesture = null
         return pending
     }
 
     fun cancelRemote() {
         touchStartMs = null
-        if (keyForward != null) cancel()
+        if (keyStartedMs != null) cancel()
     }
 
     // 部分设备退出触摸模式时，系统消耗第一下方向键的按下，只送达重复或松开。
@@ -116,28 +158,37 @@ internal class PlaybackSeekPreview(private var touchStartMs: Long? = null) {
     fun recoverFirstPress(gesture: Long): Boolean {
         val start = touchStartMs ?: return false
         touchStartMs = null
-        return gesture >= start && gesture - start <= 3_000 && keyForward == null && touchGesture == null
+        return gesture >= start && gesture - start <= 3_000 && keyStartedMs == null && touchGesture == null
     }
 
     fun keyDown(forward: Boolean, repeatCount: Int, gesture: Long, position: Long, duration: Long, stepSeconds: Int) {
-        if (duration <= 0 || touchGesture != null) return
-        if (keyForward == null) {
-            // A repeat after focus loss or cancellation cannot start a new gesture.
-            if (repeatCount != 0) return
-            touchStartMs = null
-            keyForward = forward
-            keyGesture = gesture
-            limit = duration
-            keyStepMs = stepSeconds.coerceIn(5, 60).toLong() * 1_000L
-            positionMs = (takeQueued() ?: position).coerceIn(0, limit)
-        } else if (keyForward != forward || keyGesture != gesture || repeatCount == 0) return
-        val current = positionMs ?: return
-        positionMs = if (forward) current + minOf(keyStepMs, limit - current)
-            else current - minOf(keyStepMs, current)
+        // 重复事件不启动新手势，也不决定快进速度。
+        if (duration <= 0 || touchGesture != null || keyStartedMs != null || repeatCount != 0) return
+        touchStartMs = null
+        keyForward = forward
+        keyStartedMs = gesture
+        limit = duration
+        val step = stepSeconds.coerceIn(5, 60) * 1_000L
+        val base = (takeQueued() ?: position).coerceIn(0, limit)
+        firstTargetMs = if (forward) base + minOf(step, limit - base) else base - minOf(step, base)
+        positionMs = firstTargetMs
     }
 
-    fun keyUp(forward: Boolean, gesture: Long, canceled: Boolean = false): Long? {
-        if (keyForward != forward || keyGesture != gesture) return null
+    fun advanceHold(nowMs: Long): Boolean {
+        val start = keyStartedMs ?: return false
+        val elapsed = nowMs - start - SeekHoldDelayMs
+        showThumbnail = elapsed >= 0
+        val distance = holdDistanceMs(elapsed.coerceAtLeast(0))
+        val available = if (keyForward) limit - firstTargetMs else firstTargetMs
+        val delta = minOf(distance, available)
+        positionMs = if (keyForward) firstTargetMs + delta else firstTargetMs - delta
+        return distance < available
+    }
+
+    fun keyUp(forward: Boolean, gesture: Long, canceled: Boolean = false, eventTimeMs: Long? = null): Long? {
+        if (keyForward != forward || keyStartedMs != gesture) return null
+        // 优先使用实际松手时间。若设备复用了按下时的时间戳，保留已显示的预览落点。
+        if (!canceled && eventTimeMs != null && eventTimeMs > gesture) advanceHold(eventTimeMs)
         val target = positionMs.takeUnless { canceled }
         cancel()
         return target
@@ -149,6 +200,7 @@ internal class PlaybackSeekPreview(private var touchStartMs: Long? = null) {
         if (duration > 0) {
             limit = duration
             touchGesture = gesture
+            showThumbnail = true
             positionMs = target.coerceIn(0, limit)
         }
         return gesture
@@ -189,12 +241,9 @@ internal inline fun PlaybackSeekPreview.handleRemoteKey(
     }
     when {
         native.isCanceled -> cancelRemote()
-        event.type == KeyEventType.KeyDown -> {
-            // Only the initial press latches the playback clock; repeats extend that target.
-            val baseline = if (native.repeatCount == 0) currentPosition() else 0L
-            keyDown(forward, native.repeatCount, native.downTime, baseline, duration, stepSeconds)
-        }
-        event.type == KeyEventType.KeyUp -> keyUp(forward, native.downTime)?.let(onSeek)
+        event.type == KeyEventType.KeyDown && native.repeatCount == 0 ->
+            keyDown(forward, 0, native.downTime, currentPosition(), duration, stepSeconds)
+        event.type == KeyEventType.KeyUp -> keyUp(forward, native.downTime, eventTimeMs = native.eventTime)?.let(onSeek)
     }
     return true
 }
@@ -212,7 +261,6 @@ internal fun PlaybackTimeline(
     showRemainingTime: Boolean,
     segments: PlaybackResolvedSegments,
     danmakuHeatmap: FloatArray?,
-    showSeekHint: Boolean,
     currentPosition: () -> Long,
     onSeek: (Long) -> Unit,
 ) {
@@ -225,8 +273,8 @@ internal fun PlaybackTimeline(
     val label = stringResource(R.string.tv_playback_timeline, stepSeconds)
     val target = if (duration > 0) preview.positionMs?.coerceIn(0, duration) else null
     val bounded = duration > 0
-    val current = if (bounded) position.coerceIn(0, duration) else position.coerceAtLeast(0)
-    val hasCurrent = position >= 0
+    val current = target ?: if (bounded) position.coerceIn(0, duration) else position.coerceAtLeast(0)
+    val hasCurrent = target != null || position >= 0
     val unknown = stringResource(R.string.playback_unknown)
     val time = if (hasCurrent) clock(current) else unknown
     val targetTime = target?.let { stringResource(R.string.tv_playback_seek_target, clock(it)) }
@@ -264,8 +312,8 @@ internal fun PlaybackTimeline(
                     if (creditsDescription != null) append(" · $creditsDescription")
                 }
                 if (available) {
-                    if (target != null || hasCurrent) {
-                        progressBarRangeInfo = ProgressBarRangeInfo((target ?: current).toFloat(), 0f..duration.toFloat())
+                    if (hasCurrent) {
+                        progressBarRangeInfo = ProgressBarRangeInfo(current.toFloat(), 0f..duration.toFloat())
                     }
                     setProgress { value ->
                         if (!value.isFinite()) false else {
@@ -279,22 +327,19 @@ internal fun PlaybackTimeline(
             .onPreviewKeyEvent { event ->
                 focused && available && preview.handleRemoteKey(event, duration, stepSeconds, currentPosition, applySeek)
             }
-            .focusable(available),
-    ) {
-        Box(
-            Modifier.fillMaxWidth().height(timelineTouchHeight).pointerInput(preview, available, duration) {
+            // 整行都接受绝对定位，避免手指落在时间文字上时触发画面的相对滑动。
+            .pointerInput(preview, available, duration) {
                 if (available) awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val inset = timelineInset.toPx()
-                    val span = (size.width - 2 * inset).coerceAtLeast(1f)
-                    fun targetAt(x: Float): Long =
-                        (((x - inset) / span).coerceIn(0f, 1f).toDouble() * duration).toLong()
+                    fun targetAt(x: Float) = timelineTargetMs(x, size.width, inset, duration)
                     val gesture = preview.touchDown(targetAt(down.position.x), duration)
                     down.consume()
                     try {
                         while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.isConsumed) break
+                            val changes = awaitPointerEvent().changes
+                            val change = changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed || changes.any { it.id != down.id && it.pressed }) break
                             val released = change.changedToUp()
                             preview.touchMove(gesture, targetAt(change.position.x))
                             change.consume()
@@ -307,15 +352,14 @@ internal fun PlaybackTimeline(
                         preview.touchCancel(gesture)
                     }
                 }
-            },
-        ) {
+            }
+            .focusable(available),
+    ) {
+        Box(Modifier.fillMaxWidth().height(timelineTrackHeight)) {
             TimelineTrack(
                 duration, position, bufferedPosition, diskBufferedPosition, target, highlight,
                 primaryColor, focusIvory, introRanges, creditsRanges, danmakuHeatmap,
             )
-            if (showSeekHint && targetTime != null) {
-                PlaybackSeekHint(targetTime, Modifier.align(Alignment.TopCenter).offset(y = (-12).dp))
-            }
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = timelineInset),
@@ -415,8 +459,8 @@ private fun BoxScope.TimelineTrack(
 
             onDrawBehind {
                 if (width <= 0f) return@onDrawBehind
-                val current = playPosition
                 val preview = previewPosition
+                val current = preview ?: playPosition
                 val lit = focused
                 val hasProgress = duration > 0 && current >= 0
                 if (heatLine != null && heatFill != null) {
@@ -473,9 +517,9 @@ private fun BoxScope.TimelineTrack(
                     drawStartPoints(intro)
                     drawStartPoints(credits)
                 }
-                if (hasProgress) {
+                if (hasProgress && preview == null) {
                     val point = Offset(xAt(current), railCenter)
-                    val emphasized = lit && preview == null
+                    val emphasized = lit
                     if (emphasized) drawCircle(primary.copy(alpha = .30f), 9.dp.toPx(), point)
                     drawCircle(Color.Black.copy(alpha = .80f), (if (emphasized) 6.5.dp else 4.5.dp).toPx(), point)
                     drawCircle(thumbColor, (if (emphasized) 5.5.dp else 3.5.dp).toPx(), point)

@@ -323,10 +323,6 @@ internal fun PlaybackSurface(
     }
     val waitForSeek = starting && !canSeek && run.stream.liveStreamId == null &&
         available && !terminal && !switching && !modalOpen && !controls
-    val touchSeekPreview = padTouch && !input.remote
-    val seekThumbnail = if (padTouch) {
-        rememberPlaybackSeekThumbnail(client, run, preview, canSeek && resumed && windowFocused)
-    } else null
     val speedEnabled = state.ready && state.speedAvailable && canAdjustPlayback
     val queue = model.playbackQueue
     val itemId = run.stream.item.id
@@ -1098,6 +1094,7 @@ internal fun PlaybackSurface(
                 state.position = player.currentPosition.coerceAtLeast(0)
                 state.bufferedPosition = player.contentBufferedPosition
                 state.duration = player.duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0
+                preview.limitToDuration(state.duration)
                 state.seekable = player.isCurrentMediaItemSeekable
                 state.speedAvailable = player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)
                 if (player.playbackState == Player.STATE_READY && !player.currentTracks.isEmpty) state.observedTracks = true
@@ -1348,7 +1345,8 @@ internal fun PlaybackSurface(
                 }, bufferedPosition = state.bufferedPosition, seekStepSeconds = preferences.seekStepSeconds,
                 diskBufferedPosition = state.diskBufferedPosition, showRemainingTime = preferences.showRemainingTime,
                 segments = resolved, danmakuHeatmap = if (displayDanmaku) danmakuHeatmap else null,
-                showSeekHint = !touchSeekPreview, currentPosition = { player.currentPosition }, onSeek = ::seek)
+                // 局部函数引用的相等性不包含捕获的 canSeek，不能让控制栏保留起播时的禁用状态。
+                currentPosition = { player.currentPosition }, onSeek = { seek(it) })
     }
     BackHandler(enabled = !blocked) {
         when {
@@ -1687,16 +1685,6 @@ internal fun PlaybackSurface(
                 }
             }
         }
-        if (!modalOpen && !blocked) {
-            val target = (if (!controls || touchSeekPreview) preview.positionMs ?: preview.queuedMs else null)
-                ?: quickSeekFeedback?.positionMs
-            val hint = if (target != null) stringResource(R.string.tv_playback_seek_target, clock(target))
-                else pictureFeedback?.let { feedback ->
-                    if (feedback.percent == null) stringResource(feedback.label)
-                    else stringResource(feedback.label, feedback.percent)
-                }
-            if (hint != null) PlaybackSeekHint(hint, Modifier.align(Alignment.TopCenter).padding(top = 24.dp), seekThumbnail)
-        }
         if (!terminal && !(state.silentAdvance && switching) &&
             (state.buffering || !state.ready || switching || rateChanging || state.finishing || state.awaitingNext)) {
             PlaybackStatusBadge(
@@ -1738,6 +1726,10 @@ internal fun PlaybackSurface(
                 player, danmaku.comments, danmakuStyle, state.videoAspect, bottomInset, resumed, Modifier.fillMaxSize(),
             )
         }
+        // 定位提示放在弹幕上方，避免拖动时目标时间被遮住。
+        PlaybackSeekOverlay(client, run, preview, canSeek && resumed && windowFocused,
+            visible = !modalOpen && !blocked, controls = controls, duration = state.duration,
+            showRemaining = preferences.showRemainingTime, quickSeekFeedback, pictureFeedback)
         panel?.let { current ->
             PlaybackSidePanel(current, options.versions, switching || state.finishing || waitingForTracks,
                 model.playbackNotice ?: state.failure?.let { stringResource(it) } ?: state.notice,
@@ -1747,6 +1739,36 @@ internal fun PlaybackSurface(
                 nextWarmth = { preloader.warmth })
         }
     }
+}
+
+@Composable
+private fun BoxScope.PlaybackSeekOverlay(
+    client: EmbyClient,
+    run: PlaybackRun,
+    preview: PlaybackSeekPreview,
+    enabled: Boolean,
+    visible: Boolean,
+    controls: Boolean,
+    duration: Long,
+    showRemaining: Boolean,
+    quickSeekFeedback: QuickSeekFeedback?,
+    pictureFeedback: PictureFeedback?,
+) {
+    val thumbnail = rememberPlaybackSeekThumbnail(client, run, preview, enabled)
+    if (!visible) return
+    val target = preview.positionMs ?: preview.queuedMs ?: quickSeekFeedback?.positionMs
+    val hint = when {
+        target != null -> {
+            val time = stringResource(R.string.tv_playback_seek_target, clock(target))
+            if (!controls && showRemaining && duration > 0 && preview.showThumbnail) {
+                time + "  ·  " + stringResource(R.string.playback_settings_remaining_clock, clock((duration - target).coerceAtLeast(0)))
+            } else time
+        }
+        pictureFeedback == null -> return
+        pictureFeedback.percent == null -> stringResource(pictureFeedback.label)
+        else -> stringResource(pictureFeedback.label, pictureFeedback.percent)
+    }
+    PlaybackSeekHint(hint, Modifier.align(Alignment.TopCenter).padding(top = if (controls) 68.dp else 24.dp), thumbnail)
 }
 
 // 切换连接页和播放器时焦点可能暂时为空，Compose 也不会转发只有松开的方向键。
@@ -1777,7 +1799,7 @@ internal fun PlaybackOpeningScreen(item: EmbyItem, preview: PlaybackSeekPreview,
     interactive: Boolean, onCancel: () -> Unit) {
     val focus = rememberTvFocus()
     val back = control("playback-opening", "back")
-    BackHandler(onBack = onCancel)
+    BackHandler { if (!preview.cancel()) onCancel() }
     RestoreTvFocus(focus, interactive) { back }
     LaunchedEffect(interactive) { if (!interactive) preview.cancel() }
     PlaybackSeekKeys(interactive) { event ->

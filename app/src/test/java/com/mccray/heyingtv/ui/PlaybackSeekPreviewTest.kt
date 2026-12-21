@@ -25,8 +25,35 @@ class PlaybackSeekPreviewTest {
         val preview = PlaybackSeekPreview()
         preview.keyDown(true, 0, 1, 20_000, Long.MAX_VALUE, 15)
         preview.keyDown(true, 1, 1, 21_000, 90_000, 15)
-        assertEquals(50_000L, preview.keyUp(true, 1))
+        assertEquals(35_000L, preview.keyUp(true, 1, eventTimeMs = 201))
         assertNull(preview.keyUp(true, 1))
+    }
+
+    @Test fun lateDurationBoundsTheVisibleHoldAndItsRelease() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 100, 10_000, Long.MAX_VALUE, 15)
+        preview.advanceHold(1_500)
+        assertEquals(55_000L, preview.positionMs)
+        preview.limitToDuration(0)
+        assertEquals(55_000L, preview.positionMs)
+        preview.limitToDuration(40_000)
+        assertEquals(40_000L, preview.positionMs)
+        assertFalse(preview.advanceHold(2_500))
+        assertEquals(40_000L, preview.keyUp(true, 100, eventTimeMs = 2_600))
+        assertNull(preview.keyUp(true, 100))
+    }
+
+    @Test fun lateDurationMayBeShorterThanTheFirstStepOrQueuedSeek() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 100, 0, Long.MAX_VALUE, 15)
+        preview.limitToDuration(8_000)
+        assertEquals(8_000L, preview.keyUp(true, 100, eventTimeMs = 1_800))
+        preview.queue(50_000)
+        preview.limitToDuration(0)
+        assertEquals(50_000L, preview.queuedMs)
+        preview.limitToDuration(30_000)
+        assertEquals(30_000L, preview.takeQueued())
+        assertNull(preview.takeQueued())
     }
 
     @Test fun earlyShortPressAccumulatesUntilOneCommitOrCancellation() {
@@ -57,17 +84,80 @@ class PlaybackSeekPreviewTest {
         assertNull(preview.keyUp(true, 1))
     }
 
-    @Test fun repeatsPreviewAgainstPressBaselineAndCommitExactlyOnce() {
+    @Test fun longPressDependsOnTimeNotRemoteRepeatRate() {
+        for (repeats in listOf(0, 1, 8, 120)) {
+            val preview = PlaybackSeekPreview()
+            preview.keyDown(true, 0, 100, 20_000, 600_000, 15)
+            repeat(repeats) { preview.keyDown(true, it + 1, 100, 42_000, 600_000, 15) }
+            assertEquals(35_000L, preview.positionMs)
+            assertFalse(preview.showThumbnail)
+            assertTrue(preview.advanceHold(499))
+            assertEquals(35_000L, preview.positionMs)
+            assertTrue(preview.advanceHold(1_500))
+            assertEquals(65_000L, preview.positionMs)
+            assertTrue(preview.showThumbnail)
+            assertEquals(115_000L, preview.keyUp(true, 100, eventTimeMs = 2_500))
+            assertNull(preview.keyUp(true, 100))
+            assertNull(preview.positionMs)
+            assertFalse(preview.showThumbnail)
+            assertFalse(preview.advanceHold(3_000))
+        }
+    }
+
+    @Test fun heldRewindAcceleratesThenCruisesAndClampsAtStart() {
         val preview = PlaybackSeekPreview()
-        val commits = mutableListOf<Long>()
-        preview.keyDown(true, 0, 1, 20_000, 100_000, 15)
-        preview.keyDown(true, 1, 1, 21_000, 100_000, 15)
-        preview.keyDown(true, 2, 1, 22_000, 100_000, 15)
-        assertEquals(65_000L, preview.positionMs)
-        assertTrue(commits.isEmpty())
-        preview.keyUp(true, 1)?.let(commits::add)
-        preview.keyUp(true, 1)?.let(commits::add)
-        assertEquals(listOf(65_000L), commits)
+        preview.keyDown(false, 0, 1_000, 600_000, 900_000, 10)
+        preview.advanceHold(2_400)
+        assertEquals(560_000L, preview.positionMs)
+        preview.advanceHold(5_400)
+        assertEquals(350_000L, preview.positionMs)
+        preview.advanceHold(6_400)
+        assertEquals(250_000L, preview.positionMs)
+        assertFalse(preview.advanceHold(9_400))
+        assertEquals(0L, preview.keyUp(false, 1_000, eventTimeMs = 9_400))
+    }
+
+    @Test fun releaseUsesEventTimeEvenIfClockNeverRanOrRanLate() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 500, 10_000, 120_000, 15)
+        assertEquals(55_000L, preview.keyUp(true, 500, eventTimeMs = 1_900))
+        preview.keyDown(true, 0, 2_000, 10_000, 120_000, 15)
+        preview.advanceHold(3_500)
+        assertEquals(25_000L, preview.keyUp(true, 2_000, eventTimeMs = 2_250))
+    }
+
+    @Test fun releaseWithRepeatedDownTimestampKeepsTheVisibleTarget() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1_000, 63_000, 600_000, 15)
+        preview.advanceHold(4_800)
+        val shown = preview.positionMs
+        assertEquals(261_600L, shown)
+        assertEquals(shown, preview.keyUp(true, 1_000, eventTimeMs = 1_000))
+        assertNull(preview.keyUp(true, 1_000, eventTimeMs = 1_000))
+    }
+
+    @Test fun canceledHoldAndTouchNeverCommitOnLaterRelease() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 100, 20_000, 150_000, 15)
+        preview.advanceHold(1_500)
+        assertTrue(preview.cancel())
+        assertFalse(preview.advanceHold(1_600))
+        assertNull(preview.keyUp(true, 100, eventTimeMs = 1_700))
+        val gesture = preview.touchDown(23_000, 150_000)
+        assertTrue(preview.showThumbnail)
+        preview.touchMove(gesture, 45_000)
+        preview.cancel()
+        assertNull(preview.touchUp(gesture))
+        assertFalse(preview.showThumbnail)
+    }
+
+    @Test fun touchesMapToTheRailWithInsetsAndClampOutsideIt() {
+        assertEquals(0L, timelineTargetMs(-3f, 220, 10f, 100_000))
+        assertEquals(0L, timelineTargetMs(10f, 220, 10f, 100_000))
+        assertEquals(25_000L, timelineTargetMs(60f, 220, 10f, 100_000))
+        assertEquals(50_000L, timelineTargetMs(110f, 220, 10f, 100_000))
+        assertEquals(100_000L, timelineTargetMs(210f, 220, 10f, 100_000))
+        assertEquals(100_000L, timelineTargetMs(240f, 220, 10f, 100_000))
     }
 
     @Test fun cancellationRejectsReleaseAndOrphanRepeatsButAllowsNewPress() {
@@ -115,7 +205,7 @@ class PlaybackSeekPreviewTest {
         val preview = PlaybackSeekPreview()
         preview.keyDown(true, 0, 1, 20_000, 100_000, 5)
         preview.keyDown(true, 1, 1, 80_000, 30_000, 60)
-        assertEquals(30_000L, preview.keyUp(true, 1))
+        assertEquals(55_000L, preview.keyUp(true, 1, eventTimeMs = 1_401))
         preview.keyDown(true, 0, 2, 20_000, 100_000, 60)
         assertEquals(80_000L, preview.keyUp(true, 2))
     }

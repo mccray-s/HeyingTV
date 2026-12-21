@@ -35,15 +35,14 @@ internal fun rememberPlaybackSeekThumbnail(
 ): ImageBitmap? {
     val itemId = remember(run) { run.seekThumbnailItemId } ?: return null
     val sourceId = run.stream.sourceId
-    val input = LocalTvInput.current
     val folder = LocalContext.current.cacheDir
     val currentPreview by rememberUpdatedState(preview)
     val previewEnabled by rememberUpdatedState(enabled)
     var index by remember(client, itemId, sourceId) { mutableStateOf<SeekThumbnailIndex?>(null) }
 
     LaunchedEffect(client, itemId, sourceId, folder) {
-        // Request once per source, on the first touch preview, never on the playback critical path.
-        snapshotFlow { previewEnabled && !input.remote && currentPreview.positionMs != null }.first { it }
+        // 首次拖动或长按才请求一次预览图集，普通遥控短按不触发下载。
+        snapshotFlow { previewEnabled && currentPreview.showThumbnail }.first { it }
         var file: File? = null
         try {
             val archive = withContext(Dispatchers.IO) {
@@ -61,8 +60,8 @@ internal fun rememberPlaybackSeekThumbnail(
     }
 
     val loaded = index ?: return null
-    val frame by remember(loaded, preview, enabled, input) {
-        derivedStateOf { if (enabled && !input.remote) preview.positionMs?.let(loaded::frameAt) else null }
+    val frame by remember(loaded, preview, enabled) {
+        derivedStateOf { if (enabled && preview.showThumbnail) preview.positionMs?.let(loaded::frameAt) else null }
     }
     val wanted = frame ?: return null
     // Drop an older decode as soon as the pointer reaches a different indexed frame or leaves the gesture.

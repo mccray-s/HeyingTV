@@ -6,7 +6,7 @@
     <string name="tv_playback_play">播放</string>
     <string name="tv_playback_pause">暂停</string>
     <string name="tv_playback_close">关闭</string>
-    <string name="tv_playback_timeline">播放进度，左右键短按 %1$d 秒，长按预览</string>
+    <string name="tv_playback_timeline">播放进度，左右键短按 %1$d 秒，长按加速预览，松开跳转</string>
     <string name="tv_playback_seek_target">定位到 %1$s</string>
     <string name="tv_playback_seek_thumbnail">跳转画面预览</string>
     <string name="tv_playback_touch_brightness">亮度 %1$d%%</string>

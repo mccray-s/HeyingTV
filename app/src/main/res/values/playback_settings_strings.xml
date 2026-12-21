@@ -10,7 +10,7 @@
     <string name="playback_settings_frame_change_allowed">允许切换刷新率</string>
     <string name="playback_settings_frame_matching_note">允许在相同分辨率下切换刷新率，部分电视会短暂黑屏。旧版 Android 的 HDR 播放仍仅使用无缝调整。</string>
     <string name="playback_settings_seek">快进 / 快退步长</string>
-    <string name="playback_settings_remote_shortcuts">全屏有跳过提示时，按 OK 执行动作；否则按 OK 或下键显示控制栏。上键直达进度条，短按左右快进或快退，长按预览、松手跳转。</string>
+    <string name="playback_settings_remote_shortcuts">全屏有跳过提示时，按 OK 执行动作；否则按 OK 或下键显示控制栏。上键直达进度条，短按左右快进或快退，长按加速预览，松开跳转，按返回键取消。</string>
     <string name="playback_settings_hide_controls">控制栏自动隐藏</string>
     <string name="playback_settings_never_hide">不自动隐藏</string>
     <string name="playback_settings_seconds">%1$d 秒</string>

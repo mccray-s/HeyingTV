@@ -139,6 +139,7 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
                         val seekPreview = remember(run?.stream?.item?.id ?: opening?.id) {
                             PlaybackSeekPreview(touchStartMs = if (!input.remote) SystemClock.uptimeMillis() else null)
                         }
+                        PlaybackSeekClock(seekPreview)
                         if (run != null) {
                             PlaybackSurface(client, run, model, resumed, windowFocused, seekPreview)
                         } else if (opening != null) {
