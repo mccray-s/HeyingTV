@@ -55,7 +55,7 @@
 
 ## 自行构建
 
-需要 JDK 17 和 Android SDK 36。在项目根目录设置 `ANDROID_HOME`，或在本地 `local.properties` 中设置 `sdk.dir`，然后运行：
+需要 JDK 17 或 21 和 Android SDK 36。Java 和 Kotlin 的编译目标均为 JVM 17。在项目根目录设置 `ANDROID_HOME`，或在本地 `local.properties` 中设置 `sdk.dir`，然后运行：
 
 ```bash
 ./gradlew :app:assembleDebug
