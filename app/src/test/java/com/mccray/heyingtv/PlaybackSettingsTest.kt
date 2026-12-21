@@ -6,6 +6,64 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackSettingsTest {
+    @Test fun autoPictureInPictureIsOptInAndSurvivesRestartUntilReset() {
+        val prefs = settingsPreferences(mutableMapOf())
+        val settings = PlaybackSettings(prefs)
+        assertFalse(settings.value.autoPictureInPicture)
+        settings.update(settings.value.copy(autoPictureInPicture = true))
+        assertTrue(PlaybackSettings(prefs).value.autoPictureInPicture)
+        settings.resetPlayback()
+        assertFalse(PlaybackSettings(prefs).value.autoPictureInPicture)
+        assertFalse(PlaybackSettings(settingsPreferences(mutableMapOf("auto_pip" to "true"))).value.autoPictureInPicture)
+    }
+
+    @Test fun onlyActiveEligiblePlaybackCanAutomaticallyEnterPip() {
+        assertTrue(autoPipAllowed(true, true, true))
+        assertFalse(autoPipAllowed(false, true, true))
+        assertFalse(autoPipAllowed(true, false, true))
+        assertFalse(autoPipAllowed(true, true, false))
+    }
+
+    @Test fun pictureInPictureBoundsAreSafeForWideVerticalAndUnknownVideo() {
+        assertEquals(1_778, pipAspectThousandths(16f / 9))
+        assertEquals(1_778, pipAspectThousandths(0f))
+        assertEquals(1_778, pipAspectThousandths(Float.NaN))
+        assertEquals(2_380, pipAspectThousandths(3f))
+        assertEquals(420, pipAspectThousandths(.2f))
+    }
+
+    @Test fun dismissingPipFinishesOnceInEitherCallbackOrder() {
+        for (stopFirst in listOf(false, true)) {
+            val pip = PipDismissal()
+            assertFalse(pip.update(pinned = true))
+            assertFalse(pip.update(pinned = stopFirst, stopping = stopFirst))
+            assertTrue(pip.update(pinned = false, stopping = !stopFirst))
+            assertFalse(pip.update(pinned = false, stopping = true))
+        }
+    }
+
+    @Test fun expandingPipOrHidingTheActivityDoesNotEndPlayback() {
+        val pip = PipDismissal()
+        assertFalse(pip.update(pinned = false, stopping = true))
+        pip.start()
+        assertFalse(pip.update(pinned = true))
+        assertFalse(pip.update(pinned = true, stopping = true))
+        assertTrue(pip.stopped)
+        pip.start()
+        assertFalse(pip.stopped)
+        assertFalse(pip.update(pinned = false))
+        assertFalse(pip.update(pinned = false, resumed = true))
+        assertFalse(pip.update(pinned = false, stopping = true))
+    }
+
+    @Test fun resumeBeforePipExitDoesNotTurnTheNextHomePressIntoDismissal() {
+        val pip = PipDismissal()
+        assertFalse(pip.update(pinned = true))
+        assertFalse(pip.update(pinned = true, resumed = true))
+        assertFalse(pip.update(pinned = false, resumed = true))
+        assertFalse(pip.update(pinned = false, stopping = true))
+    }
+
     @Test fun defaultRateSurvivesOtherEditsAndResetRestoresNormalSpeed() {
         val prefs = settingsPreferences(mutableMapOf())
         val settings = PlaybackSettings(prefs)

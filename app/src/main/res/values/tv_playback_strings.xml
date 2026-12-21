@@ -4,6 +4,8 @@
     <string name="tv_playback_preload_before_switch">切集前预读</string>
     <string name="tv_playback_preload_megabytes">%1$s MB</string>
     <string name="tv_playback_play">播放</string>
+    <string name="tv_playback_pip">小窗播放</string>
+    <string name="tv_playback_pip_failed">无法进入小窗，请检查系统是否允许画中画。</string>
     <string name="tv_playback_pause">暂停</string>
     <string name="tv_playback_close">关闭</string>
     <string name="tv_playback_timeline">播放进度，左右键短按 %1$d 秒，长按加速预览，松开跳转</string>

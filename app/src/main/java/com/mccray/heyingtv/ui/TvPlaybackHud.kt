@@ -57,7 +57,7 @@ import kotlin.math.roundToInt
 private val hudChipShape = RoundedCornerShape(8.dp)
 private val hudTopControlsClearance = 72.dp
 private val hudTopRestingOffset = 18.dp
-private val hudInfoButtonReserve = 60.dp // 48.dp Info icon + 12.dp spacing
+private val hudButtonReserve = 60.dp // 48.dp 图标及 12.dp 间距
 private val hudCpuLabelWidth = 60.dp
 private val hudCpuGraphWidth = 68.dp
 private val hudCpuGraphShortWidth = 44.dp
@@ -70,6 +70,7 @@ internal fun PlaybackHudOverlay(
     session: PlaybackSession,
     playbackRate: Float,
     controls: Boolean,
+    pipButton: Boolean,
     modalOpen: Boolean,
     hideTopLeft: Boolean,
     hideTopRight: Boolean,
@@ -139,7 +140,7 @@ internal fun PlaybackHudOverlay(
 
         if (showTopRight) {
             val topPadding = if (controls) 16.dp else hudTopRestingOffset
-            val endPadding = if (controls) TvSafe + hudInfoButtonReserve else TvSafe
+            val endPadding = if (controls) TvSafe + hudButtonReserve * (if (pipButton) 2 else 1) else TvSafe
             val showRate = hud.playbackRate && playbackRate != 1f && !(controls && veryNarrow && hud.clock)
             TopRightHud(
                 rate = if (showRate) playbackRate else null,

@@ -1,5 +1,6 @@
 package com.mccray.heyingtv.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.MaxPreloadThreshold
+import com.mccray.heyingtv.MainActivity
 import com.mccray.heyingtv.PlaybackCacheSize
 import com.mccray.heyingtv.PlaybackDiskCache
 import com.mccray.heyingtv.PlaybackHudPreferences
@@ -74,6 +76,8 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
     val rows = remember { List(10) { FocusRequester() } }
+    val pipSupported = (LocalActivity.current as? MainActivity)?.pip?.supported == true
+    val pipFocus = remember { FocusRequester() }
     val resetFocus = remember { FocusRequester() }
     val clearFocus = remember { FocusRequester() }
     val hudFocus = remember { List(6) { FocusRequester() } }
@@ -83,8 +87,13 @@ internal fun ColumnScope.PlaybackSettingsContent(
     val lastSourceFocus = sourceFocus[if (expandedSource == segmentSettingsSources.last()) sourceFocus.lastIndex else sourceFocus.lastIndex - 2]
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
-        up = if (index == 6) clearFocus else rows.getOrNull(index - 1) ?: entryFocus
+        up = when {
+            index == 6 -> clearFocus
+            index == 2 && pipSupported -> pipFocus
+            else -> rows.getOrNull(index - 1) ?: entryFocus
+        }
         down = when (index) {
+            1 -> if (pipSupported) pipFocus else rows[2]
             5 -> clearFocus
             rows.lastIndex -> hudFocus.first()
             else -> rows[index + 1]
@@ -167,6 +176,24 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 settings.update(settings.value.copy(hideAfterSeconds = playbackHideDelays[index]))
             }
             PlaybackSettingsNote(stringResource(R.string.playback_settings_remote_shortcuts))
+        }
+
+        if (pipSupported) {
+            Column(Modifier.fillMaxWidth()) {
+                SettingsSectionHeader(stringResource(R.string.tv_playback_pip))
+                val auto = preferences.autoPictureInPicture
+                PlaybackChoice(
+                    label = R.string.playback_settings_auto_pip,
+                    value = stringResource(if (auto) R.string.playback_settings_enabled else R.string.playback_settings_disabled),
+                    index = if (auto) 1 else 0,
+                    last = 1,
+                    modifier = Modifier.focusRequester(pipFocus).focusProperties {
+                        up = rows[1]
+                        down = rows[2]
+                    },
+                ) { settings.update(settings.value.copy(autoPictureInPicture = it == 1)) }
+                PlaybackSettingsNote(stringResource(R.string.playback_settings_auto_pip_note))
+            }
         }
 
         // Section 2: Timeline

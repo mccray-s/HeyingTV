@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.media3.common.C
 import androidx.media3.common.ColorInfo
 import androidx.media3.common.MimeTypes
@@ -94,6 +95,9 @@ import com.mccray.heyingtv.EmbyKind
 import com.mccray.heyingtv.EmbyMediaAuthenticationException
 import com.mccray.heyingtv.EmbyTrackChoice
 import com.mccray.heyingtv.EmbyViewModel
+import com.mccray.heyingtv.MainActivity
+import com.mccray.heyingtv.PipMediaControls
+import com.mccray.heyingtv.autoPipAllowed
 import com.mccray.heyingtv.NextEpisodePreloader
 import com.mccray.heyingtv.OnlineSubtitleCache
 import com.mccray.heyingtv.PlaybackCheckpoint
@@ -148,7 +152,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-private enum class DockTarget { Picture, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Retry, Timeline, Segment, SegmentAction, Speed, Return, Queue, Capture }
+private enum class DockTarget { Picture, Pip, Previous, Play, Next, Subtitle, Danmaku, Audio, More, Info, Retry, Timeline, Segment, SegmentAction, Speed, Return, Queue, Capture }
 private enum class QuickMenu(val target: DockTarget) {
     Subtitle(DockTarget.Subtitle), Danmaku(DockTarget.Danmaku), Audio(DockTarget.Audio),
     More(DockTarget.More), Speed(DockTarget.Speed), Segments(DockTarget.Segment)
@@ -216,9 +220,13 @@ internal fun PlaybackSurface(
     val captionPreviewReservedWidth = with(LocalDensity.current) {
         (playbackSettingsSideWidth + playbackSideInset + 8.dp).roundToPx()
     }
-    val window = LocalActivity.current?.window
+    val owner = LocalActivity.current as? MainActivity
+    val window = owner?.window
+    val pip = owner?.pip
+    val inPip = pip?.active == true
+    val started = lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.STARTED)
     val viewport = LocalWindowInfo.current.containerSize
-    val padTouch = viewport.width > viewport.height &&
+    val padTouch = !inPip && viewport.width > viewport.height &&
         viewport.height >= with(LocalDensity.current) { 600.dp.roundToPx() }
     val pictureLevels = if (padTouch) remember(context, window) { PlaybackPictureLevels(context, window) } else null
     DisposableEffect(pictureLevels) { onDispose { pictureLevels?.restoreBrightness() } }
@@ -245,7 +253,7 @@ internal fun PlaybackSurface(
     var segmentSaveRejected by remember(run.id) { mutableStateOf(false) }
     val modalOpen = panel != null || quickMenu != null
     // Our popups and panels can own window focus without the activity going to the background.
-    val foreground by rememberUpdatedState(resumed && (windowFocused || modalOpen))
+    val foreground by rememberUpdatedState(if (inPip) started else resumed && (windowFocused || modalOpen))
     var activity by remember { mutableStateOf(0L) }
     val seekingPreview by remember(preview) { derivedStateOf { preview.positionMs != null || preview.queuedMs != null } }
     var quickSeekFeedback by remember(run.id) { mutableStateOf<QuickSeekFeedback?>(null) }
@@ -274,7 +282,7 @@ internal fun PlaybackSurface(
     }
     val tvDevice = remember(context) { context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) }
     val inputVideoFormat = session.diagnostics.video
-    PlaybackDisplayMatching(window, host.display, preferences.allowDisplayModeSwitch && tvDevice,
+    PlaybackDisplayMatching(window, host.display, preferences.allowDisplayModeSwitch && tvDevice && !inPip,
         inputVideoFormat?.frameRate, playbackRate,
         inputVideoFormat?.sampleMimeType == MimeTypes.VIDEO_DOLBY_VISION || ColorInfo.isTransferHdr(inputVideoFormat?.colorInfo))
     val player = session.player
@@ -284,6 +292,33 @@ internal fun PlaybackSurface(
     val terminal = state.failure != null || state.ended
     val available = !blocked && !state.finishing && !state.released
     val canAdjustPlayback = available && !terminal && !switching && !rateChanging && !session.checkingIntroStart
+    val pipSupported = pip?.supported == true
+    val pipButton = pipSupported && state.ready && canAdjustPlayback
+    val autoPip = autoPipAllowed(preferences.autoPictureInPicture,
+        pipButton && !modalOpen && !seekingPreview && !state.reachedEnd, state.playing)
+    if (pip != null && pipSupported) {
+        LaunchedEffect(pip, session, autoPip, state.videoAspect, viewport, inPip) {
+            pip.update(autoPip, state.videoAspect)
+        }
+        if (started && state.ready && !state.released && !terminal && !blocked) {
+            DisposableEffect(owner, player) {
+                val media = PipMediaControls(owner, player)
+                onDispose { media.release() }
+            }
+        }
+    }
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            preview.cancel()
+            quickSeekFeedback = null
+            pictureFeedback = null
+            controls = false
+            focusRequest = DockTarget.Picture
+        }
+    }
+    LaunchedEffect(inPip, state.ended) {
+        if (inPip && state.ended) owner?.finish()
+    }
     val online = preferences.onlineSubtitles && run.stream.liveStreamId == null
     val subtitleSources = preferences.onlineSubtitleSources
     val subtitleProviders = model.onlineSubtitleSettings.providers
@@ -352,12 +387,12 @@ internal fun PlaybackSurface(
     }
     var mutedDanmaku by remember(itemId) { mutableStateOf(false) }
     val danmakuStyle = model.danmaku.style
-    val displayDanmaku = danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released
+    val displayDanmaku = !inPip && danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released
     val danmakuHeatmap by rememberDanmakuHeatmap(danmaku, state.duration, danmakuStyle.offsetSeconds.toLong() * 1_000L)
     val hudPreferences = preferences.hud
-    val hudActive = state.ready && hudPreferences.any && foreground && !terminal && !blocked &&
+    val hudActive = !inPip && state.ready && hudPreferences.any && foreground && !terminal && !blocked &&
         !state.released && !state.finishing && !session.checkingIntroStart
-    val showStartup = foreground && !state.ready && !terminal && available && !switching && !rateChanging
+    val showStartup = !inPip && foreground && !state.ready && !terminal && available && !switching && !rateChanging
     // 起播与常驻 HUD 共用当前片源的计数器，由播放页统一控制，避免交接时互相关闭。
     val measureNetwork = showStartup || (hudActive && hudPreferences.network)
     DisposableEffect(session, measureNetwork) {
@@ -802,12 +837,20 @@ internal fun PlaybackSurface(
                     left = FocusRequester.Cancel
                     right = FocusRequester.Cancel
                 }
-                DockTarget.Info, DockTarget.Return -> {
+                DockTarget.Info, DockTarget.Pip, DockTarget.Return -> {
                     val below = if (target == DockTarget.Info) topOfRail else null
                     val fallback = if (canSeek) DockTarget.Timeline else returnToDock
                     down = (below ?: fallback).takeUnless { it == target }?.let(focus::getValue) ?: FocusRequester.Cancel
-                    left = if (target == DockTarget.Info) focus.getValue(DockTarget.Return) else FocusRequester.Cancel
-                    right = if (target == DockTarget.Return) focus.getValue(DockTarget.Info) else FocusRequester.Cancel
+                    left = when (target) {
+                        DockTarget.Info -> focus.getValue(if (pipButton) DockTarget.Pip else DockTarget.Return)
+                        DockTarget.Pip -> focus.getValue(DockTarget.Return)
+                        else -> FocusRequester.Cancel
+                    }
+                    right = when (target) {
+                        DockTarget.Return -> focus.getValue(if (pipButton) DockTarget.Pip else DockTarget.Info)
+                        DockTarget.Pip -> focus.getValue(DockTarget.Info)
+                        else -> FocusRequester.Cancel
+                    }
                     up = FocusRequester.Cancel
                 }
                 DockTarget.Queue, DockTarget.Capture -> {
@@ -848,6 +891,14 @@ internal fun PlaybackSurface(
         state.released = true
         val reports = session.finish()
         if (state.active) model.closePlayback(run.id, position, reports)
+    }
+    if (pip != null && pipSupported) {
+        DisposableEffect(pip, session) {
+            pip.attach(session) {
+                if (state.active && !state.released && model.playback?.id == run.id) exit()
+            }
+            onDispose { pip.detach(session) }
+        }
     }
     fun switch(source: String, choice: EmbyTrackChoice, group: PlaybackOptionGroup) {
         if (!available || switching) return
@@ -1254,9 +1305,12 @@ internal fun PlaybackSurface(
             applySpeed(rateSelection.customRate, manual = false)
     }
 
-    LaunchedEffect(session, resumed, foreground) {
+    var returningFromPip by remember { mutableStateOf(false) }
+    LaunchedEffect(session, resumed, foreground, started, inPip, autoPip) {
+        // 展开小窗时系统可能先退出 PiP，之后才恢复 Activity。此间不能把正在播放的视频暂停。
+        returningFromPip = started && (inPip || returningFromPip && !resumed)
         if (!state.released) {
-            if (!resumed) session.pause()
+            if (!started || (!resumed && !returningFromPip && !autoPip)) session.pause()
             else if (foreground && !switching && !blocked && !terminal) session.resumeInitially()
         }
     }
@@ -1307,9 +1361,9 @@ internal fun PlaybackSurface(
         session.finish(completedAt)
         model.commitPlaybackSwitch(run.id, replacement.id)
     }
-    LaunchedEffect(session, controls, modalOpen, terminal, blocked, switching, rateChanging, state.finishing, windowFocused, canSeek,
+    LaunchedEffect(session, controls, modalOpen, terminal, blocked, switching, rateChanging, state.finishing, windowFocused, canSeek, inPip,
         focusRequest, input.remoteResumed, playbackButtons, speedEnabled, queueEnabled, captureEnabled, segmentAction != null) {
-        if (blocked || modalOpen || switching || rateChanging || state.finishing || !windowFocused) return@LaunchedEffect
+        if (inPip || blocked || modalOpen || switching || rateChanging || state.finishing || !windowFocused) return@LaunchedEffect
         val requested = focusRequest ?: when {
             input.preserveAnchor -> lastButton
             controls && focusedSegmentDock && segmentAction == null -> if (canSeek) DockTarget.Timeline else returnToDock
@@ -1387,7 +1441,7 @@ internal fun PlaybackSurface(
                 // 局部函数引用的相等性不包含捕获的 canSeek，不能让控制栏保留起播时的禁用状态。
                 currentPosition = { player.currentPosition }, onSeek = { seek(it) })
     }
-    BackHandler(enabled = !blocked) {
+    BackHandler(enabled = !blocked && !inPip) {
         when {
             preview.cancel() -> touchActivity()
             quickMenu != null -> quickMenu?.let(::closeQuickMenu)
@@ -1397,7 +1451,7 @@ internal fun PlaybackSurface(
         }
     }
 
-    PlaybackSeekKeys(!controls && !modalOpen && resumed && windowFocused && (canSeek || waitForSeek)) { event ->
+    PlaybackSeekKeys(!inPip && !controls && !modalOpen && resumed && windowFocused && (canSeek || waitForSeek)) { event ->
         touchActivity()
         if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) quickSeekFeedback = null
         val limit = lookupDuration.takeIf { it > 0 } ?: Long.MAX_VALUE
@@ -1443,7 +1497,7 @@ internal fun PlaybackSurface(
             }
             view.subtitleView?.let { subtitles ->
                 val trackStyle = if (state.released) PlaybackCaptionTrackStyle.None else state.captionTrackStyle
-                val ceiling = if (controls && panel == null && !terminal) dockTop?.minus(captionGap) else null
+                val ceiling = if (!inPip && controls && panel == null && !terminal) dockTop?.minus(captionGap) else null
                 val draft = captionDraft
                 captionLayout.update(
                     subtitles, trackStyle, state.subtitleCues, ceiling, draft ?: preferences.captions,
@@ -1453,6 +1507,8 @@ internal fun PlaybackSurface(
         }, onRelease = { view -> view.subtitleView?.let(captionLayout::release) },
             modifier = Modifier.fillMaxSize())
         if (session.checkingIntroStart) Box(Modifier.fillMaxSize().background(Color.Black))
+        // 小窗继续使用原来的 PlayerView 及字幕，不绘制全屏控制层。
+        if (inPip) return@Box
         if (panel == null && (!controls || padTouch && !modalOpen)) {
             val picture = Modifier.fillMaxSize().then(
                 if (controls) Modifier else Modifier.focusRequester(focus.getValue(DockTarget.Picture))
@@ -1512,6 +1568,10 @@ internal fun PlaybackSurface(
                     fontSize = 20.sp, lineHeight = 25.sp, maxLines = 1)
                 if (hudActive && !hideHudTopRight && hudTopRightWidthPx > 0) {
                     Spacer(Modifier.width(with(LocalDensity.current) { hudTopRightWidthPx.toDp() }))
+                }
+                if (pipButton) {
+                    PlaybackIcon(painterResource(R.drawable.ic_playback_pip), stringResource(R.string.tv_playback_pip),
+                        { pip?.enter(manual = true) }, dockModifier(DockTarget.Pip))
                 }
                 PlaybackIcon(rememberVectorPainter(Icons.Default.Info),
                     stringResource(R.string.tv_playback_diagnostics), { openPanel(PlaybackPanel.Diagnostics) },
@@ -1757,6 +1817,7 @@ internal fun PlaybackSurface(
                 session = session,
                 playbackRate = playbackRate,
                 controls = controlsVisible,
+                pipButton = pipButton,
                 modalOpen = modalOpen,
                 hideTopLeft = false,
                 hideTopRight = hideHudTopRight,

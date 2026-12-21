@@ -112,6 +112,7 @@ internal enum class PlaybackSegmentMode { Off, Prompt, Auto }
 
 internal data class PlaybackPreferences(
     val defaultPlaybackRate: Float = 1f,
+    val autoPictureInPicture: Boolean = false,
     val seekStepSeconds: Int = 15,
     val hideAfterSeconds: Int = 5,
     val showRemainingTime: Boolean = false,
@@ -139,6 +140,7 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
     var value by mutableStateOf(PlaybackPreferences(
         defaultPlaybackRate = (prefs.all["default_playback_rate"] as? String)?.playbackRateOrNull()
             ?: defaults.defaultPlaybackRate,
+        autoPictureInPicture = prefs.all["auto_pip"] as? Boolean ?: defaults.autoPictureInPicture,
         seekStepSeconds = prefs.getInt("seek_seconds", defaults.seekStepSeconds)
             .takeIf { it in playbackSeekSteps } ?: defaults.seekStepSeconds,
         hideAfterSeconds = prefs.getInt("hide_seconds", defaults.hideAfterSeconds)
@@ -183,6 +185,7 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
         val introOrder = sanitized.segmentSources.intro
         val creditsOrder = sanitized.segmentSources.credits
         prefs.edit().putString("default_playback_rate", sanitized.defaultPlaybackRate.toString())
+            .putBoolean("auto_pip", sanitized.autoPictureInPicture)
             .putInt("seek_seconds", sanitized.seekStepSeconds).putInt("hide_seconds", sanitized.hideAfterSeconds)
             .putBoolean("remaining_time", sanitized.showRemainingTime).putInt("cache_mib", sanitized.cacheSize.mib)
             .putString("segment_intro_mode", sanitized.introMode.name)
