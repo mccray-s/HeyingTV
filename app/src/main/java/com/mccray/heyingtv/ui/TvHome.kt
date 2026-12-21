@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -628,7 +629,19 @@ private fun HomeShelf(
         horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = modifier.fillMaxWidth().focusGroup()) {
         itemsIndexed(section.items, key = { _, item -> item.id }) { index, item ->
             val anchor = mediaAnchor(section.id, item.id, index)
+            // 默认的边缘滚动只保证卡片可见。遥控回到首项时还要恢复电视安全边距。
+            val firstCard = if (index == 0) {
+                val input = LocalTvInput.current
+                var focused by remember { mutableStateOf(false) }
+                LaunchedEffect(state, focused, input.remote, canFocus) {
+                    if (focused && input.remote && canFocus && state.canScrollBackward) {
+                        state.animateScrollToItem(0)
+                    }
+                }
+                Modifier.onFocusChanged { focused = it.isFocused }
+            } else Modifier
             val modifier = target(anchor).width(if (section.isWide()) 240.dp else 136.dp)
+                .then(firstCard)
                 .horizontalBoundary(index == 0, index == section.items.lastIndex)
             MediaTile(client, item, modifier,
                 wide = section.isWide(), resume = section.kind == EmbySectionKind.CONTINUE,
