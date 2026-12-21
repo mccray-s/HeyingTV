@@ -13,10 +13,12 @@ class PlaybackPictureGesturesTest {
     }
 
     @Test fun onlyTheBottomCornersSeekAndTheBottomCenterStillToggles() {
-        assertEquals(PictureDoubleTapAction.Rewind, pictureDoubleTapAction(199f, 300f, 600, 400))
-        assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(200f, 300f, 600, 400))
-        assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(399f, 399f, 600, 400))
-        assertEquals(PictureDoubleTapAction.FastForward, pictureDoubleTapAction(400f, 300f, 600, 400))
+        assertEquals(PictureDoubleTapAction.Rewind, pictureDoubleTapAction(149f, 300f, 600, 400))
+        for (x in listOf(150f, 199f, 300f, 400f, 449f)) {
+            assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(x, 300f, 600, 400))
+            assertEquals(PictureDoubleTapAction.TogglePlayback, pictureDoubleTapAction(x, 399f, 600, 400))
+        }
+        assertEquals(PictureDoubleTapAction.FastForward, pictureDoubleTapAction(450f, 300f, 600, 400))
         assertEquals(PictureDoubleTapAction.FastForward, pictureDoubleTapAction(599f, 399f, 600, 400))
     }
 

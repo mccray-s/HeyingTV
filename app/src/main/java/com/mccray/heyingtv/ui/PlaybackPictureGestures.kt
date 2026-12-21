@@ -21,8 +21,8 @@ internal enum class PictureDragKind { Brightness, Volume, Seek }
 
 internal fun pictureDoubleTapAction(x: Float, y: Float, width: Int, height: Int): PictureDoubleTapAction = when {
     y < height * .75f -> PictureDoubleTapAction.TogglePlayback
-    x < width / 3f -> PictureDoubleTapAction.Rewind
-    x >= width * (2f / 3f) -> PictureDoubleTapAction.FastForward
+    x < width * .25f -> PictureDoubleTapAction.Rewind
+    x >= width * .75f -> PictureDoubleTapAction.FastForward
     else -> PictureDoubleTapAction.TogglePlayback
 }
 
