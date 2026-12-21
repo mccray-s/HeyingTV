@@ -91,6 +91,7 @@ internal data class PlaybackPrompt(
 internal enum class SessionPhase { Restoring, SignedOut, SignedIn, RestoreFailed }
 
 internal class EmbyViewModel(application: Application) : AndroidViewModel(application) {
+    val updates = AppUpdates(application, viewModelScope)
     val appearance = AppearanceSettings(application)
     val danmaku = DanmakuSettings(application)
     val playbackSettings = PlaybackSettings(application)

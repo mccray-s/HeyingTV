@@ -514,8 +514,13 @@ internal fun HomeScreen(
             NavIcon(Icons.Default.Search, stringResource(R.string.tv_home_search),
                 { activate(search) { model.openBrowse(search = true) } }, target(search), focusCircle = true)
             val settings = control(HomeNav, "settings")
-            NavIcon(Icons.Default.Settings, stringResource(R.string.tv_home_settings),
-                { activate(settings) { model.openSettings() } }, target(settings), focusCircle = true)
+            Box {
+                NavIcon(Icons.Default.Settings, stringResource(R.string.tv_home_settings),
+                    { activate(settings) { model.openSettings() } }, target(settings), focusCircle = true)
+                if (model.updates.hasUpdate) {
+                    Box(Modifier.align(Alignment.TopEnd).size(9.dp).background(theme.primary, CircleShape))
+                }
+            }
         }
     }
 }

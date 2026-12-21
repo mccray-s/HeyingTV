@@ -67,6 +67,7 @@ import com.mccray.heyingtv.EmbyRoute
 import com.mccray.heyingtv.EmbyViewModel
 import com.mccray.heyingtv.PlaybackPrompt
 import com.mccray.heyingtv.R
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 // TV's default pivot scrolls even fully visible controls; keep headers and artwork in view.
@@ -105,6 +106,12 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
             val ime = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             val homeInteractive = canFocus && !exitRequested && resumed && windowFocused && !ime
             val menuEnabled = client != null && route is EmbyRoute.Home && run == null && homeInteractive
+            LaunchedEffect(menuEnabled) {
+                if (menuEnabled) {
+                    delay(3_000)
+                    model.updates.check(automatic = true)
+                }
+            }
             val menuDownTime = remember(menuEnabled) { mutableStateOf<Long?>(null) }
             Box(Modifier.fillMaxSize().background(palette.background).observeInput(input)
                 .onPreviewKeyEvent { event ->

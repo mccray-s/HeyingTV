@@ -7,7 +7,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -63,6 +62,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.AppThemePreset
+import com.mccray.heyingtv.AppUpdates
 import com.mccray.heyingtv.AppearanceSettings
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyViewModel
@@ -233,7 +233,8 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                                 if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) enter(category)
                                 true
                             }
-                        SettingsRailItem(category, selected == category, modifier) {
+                        val showUpdate = category == SettingsCategory.About && model.updates.hasUpdate
+                        SettingsRailItem(category, selected == category, modifier, showUpdate) {
                             if (input.remote) enter(category) else select(category)
                         }
                     }
@@ -363,7 +364,7 @@ internal fun SettingsScreen(client: EmbyClient, model: EmbyViewModel, onBack: ()
                             )
                             SettingsCategory.Subtitles -> SubtitleSettingsContent(model.playbackSettings, model.onlineSubtitleSettings, entry)
                             SettingsCategory.Danmaku -> DanmakuApiSettings(model.danmaku, editor, entry)
-                            SettingsCategory.About -> AboutSettings(appVersion, entry)
+                            SettingsCategory.About -> AboutSettings(appVersion, entry, model.updates)
                         }
                     }
                 }
@@ -377,6 +378,7 @@ private fun SettingsRailItem(
     category: SettingsCategory,
     selected: Boolean,
     modifier: Modifier,
+    showUpdate: Boolean,
     onSelect: () -> Unit,
 ) {
     val input = LocalTvInput.current
@@ -448,7 +450,7 @@ private fun SettingsRailItem(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                stringResource(category.summary),
+                stringResource(if (showUpdate) R.string.update_hint else category.summary),
                 color = summaryColor,
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -1005,27 +1007,14 @@ private fun ColumnScope.AccountSettings(client: EmbyClient, model: EmbyViewModel
 }
 
 @Composable
-private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester) {
-    val input = LocalTvInput.current
+private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester, updates: AppUpdates) {
     val theme = HeyingTheme.colors
-    var focused by remember { mutableStateOf(false) }
-    val lit = focused && input.remote
     val abis = remember { Build.SUPPORTED_ABIS.joinToString() }
     val uriHandler = LocalUriHandler.current
     var linkUnavailable by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxWidth().weight(1f)
-            .focusRequester(entry)
-            .onFocusChanged { focused = it.isFocused }
-            .focusProperties {
-                left = FocusRequester.Cancel
-                right = FocusRequester.Cancel
-            }
-            .focusable()
-            .clip(SettingsRowShape)
-            .background(if (lit) theme.focusFill.copy(alpha = 0.42f) else Color.Transparent)
-            .border(2.dp, if (lit) theme.primary else Color.Transparent, SettingsRowShape)
             .verticalScroll(rememberScrollState())
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -1059,6 +1048,7 @@ private fun ColumnScope.AboutSettings(versionName: String, entry: FocusRequester
             }
         }
 
+        UpdateSettings(updates, entry)
         Column(Modifier.fillMaxWidth()) {
             SettingsSectionHeader(stringResource(R.string.tv_settings_about_section_device))
             SettingsDetailRow(stringResource(R.string.tv_settings_app_version), versionName)

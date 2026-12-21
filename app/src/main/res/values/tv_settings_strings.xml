@@ -9,7 +9,7 @@
     <string name="tv_settings_account">Emby 账号</string>
     <string name="tv_settings_account_summary">账号与服务器</string>
     <string name="tv_settings_about">关于与设备</string>
-    <string name="tv_settings_about_summary">应用版本与设备信息</string>
+    <string name="tv_settings_about_summary">应用更新与设备信息</string>
     <string name="tv_settings_connected">已登录</string>
     <string name="tv_settings_server">服务器：%1$s</string>
     <string name="tv_settings_app_version">应用版本</string>
@@ -50,4 +50,26 @@
     <string name="tv_theme_jade_obsidian_summary">经典深炭黑底色与翡翠玉青点缀，利落清晰</string>
     <string name="tv_theme_nebula_violet">星夜紫岚</string>
     <string name="tv_theme_nebula_violet_summary">深邃夜空靛紫底色与柔紫微光，层次柔和</string>
+
+    <string name="update_hint">有新版本可用</string>
+    <string name="update_idle">每天自动检查 GitHub 正式版，仅在确认后下载</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_checking">正在检查…</string>
+    <string name="update_current">已是最新正式版</string>
+    <string name="update_available">发现新版本 v%1$s · %2$s</string>
+    <string name="update_debug">发现 v%1$s，当前调试版仅支持检查更新</string>
+    <string name="update_failed">未能检查更新，请检查网络或稍后重试</string>
+    <string name="update_download">下载更新</string>
+    <string name="update_downloading">正在下载 v%1$s · %2$d%%</string>
+    <string name="update_cancel">取消下载</string>
+    <string name="update_download_failed">下载失败，请检查网络和可用空间，或扫码下载</string>
+    <string name="update_invalid">安装包校验未通过，已阻止安装</string>
+    <string name="update_ready">v%1$s 已通过校验，请在系统界面确认安装</string>
+    <string name="update_ready_check_failed">检查更新失败，仍可安装已校验的 v%1$s</string>
+    <string name="update_install">安装更新</string>
+    <string name="update_permission">请允许鹤映安装应用，返回后再次选择「安装更新」</string>
+    <string name="update_blocked">系统无法打开安装界面，请扫码下载后手动安装</string>
+    <string name="update_scan">扫码下载</string>
+    <string name="update_hide_qr">收起二维码</string>
+    <string name="update_github">用手机扫码打开 GitHub，下载正式版 APK 后传到电视安装</string>
 </resources>
