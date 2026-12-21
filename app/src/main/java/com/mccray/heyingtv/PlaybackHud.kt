@@ -115,7 +115,6 @@ internal fun rememberPlaybackHudTelemetry(
     }
     if (network) LaunchedEffect(values) {
         val meter = session.hudDownload
-        meter.enabled = true
         try {
             var bytes = meter.bytes
             var at = SystemClock.elapsedRealtime()
@@ -128,7 +127,6 @@ internal fun rememberPlaybackHudTelemetry(
                 bytes = next
             }
         } finally {
-            meter.enabled = false
             values.networkBytesPerSecond = null
         }
     }

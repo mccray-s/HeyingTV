@@ -11,8 +11,9 @@
     <string name="tv_playback_seek_thumbnail">跳转画面预览</string>
     <string name="tv_playback_touch_brightness">亮度 %1$d%%</string>
     <string name="tv_playback_touch_volume">媒体音量 %1$d%%</string>
-    <string name="tv_playback_connecting">正在连接片源…</string>
-    <string name="tv_playback_starting">正在起播…</string>
+    <string name="tv_playback_loading">正在加载视频</string>
+    <string name="tv_playback_startup_speed">%1$s MB/s</string>
+    <string name="tv_playback_startup_speed_kb">%1$s KB/s</string>
     <string name="tv_playback_buffering">正在缓冲…</string>
     <string name="tv_playback_switching">正在重新供流…</string>
     <string name="tv_playback_decode_failed">视频解码失败。可重试先前片源或返回。</string>

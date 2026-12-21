@@ -200,7 +200,7 @@ private class SurfaceState {
 @Composable
 internal fun PlaybackSurface(
     client: EmbyClient, run: PlaybackRun, model: EmbyViewModel,
-    resumed: Boolean, windowFocused: Boolean, preview: PlaybackSeekPreview,
+    resumed: Boolean, windowFocused: Boolean, preview: PlaybackSeekPreview, startupMs: Long,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -346,8 +346,15 @@ internal fun PlaybackSurface(
     val displayDanmaku = danmakuStyle.enabled && !mutedDanmaku && !terminal && !state.released
     val danmakuHeatmap by rememberDanmakuHeatmap(danmaku, state.duration, danmakuStyle.offsetSeconds.toLong() * 1_000L)
     val hudPreferences = preferences.hud
-    val hudActive = hudPreferences.any && foreground && !terminal && !blocked &&
+    val hudActive = state.ready && hudPreferences.any && foreground && !terminal && !blocked &&
         !state.released && !state.finishing && !session.checkingIntroStart
+    val showStartup = foreground && !state.ready && !terminal && available && !switching && !rateChanging
+    // 起播与常驻 HUD 共用当前片源的计数器，由播放页统一控制，避免交接时互相关闭。
+    val measureNetwork = showStartup || (hudActive && hudPreferences.network)
+    DisposableEffect(session, measureNetwork) {
+        session.hudDownload.enabled = measureNetwork
+        onDispose { session.hudDownload.enabled = false }
+    }
     val hideHudTopRight = modalOpen
     LaunchedEffect(hudActive) {
         if (!hudActive) hudTopRightWidthPx = 0
@@ -1685,13 +1692,14 @@ internal fun PlaybackSurface(
                 }
             }
         }
-        if (!terminal && !(state.silentAdvance && switching) &&
-            (state.buffering || !state.ready || switching || rateChanging || state.finishing || state.awaitingNext)) {
+        if (showStartup) {
+            PlaybackStartupIndicator(startupMs, session.hudDownload, Modifier.align(Alignment.Center))
+        } else if (foreground && !terminal && !blocked && !(state.silentAdvance && switching) &&
+            (state.buffering || switching || rateChanging || state.finishing || state.awaitingNext)) {
             PlaybackStatusBadge(
                 when {
                     state.finishing -> R.string.playback_stopping
                     switching || rateChanging -> R.string.tv_playback_switching
-                    !state.ready -> R.string.tv_playback_starting
                     else -> R.string.tv_playback_buffering
                 },
                 Modifier.align(Alignment.Center),
@@ -1795,7 +1803,7 @@ private fun PlaybackSeekKeys(enabled: Boolean, onKey: (KeyEvent) -> Boolean) {
 }
 
 @Composable
-internal fun PlaybackOpeningScreen(item: EmbyItem, preview: PlaybackSeekPreview, stepSeconds: Int,
+internal fun PlaybackOpeningScreen(item: EmbyItem, preview: PlaybackSeekPreview, stepSeconds: Int, startupMs: Long,
     interactive: Boolean, onCancel: () -> Unit) {
     val focus = rememberTvFocus()
     val back = control("playback-opening", "back")
@@ -1812,7 +1820,7 @@ internal fun PlaybackOpeningScreen(item: EmbyItem, preview: PlaybackSeekPreview,
             PlaybackSeekHint(stringResource(R.string.tv_playback_seek_target, clock(target)),
                 Modifier.align(Alignment.TopCenter).padding(top = 24.dp))
         }
-        PlaybackStatusBadge(R.string.tv_playback_connecting, Modifier.align(Alignment.Center))
+        if (interactive) PlaybackStartupIndicator(startupMs, null, Modifier.align(Alignment.Center))
     }
 }
 

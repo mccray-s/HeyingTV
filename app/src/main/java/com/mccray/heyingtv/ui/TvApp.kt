@@ -136,14 +136,16 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
                     val back: () -> Unit = { model.back()?.let { pages.removeState(it) } }
                     ArtworkScope(client) {
                         // 连接页与播放器共用同一次遥控手势，换集和取消后不继承。
-                        val seekPreview = remember(run?.stream?.item?.id ?: opening?.id) {
+                        val playbackItemId = run?.stream?.item?.id ?: opening?.id
+                        val startupMs = remember(playbackItemId) { SystemClock.uptimeMillis() }
+                        val seekPreview = remember(playbackItemId) {
                             PlaybackSeekPreview(touchStartMs = if (!input.remote) SystemClock.uptimeMillis() else null)
                         }
                         PlaybackSeekClock(seekPreview)
                         if (run != null) {
-                            PlaybackSurface(client, run, model, resumed, windowFocused, seekPreview)
+                            PlaybackSurface(client, run, model, resumed, windowFocused, seekPreview, startupMs)
                         } else if (opening != null) {
-                            PlaybackOpeningScreen(opening, seekPreview, model.playbackSettings.value.seekStepSeconds,
+                            PlaybackOpeningScreen(opening, seekPreview, model.playbackSettings.value.seekStepSeconds, startupMs,
                                 interactive = resumed && windowFocused,
                                 onCancel = model::cancelOpeningPlayback)
                         } else {
