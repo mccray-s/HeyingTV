@@ -517,9 +517,14 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun selectEpisode(episodeId: String) {
+        if (openingPlayback != null || playback != null || prompt != null) return
         val connected = client ?: return
         val details = route as? EmbyRoute.Details ?: return
         val old = details.page
+        old.playItem?.takeIf { it.id == episodeId && it.isPlayableVideo() }?.let { episode ->
+            select(episode, fromBeginning = episode.resumePositionMs == null)
+            return
+        }
         val selected = old.withEpisodeSelected(episodeId)
         if (selected === old) return
         details.versionRequest?.cancel()

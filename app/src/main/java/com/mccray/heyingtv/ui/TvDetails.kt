@@ -949,16 +949,16 @@ private fun DetailPlayButton(item: EmbyItem, resumeAt: Long?, modifier: Modifier
         watched != null -> stringResource(R.string.tv_detail_resume_remaining, clock(duration - watched))
         else -> stringResource(R.string.tv_detail_resume_elapsed, clock(resumeAt))
     }
+    val theme = HeyingTheme.colors
     val description = watched?.let { stringResource(R.string.tv_progress, clock(it), clock(duration)) }
     TvTarget(
         onClick,
-        modifier.clip(DetailActionShape).then(if (description == null) Modifier else Modifier.semantics {
+        modifier.then(if (description == null) Modifier else Modifier.semantics {
             stateDescription = description
         }),
-        primary = true,
-        scaleOnFocus = false,
+        containerColor = theme.focusFill,
     ) {
-        Box(contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.border(2.dp, theme.primary, DetailActionShape), contentAlignment = Alignment.CenterStart) {
             if (progress != null) {
                 Box(Modifier.matchParentSize(), contentAlignment = Alignment.BottomStart) {
                     Spacer(Modifier.fillMaxWidth(progress).fillMaxHeight()
