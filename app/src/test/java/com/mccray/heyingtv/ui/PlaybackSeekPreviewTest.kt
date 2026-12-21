@@ -7,6 +7,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlaybackSeekPreviewTest {
+    @Test fun onlyFirstTouchStartupReleaseMayRecoverAMissingDown() {
+        val preview = PlaybackSeekPreview(touchStartMs = 1_000)
+        assertTrue(preview.recoverFirstPress(1_150))
+        preview.keyDown(true, 0, 1_150, 0, 90_000, 15)
+        assertEquals(15_000L, preview.keyUp(true, 1_150))
+        assertFalse(preview.recoverFirstPress(1_250))
+        assertFalse(PlaybackSeekPreview().recoverFirstPress(1_150))
+        assertFalse(PlaybackSeekPreview(1_000).recoverFirstPress(999))
+        assertFalse(PlaybackSeekPreview(1_000).recoverFirstPress(4_001))
+        val canceled = PlaybackSeekPreview(1_000)
+        canceled.cancel()
+        assertFalse(canceled.recoverFirstPress(1_150))
+    }
+
+    @Test fun earlyPressCanFinishAfterTimelineArrives() {
+        val preview = PlaybackSeekPreview()
+        preview.keyDown(true, 0, 1, 20_000, Long.MAX_VALUE, 15)
+        preview.keyDown(true, 1, 1, 21_000, 90_000, 15)
+        assertEquals(50_000L, preview.keyUp(true, 1))
+        assertNull(preview.keyUp(true, 1))
+    }
+
+    @Test fun earlyShortPressAccumulatesUntilOneCommitOrCancellation() {
+        val preview = PlaybackSeekPreview()
+        fun press(forward: Boolean, id: Long) {
+            preview.keyDown(forward, 0, id, 10_000, 100_000, 15)
+            preview.queue(requireNotNull(preview.keyUp(forward, id)))
+        }
+        press(true, 1)
+        press(true, 2)
+        assertEquals(40_000L, preview.queuedMs)
+        press(false, 3)
+        assertEquals(25_000L, preview.takeQueued())
+        assertNull(preview.takeQueued())
+        press(false, 4)
+        assertEquals(0L, preview.queuedMs)
+        assertTrue(preview.cancel())
+        assertNull(preview.takeQueued())
+    }
+
     @Test fun shortPressCommitsOneStepOnlyOnMatchingRelease() {
         val preview = PlaybackSeekPreview()
         preview.keyDown(true, 0, 1, 25_000, 100_000, 15)

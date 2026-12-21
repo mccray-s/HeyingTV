@@ -77,8 +77,10 @@ private val timelineHeatmapHeight = 16.dp
 private val segmentMarkColor = Color(0xFF7DD3FC)
 
 /** A gesture owns its preview until release; playback clock updates never rebase it. */
-internal class PlaybackSeekPreview {
+internal class PlaybackSeekPreview(private var touchStartMs: Long? = null) {
     var positionMs: Long? by mutableStateOf(null)
+        private set
+    var queuedMs: Long? by mutableStateOf(null)
         private set
     private var keyForward: Boolean? = null
     private var keyGesture = 0L
@@ -87,16 +89,34 @@ internal class PlaybackSeekPreview {
     private var limit = 0L
     private var keyStepMs = 0L
 
+    // 起播期间只保留最后一个松手位置，连续短按基于上次目标累加。
+    fun queue(position: Long) {
+        queuedMs = position
+    }
+
+    fun takeQueued(): Long? = queuedMs.also { queuedMs = null }
+
     fun cancel(): Boolean {
-        val pending = positionMs != null
+        val pending = positionMs != null || queuedMs != null
         positionMs = null
+        queuedMs = null
+        touchStartMs = null
         keyForward = null
         touchGesture = null
         return pending
     }
 
     fun cancelRemote() {
+        touchStartMs = null
         if (keyForward != null) cancel()
+    }
+
+    // 部分设备退出触摸模式时，系统消耗第一下方向键的按下，只送达重复或松开。
+    // 仅补本次触摸起播后的首个手势，正常按下、取消和失焦都会关闭补偿。
+    fun recoverFirstPress(gesture: Long): Boolean {
+        val start = touchStartMs ?: return false
+        touchStartMs = null
+        return gesture >= start && gesture - start <= 3_000 && keyForward == null && touchGesture == null
     }
 
     fun keyDown(forward: Boolean, repeatCount: Int, gesture: Long, position: Long, duration: Long, stepSeconds: Int) {
@@ -104,11 +124,12 @@ internal class PlaybackSeekPreview {
         if (keyForward == null) {
             // A repeat after focus loss or cancellation cannot start a new gesture.
             if (repeatCount != 0) return
+            touchStartMs = null
             keyForward = forward
             keyGesture = gesture
             limit = duration
             keyStepMs = stepSeconds.coerceIn(5, 60).toLong() * 1_000L
-            positionMs = position.coerceIn(0, limit)
+            positionMs = (takeQueued() ?: position).coerceIn(0, limit)
         } else if (keyForward != forward || keyGesture != gesture || repeatCount == 0) return
         val current = positionMs ?: return
         positionMs = if (forward) current + minOf(keyStepMs, limit - current)
@@ -162,6 +183,10 @@ internal inline fun PlaybackSeekPreview.handleRemoteKey(
         else -> return false
     }
     val native = event.nativeKeyEvent
+    if (!native.isCanceled && (event.type == KeyEventType.KeyUp || native.repeatCount > 0) &&
+        recoverFirstPress(native.downTime)) {
+        keyDown(forward, 0, native.downTime, currentPosition(), duration, stepSeconds)
+    }
     when {
         native.isCanceled -> cancelRemote()
         event.type == KeyEventType.KeyDown -> {

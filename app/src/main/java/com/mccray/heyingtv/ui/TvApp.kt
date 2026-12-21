@@ -1,5 +1,6 @@
 package com.mccray.heyingtv.ui
 
+import android.os.SystemClock
 import android.view.KeyEvent as AndroidKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -134,10 +135,15 @@ internal fun TvApp(model: EmbyViewModel, onExit: () -> Unit) {
                     val pages = rememberSaveableStateHolder()
                     val back: () -> Unit = { model.back()?.let { pages.removeState(it) } }
                     ArtworkScope(client) {
+                        // 连接页与播放器共用同一次遥控手势，换集和取消后不继承。
+                        val seekPreview = remember(run?.stream?.item?.id ?: opening?.id) {
+                            PlaybackSeekPreview(touchStartMs = if (!input.remote) SystemClock.uptimeMillis() else null)
+                        }
                         if (run != null) {
-                            PlaybackSurface(client, run, model, resumed, windowFocused)
+                            PlaybackSurface(client, run, model, resumed, windowFocused, seekPreview)
                         } else if (opening != null) {
-                            PlaybackOpeningScreen(opening, interactive = resumed && windowFocused,
+                            PlaybackOpeningScreen(opening, seekPreview, model.playbackSettings.value.seekStepSeconds,
+                                interactive = resumed && windowFocused,
                                 onCancel = model::cancelOpeningPlayback)
                         } else {
                             BackHandler(enabled = route !is EmbyRoute.Home && canFocus && !ime, onBack = back)

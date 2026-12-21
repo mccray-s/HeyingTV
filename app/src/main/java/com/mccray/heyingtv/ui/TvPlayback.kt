@@ -3,6 +3,8 @@ package com.mccray.heyingtv.ui
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import android.view.KeyEvent as AndroidKey
+import android.view.Window
 import android.view.ViewGroup
 import android.view.ViewConfiguration
 import androidx.activity.compose.BackHandler
@@ -198,7 +200,7 @@ private class SurfaceState {
 @Composable
 internal fun PlaybackSurface(
     client: EmbyClient, run: PlaybackRun, model: EmbyViewModel,
-    resumed: Boolean, windowFocused: Boolean,
+    resumed: Boolean, windowFocused: Boolean, preview: PlaybackSeekPreview,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -237,8 +239,7 @@ internal fun PlaybackSurface(
     // Our popups and panels can own window focus without the activity going to the background.
     val foreground by rememberUpdatedState(resumed && (windowFocused || modalOpen))
     var activity by remember { mutableStateOf(0L) }
-    val preview = remember(run.id) { PlaybackSeekPreview() }
-    val seekingPreview by remember(preview) { derivedStateOf { preview.positionMs != null } }
+    val seekingPreview by remember(preview) { derivedStateOf { preview.positionMs != null || preview.queuedMs != null } }
     var quickSeekFeedback by remember(run.id) { mutableStateOf<QuickSeekFeedback?>(null) }
     var pictureFeedback by remember(run.id) { mutableStateOf<PictureFeedback?>(null) }
     var adjustingLevel by remember(run.id) { mutableStateOf(false) }
@@ -312,6 +313,16 @@ internal fun PlaybackSurface(
         }
     }
     val canSeek = state.seekable && state.duration > 0 && canAdjustPlayback && !modalOpen
+    // 部分片源的时长和可定位状态晚于首帧。只在点播起播阶段暂存按键，不对直播或换源补跳。
+    var starting by remember(session) { mutableStateOf(true) }
+    LaunchedEffect(session, state.ready, canSeek) {
+        if (state.ready && starting) {
+            if (!canSeek) delay(3_000)
+            starting = false
+        }
+    }
+    val waitForSeek = starting && !canSeek && run.stream.liveStreamId == null &&
+        available && !terminal && !switching && !modalOpen && !controls
     val touchSeekPreview = padTouch && !input.remote
     val seekThumbnail = if (padTouch) {
         rememberPlaybackSeekThumbnail(client, run, preview, canSeek && resumed && windowFocused)
@@ -1192,6 +1203,7 @@ internal fun PlaybackSurface(
         session.prepare(run.playOnStart && foreground, resumeOnFirstForeground = run.playOnStart && !foreground)
         onDispose {
             state.active = false
+            preview.cancel()
             player.removeListener(listener)
             session.finish()
         }
@@ -1282,10 +1294,12 @@ internal fun PlaybackSurface(
         input.restored()
         if (focus.getValue(target).requestFocus()) focusRequest = null
     }
-    LaunchedEffect(session, windowFocused, resumed, canSeek) {
-        if (!windowFocused || !resumed || !canSeek) {
+    LaunchedEffect(session, windowFocused, resumed, canSeek, waitForSeek, preview.queuedMs) {
+        if (!windowFocused || !resumed || (!canSeek && !waitForSeek)) {
             preview.cancel()
             quickSeekFeedback = null
+        } else if (canSeek && !controls) {
+            preview.takeQueued()?.let { commitQuickSeek(it, SystemClock.uptimeMillis()) }
         }
         if (!windowFocused || !resumed) wakeKey = null
     }
@@ -1346,6 +1360,14 @@ internal fun PlaybackSurface(
         }
     }
 
+    PlaybackSeekKeys(!controls && !modalOpen && resumed && windowFocused && (canSeek || waitForSeek)) { event ->
+        touchActivity()
+        if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) quickSeekFeedback = null
+        val limit = lookupDuration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        preview.handleRemoteKey(event, limit, preferences.seekStepSeconds, currentPosition = { player.currentPosition }) {
+            if (canSeek) commitQuickSeek(it, event.nativeKeyEvent.eventTime) else preview.queue(it)
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { viewportHeight = it.height }.onPreviewKeyEvent { event ->
         if (blocked || state.finishing) return@onPreviewKeyEvent true
         touchActivity()
@@ -1363,16 +1385,6 @@ internal fun PlaybackSurface(
                     }
                 }
                 true
-            }
-            canSeek && resumed && windowFocused -> {
-                val handled = preview.handleRemoteKey(event, state.duration, preferences.seekStepSeconds,
-                    currentPosition = { player.currentPosition }) { position ->
-                    commitQuickSeek(position, event.nativeKeyEvent.eventTime)
-                }
-                if (handled && event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
-                    quickSeekFeedback = null
-                }
-                handled
             }
             else -> false
         }
@@ -1676,7 +1688,8 @@ internal fun PlaybackSurface(
             }
         }
         if (!modalOpen && !blocked) {
-            val target = (if (!controls || touchSeekPreview) preview.positionMs else null) ?: quickSeekFeedback?.positionMs
+            val target = (if (!controls || touchSeekPreview) preview.positionMs ?: preview.queuedMs else null)
+                ?: quickSeekFeedback?.positionMs
             val hint = if (target != null) stringResource(R.string.tv_playback_seek_target, clock(target))
                 else pictureFeedback?.let { feedback ->
                     if (feedback.percent == null) stringResource(feedback.label)
@@ -1736,14 +1749,47 @@ internal fun PlaybackSurface(
     }
 }
 
+// 切换连接页和播放器时焦点可能暂时为空，Compose 也不会转发只有松开的方向键。
 @Composable
-internal fun PlaybackOpeningScreen(item: EmbyItem, interactive: Boolean, onCancel: () -> Unit) {
+private fun PlaybackSeekKeys(enabled: Boolean, onKey: (KeyEvent) -> Boolean) {
+    val window = LocalActivity.current?.window ?: return
+    val input = LocalTvInput.current
+    val handle by rememberUpdatedState(onKey)
+    if (!enabled) return
+    DisposableEffect(window) {
+        val previous = window.callback
+        val callback = object : Window.Callback by previous {
+            override fun dispatchKeyEvent(event: AndroidKey): Boolean {
+                if (event.keyCode == AndroidKey.KEYCODE_DPAD_LEFT || event.keyCode == AndroidKey.KEYCODE_DPAD_RIGHT) {
+                    input.keyboardMode()
+                    if (handle(KeyEvent(event))) return true
+                }
+                return previous.dispatchKeyEvent(event)
+            }
+        }
+        window.callback = callback
+        onDispose { if (window.callback === callback) window.callback = previous }
+    }
+}
+
+@Composable
+internal fun PlaybackOpeningScreen(item: EmbyItem, preview: PlaybackSeekPreview, stepSeconds: Int,
+    interactive: Boolean, onCancel: () -> Unit) {
     val focus = rememberTvFocus()
     val back = control("playback-opening", "back")
     BackHandler(onBack = onCancel)
     RestoreTvFocus(focus, interactive) { back }
+    LaunchedEffect(interactive) { if (!interactive) preview.cancel() }
+    PlaybackSeekKeys(interactive) { event ->
+        preview.handleRemoteKey(event, item.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE,
+            stepSeconds, currentPosition = { item.positionMs }, onSeek = preview::queue)
+    }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         PlaybackStartupHeader(item, onCancel, Modifier.anchor(focus, back))
+        (preview.positionMs ?: preview.queuedMs)?.let { target ->
+            PlaybackSeekHint(stringResource(R.string.tv_playback_seek_target, clock(target)),
+                Modifier.align(Alignment.TopCenter).padding(top = 24.dp))
+        }
         PlaybackStatusBadge(R.string.tv_playback_connecting, Modifier.align(Alignment.Center))
     }
 }
