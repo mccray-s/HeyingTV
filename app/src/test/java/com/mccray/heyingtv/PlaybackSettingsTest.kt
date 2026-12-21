@@ -6,6 +6,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlaybackSettingsTest {
+    @Test fun segmentDelaysDefaultToImmediatePersistIndependentlyAndReset() {
+        val prefs = settingsPreferences(mutableMapOf("segment_intro_mode" to "Auto"))
+        val settings = PlaybackSettings(prefs)
+        val defaults = PlaybackPreferences(introMode = PlaybackSegmentMode.Auto)
+        assertEquals(defaults, settings.value)
+        val custom = defaults.copy(introDelaySeconds = 1, episodeCreditsDelaySeconds = 5, movieCreditsDelaySeconds = 30)
+        settings.update(custom)
+        assertEquals(custom, PlaybackSettings(prefs).value)
+        settings.update(custom.copy(introMode = PlaybackSegmentMode.Off))
+        assertEquals(1, PlaybackSettings(prefs).value.introDelaySeconds)
+        settings.resetPlayback()
+        assertEquals(PlaybackPreferences(), PlaybackSettings(prefs).value)
+    }
+
+    @Test fun invalidSegmentDelaysAreSafe() {
+        val settings = PlaybackSettings(settingsPreferences(mutableMapOf(
+            "segment_intro_delay" to "3", "segment_episode_credits_delay" to -1, "segment_movie_credits_delay" to 31,
+        )))
+        assertEquals(PlaybackPreferences(), settings.value)
+        settings.update(settings.value.copy(introDelaySeconds = -1, episodeCreditsDelaySeconds = 32))
+        assertEquals(PlaybackPreferences(episodeCreditsDelaySeconds = 30), settings.value)
+    }
+
     @Test fun autoPictureInPictureIsOptInAndSurvivesRestartUntilReset() {
         val prefs = settingsPreferences(mutableMapOf())
         val settings = PlaybackSettings(prefs)

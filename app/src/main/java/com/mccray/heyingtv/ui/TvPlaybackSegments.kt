@@ -33,6 +33,7 @@ import com.mccray.heyingtv.PlaybackSegment
 import com.mccray.heyingtv.PlaybackSegmentData
 import com.mccray.heyingtv.PlaybackSegmentDraft
 import com.mccray.heyingtv.PlaybackSegmentKind
+import com.mccray.heyingtv.segmentDelaySeconds
 import com.mccray.heyingtv.PlaybackSegmentMode
 import com.mccray.heyingtv.PlaybackSegmentRules
 import com.mccray.heyingtv.PlaybackSegmentScope
@@ -321,7 +322,11 @@ internal fun PlaybackSegmentPopover(
                         val mode = when {
                             effectiveMode == PlaybackSegmentMode.Off -> stringResource(R.string.segments_mode_off)
                             effectiveMode == PlaybackSegmentMode.Auto && chosen.allowsAutoSkip &&
-                                entry !in rules?.episodeDisabled.orEmpty() -> stringResource(R.string.segments_mode_auto)
+                                entry !in rules?.episodeDisabled.orEmpty() -> {
+                                val seconds = preferences.segmentDelaySeconds(entry, isEpisode)
+                                if (seconds > 0) stringResource(R.string.segments_mode_delayed, seconds)
+                                else stringResource(R.string.segments_mode_auto)
+                            }
                             else -> stringResource(R.string.segments_mode_prompt)
                         }
                         source + " · " + chosen.segments.map { segmentTimeLabel(it) }.joinToString(" / ") + " · " + mode

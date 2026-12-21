@@ -46,7 +46,10 @@
     <string name="playback_settings_enabled">开启</string>
     <string name="playback_settings_disabled">关闭</string>
     <string name="playback_settings_movie_credits">电影片尾</string>
-    <string name="playback_settings_segment_note">默认按 OK 跳过。设为自动后，片头和片尾都可按本集或本片、本季、整部剧及已匹配的外部标记自动跳过。</string>
+    <string name="playback_settings_intro_delay">片头跳过延迟</string>
+    <string name="playback_settings_episode_credits_delay">电视剧片尾跳过延迟</string>
+    <string name="playback_settings_movie_credits_delay">电影片尾跳过延迟</string>
+    <string name="playback_settings_segment_note">自动跳过支持本地和已匹配的外部标记。延迟可设为 0～30 秒，0 秒立即跳过。倒计时期间按 OK 立即跳过，按返回取消本次自动跳过。</string>
     <string name="playback_settings_segment_sources">高级：片段来源</string>
     <string name="playback_settings_segment_sources_note">按 OK 展开来源，分别启停片头和片尾。采用顺序为本集或本片、本季、整部剧、匹配的外部来源；未确认的外部时间仅供参考。</string>
     <string name="playback_settings_source_collapsed">展开</string>

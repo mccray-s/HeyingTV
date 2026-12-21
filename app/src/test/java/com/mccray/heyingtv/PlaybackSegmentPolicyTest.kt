@@ -14,6 +14,72 @@ class PlaybackSegmentPolicyTest {
     private fun resolved(local: PlaybackSegmentMarks) = resolvePlaybackSegments(400_000,
         PlaybackSegmentRules(episode = local), emptyMap(), PlaybackSegmentSourcePreferences(), isEpisode = true)
 
+    @Test fun countdownCountsOnlyRealPlayingTimeAndStopsAtZero() {
+        val timer = PlaybackSegmentCountdown()
+        assertEquals(0L, timer.tick(intro, 0, true, 0))
+        assertEquals(5_000L, timer.tick(intro, 5, true, 1_000))
+        timer.pause(1_500)
+        assertEquals(4_500L, timer.tick(intro, 5, false, 20_000))
+        assertEquals(4_500L, timer.tick(intro, 5, true, 21_000))
+        assertEquals(2_500L, timer.tick(intro, 5, false, 23_000))
+        assertEquals(2_500L, timer.tick(intro, 5, true, 41_000))
+        assertEquals(1L, timer.tick(intro, 5, true, 43_499))
+        assertEquals(0L, timer.tick(intro, 5, true, 43_500))
+        assertEquals(0L, timer.tick(intro, 5, true, 43_800))
+    }
+
+    @Test fun countdownRestartsOnlyForANewRangeOrDelayAndClearsOutsideIt() {
+        val timer = PlaybackSegmentCountdown()
+        assertEquals(3_000L, timer.tick(intro, 3, true, 0))
+        assertEquals(2_000L, timer.tick(intro.copy(), 3, true, 1_000))
+        assertEquals(5_000L, timer.tick(intro, 5, true, 1_500))
+        assertEquals(5_000L, timer.tick(credits, 5, true, 1_600))
+        assertEquals(0L, timer.tick(null, 0, true, 1_700))
+        assertEquals(5_000L, timer.tick(credits, 5, true, 1_800))
+    }
+
+    @Test fun delayChoiceAndPreloadedStartDependOnSegmentKind() {
+        val auto = PlaybackPreferences(introMode = PlaybackSegmentMode.Auto)
+        assertEquals(PlaybackSegmentMode.Auto, auto.preloadIntroMode)
+        val prefs = auto.copy(introDelaySeconds = 2, episodeCreditsDelaySeconds = 5, movieCreditsDelaySeconds = 9)
+        assertEquals(2, prefs.segmentDelaySeconds(PlaybackSegmentKind.Intro, false))
+        assertEquals(2, prefs.segmentDelaySeconds(PlaybackSegmentKind.Intro, true))
+        assertEquals(5, prefs.segmentDelaySeconds(PlaybackSegmentKind.Credits, true))
+        assertEquals(9, prefs.segmentDelaySeconds(PlaybackSegmentKind.Credits, false))
+        assertEquals(PlaybackSegmentMode.Prompt, prefs.preloadIntroMode)
+        assertEquals(PlaybackSegmentMode.Off, prefs.copy(introMode = PlaybackSegmentMode.Off).preloadIntroMode)
+        assertEquals(PlaybackSegmentMode.Auto, prefs.copy(introDelaySeconds = 0).preloadIntroMode)
+    }
+
+    @Test fun delayedCreditsKeepPlayingDataAndNeverReadPastABoundedSegment() {
+        val timer = PlaybackSegmentCountdown()
+        assertEquals(credits, timer.forReadAhead(credits, 0, 300_000, 2f))
+        assertEquals(350_000L, timer.forReadAhead(credits, 5, 300_000, 2f)?.startMs)
+        assertNull(timer.forReadAhead(credits, 30, 300_000, 1f))
+        timer.tick(credits, 5, true, 0)
+        timer.tick(credits, 5, true, 2_000)
+        assertEquals(349_000L, timer.forReadAhead(credits, 5, 343_000, 2f)?.startMs)
+        assertNull(timer.forReadAhead(credits, 5, 362_000, 1f))
+    }
+
+    @Test fun shortOrLateSegmentsNeverOfferAnImpossibleCountdown() {
+        assertNull(intro.delayedSkipPosition(37_000, 5_000, 1f))
+        assertNull(intro.delayedSkipPosition(34_000, 5_000, 2f))
+        assertEquals(41_999L, intro.delayedSkipPosition(36_999, 5_000, 1f))
+        assertEquals(39_500L, intro.delayedSkipPosition(37_000, 5_000, 0.5f))
+        val terminal = PlaybackSegment(340_000, 400_000, toEnd = true)
+        assertNull(terminal.delayedSkipPosition(398_000, 3_000, 1f))
+    }
+
+    @Test fun resettingCountdownForASeekDoesNotReuseElapsedTime() {
+        val timer = PlaybackSegmentCountdown()
+        timer.tick(credits, 5, true, 1_000)
+        assertEquals(1_000L, timer.tick(credits, 5, true, 5_000))
+        assertEquals(351_000L, timer.forReadAhead(credits, 7, 344_000, 1f)?.startMs)
+        timer.reset()
+        assertEquals(5_000L, timer.tick(credits, 5, true, 6_000))
+    }
+
     @Test fun boundedRangesStopAtTheExactEndAndNeverAdvanceEvenAtFileEnd() {
         assertNull(marks.actionAt(17_999, true, true, true))
         assertEquals(PlaybackSegmentCue.SkipIntro, marks.actionAt(18_000, true, true, true)?.cue)

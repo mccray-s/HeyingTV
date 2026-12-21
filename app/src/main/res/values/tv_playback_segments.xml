@@ -13,6 +13,14 @@
     <string name="segments_save_failed">保存失败，请重试。</string>
     <string name="segments_skip_intro">跳过片头</string>
     <string name="segments_skip_credits">跳过片尾</string>
+    <string name="segments_delay_intro">%1$d 秒后跳过片头</string>
+    <string name="segments_delay_credits">%1$d 秒后跳过片尾</string>
+    <string name="segments_delay_next">%1$d 秒后播放下一集</string>
+    <string name="segments_delay_now">立即跳过</string>
+    <string name="segments_delay_ok">OK 立即跳过</string>
+    <string name="segments_delay_cancel">取消</string>
+    <string name="segments_delay_back">返回 取消</string>
+    <string name="segments_mode_delayed">延迟 %1$d 秒自动跳过</string>
     <string name="segments_ok_skip_intro">OK 跳过片头 · %1$s</string>
     <string name="segments_ok_skip_credits">OK 跳过片尾 · %1$s</string>
     <string name="segments_ok_next_episode">OK 下一集 · %1$s</string>

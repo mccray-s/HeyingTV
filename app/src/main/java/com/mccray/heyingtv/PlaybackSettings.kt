@@ -108,6 +108,8 @@ internal data class PlaybackCaptionPreferences(
         copy(theme = PlaybackCaptionTheme.Custom, customStyle = style)
 }
 
+internal const val MaxSegmentDelaySeconds = 30
+
 internal enum class PlaybackSegmentMode { Off, Prompt, Auto }
 
 internal data class PlaybackPreferences(
@@ -123,6 +125,9 @@ internal data class PlaybackPreferences(
     val episodeCreditsMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
     val autoplayNextEpisode: Boolean = true,
     val movieCreditsMode: PlaybackSegmentMode = PlaybackSegmentMode.Prompt,
+    val introDelaySeconds: Int = 0,
+    val episodeCreditsDelaySeconds: Int = 0,
+    val movieCreditsDelaySeconds: Int = 0,
     val allowDisplayModeSwitch: Boolean = false,
     val hud: PlaybackHudPreferences = PlaybackHudPreferences(),
     val captions: PlaybackCaptionPreferences = PlaybackCaptionPreferences(),
@@ -156,6 +161,9 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
         autoplayNextEpisode = (prefs.all["autoplay_next_episode"] as? Boolean) ?: defaults.autoplayNextEpisode,
         movieCreditsMode = mode("segment_movie_credits_mode",
             if (prefs.all["segment_movie_credits_prompt"] == false) PlaybackSegmentMode.Off else defaults.movieCreditsMode),
+        introDelaySeconds = delaySeconds("segment_intro_delay"),
+        episodeCreditsDelaySeconds = delaySeconds("segment_episode_credits_delay"),
+        movieCreditsDelaySeconds = delaySeconds("segment_movie_credits_delay"),
         allowDisplayModeSwitch = prefs.getBoolean("allow_display_mode_switch", defaults.allowDisplayModeSwitch),
         hud = PlaybackHudPreferences(
             resolution = prefs.getBoolean("hud_resolution", defaults.hud.resolution),
@@ -179,6 +187,9 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
         val sanitized = next.copy(
             defaultPlaybackRate = next.defaultPlaybackRate.takeIf { it in playbackRates } ?: defaults.defaultPlaybackRate,
             nextEpisodePreload = preload,
+            introDelaySeconds = next.introDelaySeconds.coerceIn(0, MaxSegmentDelaySeconds),
+            episodeCreditsDelaySeconds = next.episodeCreditsDelaySeconds.coerceIn(0, MaxSegmentDelaySeconds),
+            movieCreditsDelaySeconds = next.movieCreditsDelaySeconds.coerceIn(0, MaxSegmentDelaySeconds),
         )
         if (sanitized == value && !hasLegacyCaptions) return
         value = sanitized
@@ -192,6 +203,9 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             .putString("segment_episode_credits_mode", sanitized.episodeCreditsMode.name)
             .putBoolean("autoplay_next_episode", sanitized.autoplayNextEpisode)
             .putString("segment_movie_credits_mode", sanitized.movieCreditsMode.name)
+            .putInt("segment_intro_delay", sanitized.introDelaySeconds)
+            .putInt("segment_episode_credits_delay", sanitized.episodeCreditsDelaySeconds)
+            .putInt("segment_movie_credits_delay", sanitized.movieCreditsDelaySeconds)
             .remove("segment_movie_credits_prompt")
             .remove("auto_skip_local_intro")
             .remove("auto_skip_local_credits")
@@ -272,6 +286,9 @@ internal class PlaybackSettings(private val prefs: SharedPreferences) {
             overrideStyledText = stored["caption_override_styled_text"] as? Boolean ?: false,
         )
     }
+
+    private fun delaySeconds(key: String): Int =
+        (prefs.all[key] as? Int)?.takeIf { it in 0..MaxSegmentDelaySeconds } ?: 0
 
     private fun mode(key: String, missing: PlaybackSegmentMode): PlaybackSegmentMode {
         val stored = prefs.all[key] ?: return missing

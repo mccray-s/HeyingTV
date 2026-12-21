@@ -41,6 +41,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
 import com.mccray.heyingtv.MaxPreloadThreshold
+import com.mccray.heyingtv.MaxSegmentDelaySeconds
 import com.mccray.heyingtv.MainActivity
 import com.mccray.heyingtv.PlaybackCacheSize
 import com.mccray.heyingtv.PlaybackDiskCache
@@ -75,7 +76,15 @@ internal fun ColumnScope.PlaybackSettingsContent(
     var returnToClear by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Int?>(null) }
-    val rows = remember { List(10) { FocusRequester() } }
+    val rows = remember { List(13) { FocusRequester() } }
+    val visibleRows = rows.filterIndexed { index, _ ->
+        when (index) {
+            7 -> preferences.introMode == PlaybackSegmentMode.Auto
+            9 -> preferences.episodeCreditsMode == PlaybackSegmentMode.Auto
+            12 -> preferences.movieCreditsMode == PlaybackSegmentMode.Auto
+            else -> true
+        }
+    }
     val pipSupported = (LocalActivity.current as? MainActivity)?.pip?.supported == true
     val pipFocus = remember { FocusRequester() }
     val resetFocus = remember { FocusRequester() }
@@ -87,16 +96,16 @@ internal fun ColumnScope.PlaybackSettingsContent(
     val lastSourceFocus = sourceFocus[if (expandedSource == segmentSettingsSources.last()) sourceFocus.lastIndex else sourceFocus.lastIndex - 2]
 
     fun rowFocus(index: Int) = Modifier.focusRequester(rows[index]).focusProperties {
+        val position = visibleRows.indexOf(rows[index])
         up = when {
             index == 6 -> clearFocus
             index == 2 && pipSupported -> pipFocus
-            else -> rows.getOrNull(index - 1) ?: entryFocus
+            else -> visibleRows.getOrNull(position - 1) ?: entryFocus
         }
         down = when (index) {
             1 -> if (pipSupported) pipFocus else rows[2]
             5 -> clearFocus
-            rows.lastIndex -> hudFocus.first()
-            else -> rows[index + 1]
+            else -> visibleRows.getOrNull(position + 1) ?: hudFocus.first()
         }
     }
 
@@ -368,21 +377,41 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 modifier = rowFocus(6),
                 showDivider = true,
             ) { index -> settings.update(settings.value.copy(introMode = PlaybackSegmentMode.entries[index])) }
+            if (preferences.introMode == PlaybackSegmentMode.Auto) {
+                PlaybackChoice(
+                    label = R.string.playback_settings_intro_delay,
+                    value = stringResource(R.string.playback_settings_seconds, preferences.introDelaySeconds),
+                    index = preferences.introDelaySeconds,
+                    last = MaxSegmentDelaySeconds,
+                    modifier = rowFocus(7),
+                    showDivider = true,
+                ) { seconds -> settings.update(settings.value.copy(introDelaySeconds = seconds)) }
+            }
             PlaybackChoice(
                 label = R.string.playback_settings_episode_credits_mode,
                 value = stringResource(modeLabels[preferences.episodeCreditsMode.ordinal]),
                 index = preferences.episodeCreditsMode.ordinal,
                 last = PlaybackSegmentMode.entries.lastIndex,
-                modifier = rowFocus(7),
+                modifier = rowFocus(8),
                 showDivider = true,
             ) { index -> settings.update(settings.value.copy(episodeCreditsMode = PlaybackSegmentMode.entries[index])) }
+            if (preferences.episodeCreditsMode == PlaybackSegmentMode.Auto) {
+                PlaybackChoice(
+                    label = R.string.playback_settings_episode_credits_delay,
+                    value = stringResource(R.string.playback_settings_seconds, preferences.episodeCreditsDelaySeconds),
+                    index = preferences.episodeCreditsDelaySeconds,
+                    last = MaxSegmentDelaySeconds,
+                    modifier = rowFocus(9),
+                    showDivider = true,
+                ) { seconds -> settings.update(settings.value.copy(episodeCreditsDelaySeconds = seconds)) }
+            }
             PlaybackChoice(
                 label = R.string.playback_settings_autoplay_next,
                 value = stringResource(if (preferences.autoplayNextEpisode) R.string.playback_settings_enabled
                     else R.string.playback_settings_disabled),
                 index = if (preferences.autoplayNextEpisode) 1 else 0,
                 last = 1,
-                modifier = rowFocus(8),
+                modifier = rowFocus(10),
                 showDivider = true,
             ) { index -> settings.update(settings.value.copy(autoplayNextEpisode = index == 1)) }
             PlaybackChoice(
@@ -390,8 +419,19 @@ internal fun ColumnScope.PlaybackSettingsContent(
                 value = stringResource(modeLabels[preferences.movieCreditsMode.ordinal]),
                 index = preferences.movieCreditsMode.ordinal,
                 last = PlaybackSegmentMode.entries.lastIndex,
-                modifier = rowFocus(9),
+                modifier = rowFocus(11),
+                showDivider = preferences.movieCreditsMode == PlaybackSegmentMode.Auto,
             ) { index -> settings.update(settings.value.copy(movieCreditsMode = PlaybackSegmentMode.entries[index])) }
+            if (preferences.movieCreditsMode == PlaybackSegmentMode.Auto) {
+                PlaybackChoice(
+                    label = R.string.playback_settings_movie_credits_delay,
+                    value = stringResource(R.string.playback_settings_seconds, preferences.movieCreditsDelaySeconds),
+                    index = preferences.movieCreditsDelaySeconds,
+                    last = MaxSegmentDelaySeconds,
+                    modifier = rowFocus(12),
+                    showDivider = false,
+                ) { seconds -> settings.update(settings.value.copy(movieCreditsDelaySeconds = seconds)) }
+            }
             PlaybackSettingsNote(stringResource(R.string.playback_settings_segment_note))
         }
         Column(Modifier.fillMaxWidth()) {
@@ -414,7 +454,7 @@ internal fun ColumnScope.PlaybackSettingsContent(
                     enabled = enabled,
                     showDivider = index < hudItems.lastIndex,
                     modifier = Modifier.focusRequester(hudFocus[index]).focusProperties {
-                        up = hudFocus.getOrNull(index - 1) ?: rows.last()
+                        up = hudFocus.getOrNull(index - 1) ?: visibleRows.last()
                         down = hudFocus.getOrNull(index + 1) ?: firstSourceFocus
                         left = FocusRequester.Cancel
                         right = FocusRequester.Cancel

@@ -720,7 +720,7 @@ internal class EmbyViewModel(application: Application) : AndroidViewModel(applic
             active.stream.item.kind != EmbyKind.EPISODE) return null
         val next = playbackQueue.nextAfter(active.stream.item.id)?.takeIf { it.playable } ?: return null
         return NextEpisodeTarget(active.id, next.id, prefs.nextEpisodePreload, prefs.cacheSize, playbackSegments.revision,
-            prefs.introMode, active.stream.sourceId, preferredPlaybackSource(next.id), prefs.episodeCreditsMode,
+            prefs.preloadIntroMode, active.stream.sourceId, preferredPlaybackSource(next.id), prefs.episodeCreditsMode,
             prefs.autoplayNextEpisode, prefs.segmentSources)
     }
 

@@ -114,6 +114,10 @@ import com.mccray.heyingtv.PlaybackReadAheadMode
 import com.mccray.heyingtv.PlaybackReportFailure
 import com.mccray.heyingtv.PlaybackRun
 import com.mccray.heyingtv.PlaybackSegmentAction
+import com.mccray.heyingtv.PlaybackSegmentCountdown
+import com.mccray.heyingtv.delayedSkipPosition
+import com.mccray.heyingtv.preloadIntroMode
+import com.mccray.heyingtv.segmentDelaySeconds
 import com.mccray.heyingtv.PlaybackSegment
 import com.mccray.heyingtv.PlaybackSegmentMarks
 import com.mccray.heyingtv.fits
@@ -246,7 +250,6 @@ internal fun PlaybackSurface(
     val frameCapture = rememberPlaybackFrameCapture()
     var panel by remember { mutableStateOf<PlaybackPanel?>(null) }
     var captionDraft by remember(run.id) { mutableStateOf<PlaybackCaptionPreferences?>(null) }
-    var pictureFocused by remember(run.id) { mutableStateOf(false) }
     var segmentOrigin by remember(run.id) { mutableStateOf<PlaybackCheckpoint?>(null) }
     var segmentSeeking by remember(run.id) { mutableStateOf(false) }
     var otherSourceKind by remember(run.id) { mutableStateOf<PlaybackSegmentKind?>(null) }
@@ -524,6 +527,8 @@ internal fun PlaybackSurface(
         resolveWith(providerResults)
     }
     val segmentPass = remember(client, itemId, run.stream.sourceId) { PlaybackSegmentPass() }
+    val countdown = remember(session) { PlaybackSegmentCountdown() }
+    val creditsDelay by rememberUpdatedState(preferences.episodeCreditsDelaySeconds)
     val preloadAvailable by rememberUpdatedState(foreground && canAdjustPlayback && state.ready && !modalOpen && !seekingPreview)
     val creditsAhead by rememberUpdatedState(resolved.credits?.candidate
         ?.takeIf { it.allowsAutoSkip && it.allowsPrompt && isEpisode && preferences.episodeCreditsMode == PlaybackSegmentMode.Auto }
@@ -556,15 +561,18 @@ internal fun PlaybackSurface(
                 val window = disk?.window
                 val availableUntil = maxOf(memory, window?.endFor(position, memory) ?: 0)
                 val mayLoad = diskGate?.update(position, availableUntil, duration, mode, speed) == true
-                val advanceAt = advanceAhead?.takeIf { segmentPass.canSkip(it, enabled = true, playing = playing) }?.startMs
+                val advanceAt = advanceAhead?.takeIf { segmentPass.canSkip(it, enabled = true, playing = playing) }
+                    ?.let { countdown.forReadAhead(it, creditsDelay, position, speed)?.startMs }
                 val canRead = preloadTarget != null && canReadNextEpisode(
                     preloadTarget.settings.thresholdPercent, position, duration, availableUntil, playing, speed, advanceAt,
                 )
                 val freeForNext = preferences.cacheSize.bytes - (window?.bytes ?: 0)
                 preloader.update(preloadTarget, canRead, freeForNext, model::prepareNextEpisode)
                 if (disk != null && mode != PlaybackReadAheadMode.Stopped && duration > 0) {
-                    val credits = creditsAhead.firstOrNull { !it.toEnd && it.endMs != null && position < it.endMs }
-                    val autoSkip = credits != null && segmentPass.canSkip(credits, enabled = true, playing = playing)
+                    val marked = creditsAhead.firstOrNull { !it.toEnd && it.endMs != null && position < it.endMs }
+                    val autoSkip = marked != null && segmentPass.canSkip(marked, enabled = true, playing = playing)
+                    val credits = if (autoSkip) countdown.forReadAhead(marked, creditsDelay, position, speed)
+                        else marked
                     val landing = playbackCreditsLandingMs(position, availableUntil, duration, credits, autoSkip)
                     val usefulEnd = playbackUsefulEnd(position, duration, credits, autoSkip, speed)
                     val stop = minOf(advanceAt ?: duration,
@@ -581,8 +589,11 @@ internal fun PlaybackSurface(
         }
     }
     var segmentCue by remember(run.id) { mutableStateOf<PlaybackSegmentAction?>(null) }
+    val remainingDelay = remember(session) { mutableLongStateOf(0L) }
+    val countingDown by remember(session) { derivedStateOf { remainingDelay.longValue > 0 } }
     val undoIntroMs = state.undoIntroMs
     val segmentAction = if (!canSeek || segmentKey == null || seekingPreview) null else when {
+        countingDown -> segmentCue?.cue?.label
         undoIntroMs != null -> R.string.segments_intro_undo
         else -> segmentCue?.cue?.label
     }
@@ -954,12 +965,19 @@ internal fun PlaybackSurface(
         touchActivity()
     }
 
+    fun clearCountdown() {
+        countdown.reset()
+        remainingDelay.longValue = 0
+    }
+
     fun seek(position: Long) {
         if (!canSeek) return
         val from = player.currentPosition
         val introRanges = resolved.intro?.candidate?.segments.orEmpty()
         val creditsRanges = resolved.credits?.candidate?.segments.orEmpty()
         segmentPass.onUserSeek(from, position, introRanges + creditsRanges)
+        if (countingDown) segmentCue = null
+        clearCountdown()
         state.undoIntroMs = null
         seekPlayback(position)
     }
@@ -1092,15 +1110,31 @@ internal fun PlaybackSurface(
         }
     }
 
+    fun cancelCountdown() {
+        val action = segmentCue ?: return
+        if (!countingDown) return
+        segmentPass.suppress(action.range)
+        state.requestedSegmentAction = null
+        clearCountdown()
+        if (controls && focusedSegmentDock) focusRequest = DockTarget.SegmentAction
+        touchActivity()
+    }
+
+    fun canSkipManually(action: PlaybackSegmentAction): Boolean = when (mode(action)) {
+        PlaybackSegmentMode.Off -> false
+        PlaybackSegmentMode.Prompt -> true
+        PlaybackSegmentMode.Auto -> countingDown && segmentCue == action
+    }
+
     fun activateSegmentAction() {
         if (!canSeek || seekingPreview) return
-        state.undoIntroMs?.let { position ->
+        if (!countingDown) state.undoIntroMs?.let { position ->
             segmentCue = currentSegment(position)
             state.undoIntroMs = null
             seekPlayback(position)
             return
         }
-        currentSegment(player.currentPosition)?.takeIf { mode(it) == PlaybackSegmentMode.Prompt }?.let {
+        currentSegment(player.currentPosition)?.takeIf(::canSkipManually)?.let {
             state.requestedSegmentAction = it
         }
     }
@@ -1110,7 +1144,7 @@ internal fun PlaybackSurface(
             state.requestedSegmentAction != null) return false
         val visible = segmentCue ?: return false
         val current = currentSegment(player.currentPosition) ?: return false
-        if (current != visible || mode(current) != PlaybackSegmentMode.Prompt) return false
+        if (current != visible || !canSkipManually(current)) return false
         state.requestedSegmentAction = current
         return true
     }
@@ -1118,27 +1152,45 @@ internal fun PlaybackSurface(
     val pausedSegmentPosition = if (state.playing) 0L else state.position
     LaunchedEffect(session, resolved, canSeek, foreground, state.playing, pausedSegmentPosition, hasNextEpisode,
         seekingPreview, preferences.introMode, preferences.episodeCreditsMode, preferences.movieCreditsMode,
+        preferences.introDelaySeconds, preferences.episodeCreditsDelaySeconds, preferences.movieCreditsDelaySeconds,
         preferences.autoplayNextEpisode, queue.loading, queue.error, state.requestedSegmentAction) {
         if (!canSeek || !foreground || seekingPreview || resolved.intro == null && resolved.credits == null) {
+            countdown.pause(SystemClock.elapsedRealtime())
+            remainingDelay.longValue = 0
             segmentCue = null
             state.requestedSegmentAction = null
             return@LaunchedEffect
         }
         do {
-            val action = currentSegment(player.currentPosition)
+            val position = player.currentPosition
+            val action = currentSegment(position)
             val requested = state.requestedSegmentAction
             if (requested != null) {
-                if (action == requested && mode(requested) == PlaybackSegmentMode.Prompt) performSegmentAction(requested, manual = true)
+                if (action == requested && canSkipManually(requested)) {
+                    clearCountdown()
+                    performSegmentAction(requested, manual = true)
+                }
                 state.requestedSegmentAction = null
                 return@LaunchedEffect
             }
             val effectiveMode = action?.let(::mode)
-            segmentCue = action.takeIf { effectiveMode == PlaybackSegmentMode.Prompt }
-            if (action != null && effectiveMode == PlaybackSegmentMode.Auto && player.isPlaying && !state.reachedEnd) {
-                performSegmentAction(action, manual = false)
+            val automatic = action?.takeIf { effectiveMode == PlaybackSegmentMode.Auto }
+            val seconds = automatic?.let { preferences.segmentDelaySeconds(it.kind, isEpisode) } ?: 0
+            val remaining = countdown.tick(automatic?.range, seconds, player.isPlaying, SystemClock.elapsedRealtime())
+            if (automatic != null && remaining > 0 &&
+                automatic.range.delayedSkipPosition(position, remaining, player.playbackParameters.speed) == null) {
+                segmentPass.suppress(automatic.range)
+                clearCountdown()
+                segmentCue = automatic
+            } else {
+                remainingDelay.longValue = remaining
+                segmentCue = action.takeIf { effectiveMode == PlaybackSegmentMode.Prompt || remaining > 0 }
+                if (automatic != null && remaining == 0L && player.isPlaying && !state.reachedEnd) {
+                    performSegmentAction(automatic, manual = false)
+                }
             }
             if (!player.isPlaying || state.released) break
-            delay(250)
+            delay(if (countingDown) minOf(remaining, 100L) else 250L)
         } while (true)
     }
     LaunchedEffect(session, undoIntroMs) {
@@ -1168,7 +1220,10 @@ internal fun PlaybackSurface(
             override fun onEvents(player: Player, events: Player.Events) {
                 if (!valid()) return
                 state.playing = player.isPlaying
-                if (!state.playing) preloader.pause()
+                if (!state.playing) {
+                    countdown.pause(SystemClock.elapsedRealtime())
+                    preloader.pause()
+                }
                 if (player.playbackState != Player.STATE_READY || player.playWhenReady && !player.isPlaying)
                     session.disk?.pause()
                 state.intendsToPlay = player.playWhenReady
@@ -1189,7 +1244,7 @@ internal fun PlaybackSurface(
                 if (session.checkingIntroStart &&
                     (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
                     val current = model.playbackSettings.value
-                    val intro = session.confirmIntroStart(segmentStore.revision, current.introMode, current.segmentSources)
+                    val intro = session.confirmIntroStart(segmentStore.revision, current.preloadIntroMode, current.segmentSources)
                     if (intro != null) {
                         segmentPass.suppress(intro)
                         val original = run.stream.startPositionMs.coerceAtLeast(0)
@@ -1446,6 +1501,7 @@ internal fun PlaybackSurface(
             preview.cancel() -> touchActivity()
             quickMenu != null -> quickMenu?.let(::closeQuickMenu)
             panel != null -> closePanel()
+            countingDown && segmentCue != null -> cancelCountdown()
             controls && !terminal -> hideControls()
             else -> exit()
         }
@@ -1471,7 +1527,7 @@ internal fun PlaybackSurface(
             event.confirmation || event.key == Key.DirectionUp || event.key == Key.DirectionDown -> {
                 if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
                     wakeKey = event.key
-                    if (!event.confirmation || !pictureFocused || !requestVisibleSegmentAction()) {
+                    if (!event.confirmation || !requestVisibleSegmentAction()) {
                         showControls(if (event.key == Key.DirectionUp && canSeek) DockTarget.Timeline else DockTarget.Play)
                     }
                 }
@@ -1511,8 +1567,7 @@ internal fun PlaybackSurface(
         if (inPip) return@Box
         if (panel == null && (!controls || padTouch && !modalOpen)) {
             val picture = Modifier.fillMaxSize().then(
-                if (controls) Modifier else Modifier.focusRequester(focus.getValue(DockTarget.Picture))
-                    .onFocusChanged { pictureFocused = it.isFocused }.focusable(),
+                if (controls) Modifier else Modifier.focusRequester(focus.getValue(DockTarget.Picture)).focusable(),
             )
             val gestures = if (padTouch && available && !terminal && !modalOpen && resumed && windowFocused) {
                 picture.playbackPictureGestures(
@@ -1529,6 +1584,12 @@ internal fun PlaybackSurface(
         }
         if (!controls && !modalOpen && canSeek && !seekingPreview && resumed && windowFocused) {
             segmentCue?.let { action ->
+                if (countingDown) {
+                    SegmentCountdownPanel(action.cue, remainingDelay, preferences.segmentDelaySeconds(action.kind, isEpisode),
+                        onSkip = { requestVisibleSegmentAction() }, onCancel = { cancelCountdown() },
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(end = TvSafe, bottom = 30.dp))
+                    return@let
+                }
                 val remaining = (checkNotNull(action.range.endMs) - player.currentPosition).coerceAtLeast(0)
                 val label = when (action.cue) {
                     PlaybackSegmentCue.SkipIntro -> R.string.segments_ok_skip_intro
@@ -1616,8 +1677,15 @@ internal fun PlaybackSurface(
                         }, dockModifier(DockTarget.Retry), enabled = retryEnabled)
                     }
                 } else {
-                    if (segmentAction != null) PlaybackAction(stringResource(segmentAction), ::activateSegmentAction,
-                        Modifier.align(Alignment.End).then(dockModifier(DockTarget.SegmentAction)))
+                    val pending = segmentCue
+                    if (segmentAction != null && countingDown && pending != null) {
+                        SegmentCountdownPanel(pending.cue, remainingDelay, preferences.segmentDelaySeconds(pending.kind, isEpisode),
+                            onSkip = { activateSegmentAction() }, onCancel = { cancelCountdown() },
+                            modifier = Modifier.align(Alignment.End), dockButton = dockModifier(DockTarget.SegmentAction))
+                    } else if (segmentAction != null) {
+                        PlaybackAction(stringResource(segmentAction), { activateSegmentAction() },
+                            Modifier.align(Alignment.End).then(dockModifier(DockTarget.SegmentAction)))
+                    }
                     ProgressDock()
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2019,6 +2087,57 @@ internal fun PlaybackText(
     val style = remember(base) { base.copy(shadow = Shadow(Color.Black, Offset(0f, 1f), blurRadius = 8f)) }
     Text(text, modifier, color = color, fontSize = fontSize, lineHeight = lineHeight, maxLines = maxLines,
         overflow = TextOverflow.Ellipsis, style = style)
+}
+
+@Composable
+private fun SegmentCountdownPanel(
+    cue: PlaybackSegmentCue,
+    remaining: LongState,
+    seconds: Int,
+    onSkip: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier,
+    dockButton: Modifier? = null,
+) {
+    val theme = HeyingTheme.colors
+    val remote = LocalTvInput.current.remote
+    val noFocus = Modifier.focusProperties { canFocus = false }
+    val label = when (cue) {
+        PlaybackSegmentCue.SkipIntro -> R.string.segments_delay_intro
+        PlaybackSegmentCue.NextEpisode -> R.string.segments_delay_next
+        PlaybackSegmentCue.SkipCredits, PlaybackSegmentCue.FinishEpisode -> R.string.segments_delay_credits
+    }
+    val left by remember(remaining) { derivedStateOf { (remaining.longValue + 999) / 1_000 } }
+    val title = stringResource(label, left)
+    val skip = stringResource(if (remote && dockButton == null) R.string.segments_delay_ok else R.string.segments_delay_now)
+    val cancel = stringResource(if (remote) R.string.segments_delay_back else R.string.segments_delay_cancel)
+    if (dockButton != null) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PlaybackText(title)
+            PlaybackAction(skip, onSkip, dockButton, primary = true)
+            PlaybackAction(cancel, onCancel, noFocus)
+        }
+        return
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier.width(282.dp).clip(shape).background(theme.panelSurface.copy(alpha = .96f))
+            .border(1.dp, theme.primary.copy(alpha = .35f), shape).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(title, color = theme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(theme.onSurface.copy(alpha = .16f))
+            .drawWithCache {
+                onDrawBehind {
+                    val fraction = (remaining.longValue / (seconds.coerceAtLeast(1) * 1_000f)).coerceIn(0f, 1f)
+                    drawRect(theme.primary, size = Size(size.width * fraction, size.height))
+                }
+            })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PlaybackAction(skip, onSkip, Modifier.weight(1.15f).then(noFocus), primary = true)
+            PlaybackAction(cancel, onCancel, Modifier.weight(1f).then(noFocus))
+        }
+    }
 }
 
 @Composable
