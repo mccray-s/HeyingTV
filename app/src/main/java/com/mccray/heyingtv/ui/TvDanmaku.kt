@@ -1,6 +1,7 @@
 package com.mccray.heyingtv.ui
 
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -29,6 +30,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -46,14 +48,18 @@ import com.mccray.heyingtv.DanmakuAnime
 import com.mccray.heyingtv.DanmakuApi
 import com.mccray.heyingtv.DanmakuEpisode
 import com.mccray.heyingtv.DanmakuException
+import com.mccray.heyingtv.DanmakuRecord
+import com.mccray.heyingtv.DanmakuScope
 import com.mccray.heyingtv.DanmakuSettings
+import com.mccray.heyingtv.EmbyKind
+import com.mccray.heyingtv.expectedEpisode
 import com.mccray.heyingtv.DanmakuStyle
 import com.mccray.heyingtv.PlaybackOption
 import com.mccray.heyingtv.R
 import kotlin.math.abs
 
 private enum class DanmakuPage(val trigger: String) {
-    Menu(""), Lines("line"), Modes("modes"), Display("display"), Search("search"),
+    Menu(""), Lines("line"), Modes("modes"), Display("display"), Search("search"), Memory("memory"),
 }
 
 private val danmakuSubmenus = DanmakuPage.entries.drop(1).associateBy { it.trigger }
@@ -79,8 +85,12 @@ internal fun DanmakuMenu(
 ) {
     var page by remember { mutableStateOf(DanmakuPage.Menu) }
     var returnTo by remember { mutableStateOf<String?>(null) }
+    var editingRecord by remember { mutableStateOf<DanmakuRecord?>(null) }
+    var fromMemory by remember { mutableStateOf(false) }
     fun backToMenu() {
         returnTo = page.trigger
+        fromMemory = false
+        editingRecord = null
         page = DanmakuPage.Menu
     }
     val style = settings.style
@@ -88,10 +98,19 @@ internal fun DanmakuMenu(
     when (page) {
         DanmakuPage.Menu -> {
             val active = style.enabled && !muted
+            val records = playback.memory.records
+            val shared = records.firstOrNull { it.scope != DanmakuScope.Episode && it.anchor.expectedEpisode(playback.item) != null }
+            val summary = (shared ?: records.firstOrNull())?.let { record ->
+                val label = danmakuScopeLabel(record.scope, playback.item.kind == EmbyKind.EPISODE)
+                val offset = record.offset?.takeIf { it != 0 }
+                if (offset == null) label else stringResource(R.string.danmaku_memory_summary, label, offset)
+            }
             val options = listOf(
                 PlaybackOption(DanmakuPage.Display.trigger, stringResource(R.string.danmaku_display)),
                 PlaybackOption(DanmakuPage.Modes.trigger, stringResource(R.string.danmaku_modes)),
                 PlaybackOption(DanmakuPage.Search.trigger, stringResource(R.string.danmaku_search), enabled = currentApi != null),
+                PlaybackOption(DanmakuPage.Memory.trigger, stringResource(R.string.danmaku_memory), summary,
+                    enabled = currentApi != null || records.isNotEmpty()),
                 PlaybackOption("import", stringResource(R.string.danmaku_import)),
                 PlaybackOption(
                     DanmakuPage.Lines.trigger,
@@ -107,6 +126,7 @@ internal fun DanmakuMenu(
                 DanmakuPage.Modes.trigger to painterResource(R.drawable.ic_playback_danmaku),
                 "toggle" to rememberVectorPainter(if (muted) Icons.Default.Check else Icons.Default.Close),
                 DanmakuPage.Search.trigger to rememberVectorPainter(Icons.Default.Search),
+                DanmakuPage.Memory.trigger to rememberVectorPainter(Icons.Default.Check),
                 "import" to rememberVectorPainter(Icons.Default.Add),
                 DanmakuPage.Lines.trigger to rememberVectorPainter(Icons.AutoMirrored.Filled.List),
                 "auto" to rememberVectorPainter(Icons.Default.Refresh),
@@ -115,7 +135,15 @@ internal fun DanmakuMenu(
             val status = playback.notice?.let { stringResource(it) }
                 ?: when {
                     playback.busy -> stringResource(R.string.danmaku_loading)
-                    playback.source != null -> playback.source
+                    playback.source != null -> {
+                        val origin = when (playback.matchedScope) {
+                            DanmakuScope.Episode -> R.string.danmaku_origin_manual
+                            DanmakuScope.Season -> R.string.danmaku_origin_season
+                            DanmakuScope.Series -> R.string.danmaku_origin_series
+                            null -> if (playback.automatic) R.string.danmaku_origin_auto else null
+                        }
+                        if (origin == null) playback.source else stringResource(origin) + " · " + playback.source
+                    }
                     currentApi == null -> stringResource(R.string.danmaku_configure_hint)
                     else -> null
                 }
@@ -176,9 +204,121 @@ internal fun DanmakuMenu(
             compact = danmakuChoiceLayout,
         )
         DanmakuPage.Display -> DanmakuDisplayPanel(settings, ::backToMenu)
+        DanmakuPage.Memory -> DanmakuMemoryMenu(settings, playback, style.enabled && !muted, editingRecord?.scope,
+            onBack = ::backToMenu, onSearch = {
+                fromMemory = true
+                editingRecord = it
+                page = DanmakuPage.Search
+            })
         DanmakuPage.Search -> if (currentApi != null) {
-            DanmakuSearchPanel(settings, currentApi, playback, onBack = ::backToMenu, onSelected = onClose)
+            val record = editingRecord
+            val line = settings.apis.firstOrNull { it.id == record?.binding?.apiId } ?: currentApi
+            DanmakuSearchPanel(settings, line, playback, record, onBack = {
+                if (fromMemory) page = DanmakuPage.Memory else backToMenu()
+            }, onSelected = onClose)
         }
+    }
+}
+
+@Composable
+private fun danmakuScopeLabel(scope: DanmakuScope, isEpisode: Boolean): String = stringResource(when (scope) {
+    DanmakuScope.Episode -> if (isEpisode) R.string.danmaku_scope_episode else R.string.danmaku_scope_item
+    DanmakuScope.Season -> R.string.danmaku_scope_season
+    DanmakuScope.Series -> R.string.danmaku_scope_series
+})
+
+@Composable
+private fun DanmakuMemoryMenu(
+    settings: DanmakuSettings, playback: DanmakuPlaybackState, enabled: Boolean, initialScope: DanmakuScope?,
+    onBack: () -> Unit, onSearch: (DanmakuRecord?) -> Unit,
+) {
+    val memory = playback.memory
+    val records = memory.records
+    val episode = playback.item.kind == EmbyKind.EPISODE
+    var selected by remember(memory) { mutableStateOf(initialScope) }
+    var pending by remember(memory) { mutableStateOf<String?>(null) }
+    var returnTo by remember(memory) { mutableStateOf<String?>(null) }
+    val record = records.firstOrNull { it.scope == selected }
+    val move = DanmakuScope.entries.firstOrNull { it.name == pending }
+    val options = mutableListOf<PlaybackOption>()
+    val title: String
+    val footer: String
+    fun back() {
+        when {
+            pending != null -> pending = null
+            record != null -> {
+                returnTo = record.scope.name
+                selected = null
+            }
+            else -> onBack()
+        }
+    }
+    if (record == null) {
+        title = stringResource(R.string.danmaku_memory)
+        for (entry in records) {
+            val label = danmakuScopeLabel(entry.scope, episode)
+            options += PlaybackOption(entry.scope.name, "$label · ${entry.binding.title}", entry.binding.source)
+        }
+        options += PlaybackOption("search", stringResource(R.string.danmaku_search))
+        footer = stringResource(if (records.isEmpty()) R.string.danmaku_memory_none else R.string.danmaku_memory_hint)
+    } else {
+        val label = danmakuScopeLabel(record.scope, episode)
+        val anchor = record.anchor
+        val binding = record.binding
+        val line = settings.apis.firstOrNull { it.id == binding.apiId }?.name
+        val mapping = if (anchor.season != null && anchor.episode != null) {
+            stringResource(R.string.danmaku_memory_mapping, anchor.season, anchor.episode, binding.episode)
+        } else binding.episode
+        val offset = record.offset?.let { stringResource(R.string.danmaku_memory_offset, it) }
+        val projected = if (anchor.itemId != playback.item.id) anchor.expectedEpisode(playback.item)?.let {
+            stringResource(R.string.danmaku_memory_projection, it)
+        } else null
+        footer = listOfNotNull(line, binding.source, binding.title).filter(String::isNotBlank).joinToString(" · ") +
+            "\n" + listOfNotNull(offset, projected, mapping).joinToString(" · ")
+        val clear = if (record.scope == DanmakuScope.Episode) {
+            stringResource(if (episode) R.string.danmaku_clear_episode else R.string.danmaku_clear_item)
+        } else stringResource(R.string.danmaku_memory_clear, label)
+        if (pending != null) {
+            title = stringResource(when {
+                move == null -> R.string.danmaku_memory_confirm_clear
+                records.any { it.scope == move && it.anchor != anchor } -> R.string.danmaku_memory_overwrite
+                else -> R.string.danmaku_memory_confirm_move
+            })
+            options += PlaybackOption("cancel", stringResource(R.string.emby_cancel))
+            options += PlaybackOption("confirm", if (move == null) clear else
+                stringResource(R.string.danmaku_memory_change, danmakuScopeLabel(move, episode)))
+        } else {
+            title = stringResource(R.string.danmaku_memory) + " · " + label
+            options += PlaybackOption("search", stringResource(R.string.danmaku_memory_reselect))
+            for (target in memory.scopes) {
+                if (memory.canMove(record, target)) {
+                    options += PlaybackOption(target.name, stringResource(R.string.danmaku_memory_change,
+                        danmakuScopeLabel(target, episode)))
+                }
+            }
+            options += PlaybackOption("clear", clear)
+        }
+    }
+    key(record?.scope, pending) {
+        PlaybackPopover(title, options, preferredWidth = playbackSettingsSideWidth, dockToEnd = true,
+            compact = CompactPlaybackMenu(isSubmenu = true, submenus = if (record == null)
+                records.map { it.scope.name }.toSet() else emptySet()),
+            initialFocusId = if (record == null) returnTo else null, footer = footer, onDismiss = ::back,
+            onSelect = { id ->
+                when {
+                    id == "search" -> onSearch(record)
+                    id == "cancel" -> back()
+                    id == "confirm" && record != null -> {
+                        if (move == null) playback.clearMemory(record, enabled)
+                        else playback.moveMemory(record, move, enabled)
+                        returnTo = move?.name
+                        selected = null
+                        pending = null
+                    }
+                    record == null -> selected = records.firstOrNull { it.scope.name == id }?.scope
+                    else -> pending = id
+                }
+            })
     }
 }
 
@@ -191,10 +331,12 @@ private sealed interface SearchStep {
 @Composable
 private fun DanmakuSearchPanel(
     settings: DanmakuSettings, initialApi: DanmakuApi, playback: DanmakuPlaybackState,
-    onBack: () -> Unit, onSelected: () -> Unit,
+    record: DanmakuRecord?, onBack: () -> Unit, onSelected: () -> Unit,
 ) {
     var api by remember { mutableStateOf(initialApi) }
-    var term by remember { mutableStateOf(playback.query) }
+    val context = LocalContext.current
+    var term by remember { mutableStateOf(record?.binding?.keyword ?: playback.query) }
+    var memoryScope by remember(playback.memory) { mutableStateOf(record?.scope ?: playback.memory.defaultScope) }
     var editing by remember { mutableStateOf(false) }
     var step by remember { mutableStateOf<SearchStep>(SearchStep.Entry) }
     var results by remember { mutableStateOf(emptyList<DanmakuAnime>()) }
@@ -273,8 +415,20 @@ private fun DanmakuSearchPanel(
             val current = step
             if (current is SearchStep.Episodes) {
                 Text(current.anime.title, fontSize = 17.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (playback.memory.canShare) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.danmaku_scope), color = theme.muted, fontSize = 14.sp)
+                        playback.memory.scopes.forEach { scope ->
+                            SettingsActionButton(danmakuScopeLabel(scope, true), { memoryScope = scope },
+                                tone = if (scope == memoryScope) SettingsButtonTone.Primary else SettingsButtonTone.Neutral)
+                        }
+                    }
+                    if (memoryScope == DanmakuScope.Series) {
+                        Text(stringResource(R.string.danmaku_memory_series_hint), fontSize = 13.sp, color = theme.muted)
+                    }
+                }
                 LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                    Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 260.dp),
                     contentPadding = PaddingValues(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -282,7 +436,21 @@ private fun DanmakuSearchPanel(
                         val episode = episodes[index]
                         PlaybackSurfaceRow(
                             onClick = {
-                                playback.select(current.titles.api, current.titles.term, current.anime, episode)
+                                val selected = current.anime
+                                val unique = results.count { it.source == selected.source && it.title == selected.title } == 1
+                                val saved = playback.select(current.titles.api, current.titles.term, selected, episode,
+                                    memoryScope, episodes, uniqueTitle = unique)
+                                val message = when {
+                                    saved == null -> context.getString(R.string.danmaku_memory_once)
+                                    saved != memoryScope -> context.getString(R.string.danmaku_memory_exact_only)
+                                    saved == DanmakuScope.Season -> context.getString(R.string.danmaku_memory_saved,
+                                        context.getString(R.string.danmaku_scope_season))
+                                    saved == DanmakuScope.Series -> context.getString(R.string.danmaku_memory_saved,
+                                        context.getString(R.string.danmaku_scope_series))
+                                    playback.item.kind == EmbyKind.EPISODE -> context.getString(R.string.danmaku_memory_exact_saved)
+                                    else -> context.getString(R.string.danmaku_memory_movie_saved)
+                                }
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                 onSelected()
                             },
                             modifier = Modifier.then(if (index == 0) Modifier.anchor(focus, firstEpisode) else Modifier),

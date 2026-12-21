@@ -86,6 +86,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.Text
+import com.mccray.heyingtv.DanmakuEpisodeCache
 import com.mccray.heyingtv.danmakuBindingKey
 import com.mccray.heyingtv.EmbyClient
 import com.mccray.heyingtv.EmbyItem
@@ -337,6 +338,7 @@ internal fun PlaybackSurface(
         danmakuBindingKey(client.danmakuNamespace, itemId, run.stream.sourceId)
     }
     val danmakuScope = rememberCoroutineScope()
+    val danmakuCache = remember(client) { DanmakuEpisodeCache() }
     val danmakuItem = remember(run.stream.item, queue.items) {
         val item = run.stream.item
         if (item.seriesId != null && item.seriesTitle != null && item.seasonNumber != null && item.episodeNumber != null) item
@@ -346,7 +348,7 @@ internal fun PlaybackSurface(
         } ?: item
     }
     val danmaku = remember(danmakuKey, danmakuItem.seriesId, danmakuItem.seriesTitle, danmakuItem.seasonNumber, danmakuItem.episodeNumber) {
-        DanmakuPlaybackState(model.danmaku, danmakuKey, client.danmakuNamespace, danmakuItem, danmakuScope)
+        DanmakuPlaybackState(model.danmaku, danmakuKey, client.danmakuNamespace, danmakuItem, danmakuScope, danmakuCache)
     }
     var mutedDanmaku by remember(itemId) { mutableStateOf(false) }
     val danmakuStyle = model.danmaku.style
